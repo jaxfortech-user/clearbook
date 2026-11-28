@@ -163,10 +163,14 @@ function ClientDetailInner() {
       )
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || "Push failed")
-      const msg = data.errors > 0
-        ? `${data.errors}/${data.total} failed: ${data.results?.[0]?.tally_response || "error"}`
-        : `${data.created} created, ${data.already_exists} already exist`
-      setMastersResult({ ok: data.errors === 0, message: msg })
+      let msg: string
+      if (!data.tally_connected) {
+        msg = `${data.db_seeded} ledgers saved to Clearbook. Connect TallyPrime connector to sync with Tally.`
+      } else {
+        msg = `${data.created} created, ${data.already_exists} already exist in Tally`
+        if (data.db_seeded > 0) msg += ` (+${data.db_seeded} in Clearbook)`
+      }
+      setMastersResult({ ok: true, message: msg })
     } catch (e) {
       setMastersResult({ ok: false, message: e instanceof Error ? e.message : "Failed." })
     } finally {

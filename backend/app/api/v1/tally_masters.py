@@ -116,6 +116,12 @@ async def push_standard_masters(
             detail="Tally company name not configured for this client",
         )
 
+    # Always seed Clearbook DB first — no Tally connection needed
+    from app.api.v1.tally import _seed_standard_ledgers
+    db_seeded = await _seed_standard_ledgers(client.tenant_id, db)
+
+    # Attempt Tally push; skip gracefully if connector is not connected
+    tally_connected = True
     created = 0
     already_exists = 0
     errors: list[str] = []
@@ -131,19 +137,16 @@ async def push_standard_masters(
                 already_exists += 1
             else:
                 errors.append(f"{name}: {status}")
+        except ConnectionError:
+            tally_connected = False
+            break
         except Exception as exc:
             errors.append(f"{name}: {exc}")
 
-    if errors and created == 0 and already_exists == 0:
-        raise HTTPException(status_code=502, detail="; ".join(errors[:3]))
-
-    # Also seed into Clearbook's ledger DB so they appear in the Ledgers tab
-    from app.api.v1.tally import _seed_standard_ledgers
-    db_seeded = await _seed_standard_ledgers(client.tenant_id, db)
-
     return {
+        "db_seeded": db_seeded,
+        "tally_connected": tally_connected,
         "created": created,
         "already_exists": already_exists,
         "errors": errors,
-        "db_seeded": db_seeded,
     }
