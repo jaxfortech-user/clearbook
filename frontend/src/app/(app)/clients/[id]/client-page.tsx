@@ -163,7 +163,10 @@ function ClientDetailInner() {
       )
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || "Push failed")
-      setMastersResult({ ok: true, message: `created: ${data.created}, exists: ${data.already_exists}` })
+      const msg = data.errors > 0
+        ? `${data.errors}/${data.total} failed: ${data.results?.[0]?.tally_response || "error"}`
+        : `${data.created} created, ${data.already_exists} already exist`
+      setMastersResult({ ok: data.errors === 0, message: msg })
     } catch (e) {
       setMastersResult({ ok: false, message: e instanceof Error ? e.message : "Failed." })
     } finally {
@@ -733,6 +736,11 @@ function ClientDetailInner() {
                 >
                   {mastersPushing ? "Syncing..." : "Sync Masters"}
                 </button>
+                {mastersResult && (
+                  <span style={{ fontSize: "12px", color: mastersResult.ok ? "#16a34a" : "#dc2626" }}>
+                    {mastersResult.message}
+                  </span>
+                )}
                 <button onClick={handleSaveTally} disabled={tallySaving}
                   style={{ height: "32px", padding: "0 16px", background: tallySaving ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: tallySaving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
                   onMouseEnter={e => { if (!tallySaving) e.currentTarget.style.background = "#4254d4"; }}
