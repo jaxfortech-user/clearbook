@@ -164,7 +164,7 @@ def _build_tray_icon(stop_event: threading.Event):
         stop_event.set()
         _icon.stop()
 
-    def _autostart_checked(_icon, _item):
+    def _autostart_checked(*_args):
         return _is_autostart_enabled()
 
     menu = pystray.Menu(
@@ -212,7 +212,7 @@ async def run_connector(stop_event: threading.Event | None = None):
         log.info("Auto-start on login enabled.")
 
     ws_url = (
-        f"wss://{config['clearbook_host']}/api/v1/tally/ws"
+        f"wss://{config['clearbook_host']}/api/v1/tally/ws/"
         f"?token={config['api_key']}"
     )
     _tally_host = config.get("tally_host", "127.0.0.1")
@@ -349,11 +349,26 @@ def main():
 
     stop_event = threading.Event()
 
-    # System tray runs in background thread
-    tray_thread = threading.Thread(target=_build_tray_icon, args=(stop_event,), daemon=True)
-    tray_thread.start()
+    # Connector loop runs in a non-daemon background thread so it survives
+    # independently of the main thread.  Tray must be on the main thread on
+    # Windows — pystray's Win32 message loop requires it.
+    def _run_loop():
+        while not stop_event.is_set():
+            try:
+                asyncio.run(run_connector(stop_event))
+            except Exception as exc:
+                log.error("Connector crashed, restarting in 10s: %s", exc, exc_info=True)
+                stop_event.wait(10)
 
-    asyncio.run(run_connector(stop_event))
+    connector_thread = threading.Thread(target=_run_loop, daemon=False)
+    connector_thread.start()
+
+    # Tray blocks the main thread until the user clicks Exit.
+    _build_tray_icon(stop_event)
+
+    # User clicked Exit — wait for connector thread to finish
+    stop_event.set()
+    connector_thread.join(timeout=5)
 
 
 if __name__ == "__main__":
