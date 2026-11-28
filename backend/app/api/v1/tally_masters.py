@@ -20,26 +20,26 @@ router = APIRouter()
 # Standard ledgers required for UAE VAT bookkeeping in TallyPrime.
 # Format: (ledger_name, parent_group)
 STANDARD_LEDGERS = [
-    # VAT / tax ledgers
-    ("VAT 5%",                    "Duties & Taxes"),
-    ("VAT Payable",               "Duties & Taxes"),
+    # VAT / tax ledgers — both names used in UAE practice
+    ("Output VAT 5%",             "Duties & Taxes"),
     ("Input VAT 5%",              "Duties & Taxes"),
+    ("VAT Payable",               "Duties & Taxes"),
     # Common revenue / expense groups
     ("Sales Account",             "Sales Accounts"),
     ("Purchase Account",          "Purchase Accounts"),
     ("Sales Return",              "Sales Accounts"),
     ("Purchase Return",           "Purchase Accounts"),
-    # Bank / cash
-    ("Cash",                      "Cash-in-Hand"),
-    ("Bank Account",              "Bank Accounts"),
-    # Sundry
-    ("Sundry Debtors",            "Sundry Debtors"),
-    ("Sundry Creditors",          "Sundry Creditors"),
+    # Service expense ledgers
+    ("Service Charges",           "Indirect Expenses"),
+    ("Freight & Forwarding Charges", "Direct Expenses"),
     ("Discount Allowed",          "Indirect Expenses"),
     ("Discount Received",         "Indirect Incomes"),
-    ("Freight & Forwarding Charges", "Direct Expenses"),
     ("Other Income",              "Indirect Incomes"),
     ("Other Expenses",            "Indirect Expenses"),
+    # Bank / cash (generic — clients may rename)
+    ("Cash",                      "Cash-in-Hand"),
+    ("Bank Account",              "Bank Accounts"),
+    # Opening stock
     ("Opening Stock",             "Stock-in-Hand"),
 ]
 
