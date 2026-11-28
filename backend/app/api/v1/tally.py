@@ -11,9 +11,56 @@ from app.core.database import get_db
 from app.core.tally_routing import route_tally_xml
 from app.core.deps import get_current_user
 from app.models.client import Client
+from app.models.ledger import Ledger
 from app.models.tenant import Tenant
 
 router = APIRouter()
+
+# Standard ledgers seeded into Clearbook's DB when a Tally company is first configured.
+# These are also pushed to TallyPrime by the /tally-masters/push-standard endpoint.
+_STANDARD_LEDGER_SEEDS = [
+    ("Output VAT 5%",                  "Output VAT 5%",                  "Duties & Taxes"),
+    ("Input VAT 5%",                   "Input VAT 5%",                   "Duties & Taxes"),
+    ("VAT Payable",                    "VAT Payable",                    "Duties & Taxes"),
+    ("Sales Account",                  "Sales Account",                  "Sales Accounts"),
+    ("Purchase Account",               "Purchase Account",               "Purchase Accounts"),
+    ("Sales Return",                   "Sales Return",                   "Sales Accounts"),
+    ("Purchase Return",                "Purchase Return",                "Purchase Accounts"),
+    ("Service Charges",                "Service Charges",                "Indirect Expenses"),
+    ("Freight & Forwarding Charges",   "Freight & Forwarding Charges",   "Direct Expenses"),
+    ("Discount Allowed",               "Discount Allowed",               "Indirect Expenses"),
+    ("Discount Received",              "Discount Received",              "Indirect Incomes"),
+    ("Other Income",                   "Other Income",                   "Indirect Incomes"),
+    ("Other Expenses",                 "Other Expenses",                 "Indirect Expenses"),
+    ("Cash",                           "Cash",                           "Cash-in-Hand"),
+]
+
+
+async def _seed_standard_ledgers(tenant_id: str, db: AsyncSession) -> int:
+    """Insert standard ledgers for a tenant if they don't already exist. Returns count added."""
+    existing_result = await db.execute(
+        select(Ledger.tally_name).where(Ledger.tenant_id == tenant_id)
+    )
+    existing = {row[0] for row in existing_result.all()}
+    added = 0
+    import uuid as _uuid
+    from datetime import datetime as _dt
+    for name, tally_name, group in _STANDARD_LEDGER_SEEDS:
+        if tally_name not in existing:
+            db.add(Ledger(
+                id=str(_uuid.uuid4()),
+                tenant_id=tenant_id,
+                name=name,
+                tally_name=tally_name,
+                group=group,
+                is_active=True,
+                created_at=_dt.utcnow(),
+                updated_at=_dt.utcnow(),
+            ))
+            added += 1
+    if added:
+        await db.commit()
+    return added
 
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
@@ -63,6 +110,7 @@ async def update_tally_settings(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
 
+    had_company = bool(client.tally_company)
     if payload.tally_host is not None:
         client.tally_host = payload.tally_host
     if payload.tally_port is not None:
@@ -74,7 +122,13 @@ async def update_tally_settings(
 
     await db.commit()
     await db.refresh(client)
-    return {"success": True, "client_id": client.id}
+
+    # Auto-seed standard ledgers into Clearbook the first time a Tally company is configured.
+    ledgers_seeded = 0
+    if not had_company and client.tally_company:
+        ledgers_seeded = await _seed_standard_ledgers(client.tenant_id, db)
+
+    return {"success": True, "client_id": client.id, "ledgers_seeded": ledgers_seeded}
 
 
 @router.get("/test/{client_id}")
