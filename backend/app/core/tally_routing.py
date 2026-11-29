@@ -4,9 +4,10 @@ Tally routing abstraction.
 Decides whether to send XML through the WebSocket tunnel (production)
 or via direct HTTP (development / direct_mode clients).
 
-All Tally API endpoints call route_tally_xml() — they never talk to
+All Tally API endpoints call route_tally_xml() â€” they never talk to
 Tally directly.
 """
+import asyncio
 import logging
 
 import httpx
@@ -16,6 +17,9 @@ from app.core.tally_tunnel import tunnel_manager
 from app.models.client import Client
 
 logger = logging.getLogger(__name__)
+
+# Seconds to wait for the connector to reconnect (server restarts, network blips)
+TUNNEL_WAIT_SECONDS = 20
 
 
 async def _direct_http(host: str, port: int, xml_payload: str) -> str:
@@ -39,13 +43,18 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
     Route a Tally XML request for the given client.
 
     Priority:
-      1. WebSocket tunnel — if the connector is connected (production)
-      2. Direct HTTP      — if ENV=development or client.tally_direct_mode
-      3. Raise ConnectionError — connector not installed / disconnected
+      1. WebSocket tunnel â€” if the connector is connected (production)
+      2. Direct HTTP      â€” if ENV=development or client.tally_direct_mode
+      3. Raise ConnectionError â€” connector not installed / disconnected
     """
     tenant_id = str(client.tenant_id)
     client_id = str(client.id)
 
+    # Wait for the connector to reconnect after a server restart or network blip
+    for _ in range(TUNNEL_WAIT_SECONDS):
+        if tunnel_manager.is_connected(tenant_id):
+            break
+        await asyncio.sleep(1)
     if tunnel_manager.is_connected(tenant_id):
         logger.info("[TallyRoute] Via tunnel: tenant=%s", tenant_id)
         return await tunnel_manager.send_and_wait(tenant_id, xml_payload)
