@@ -301,8 +301,13 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
           </ALLLEDGERENTRIES.LIST>"""
 
     is_invoice_type = tally_vch_type.lower() in ("sales", "purchase", "credit note", "debit note")
+    if not is_invoice_type:
+        obj_view = "Accounting Voucher View"
+    elif tally_vch_type.lower() in ("purchase", "debit note"):
+        obj_view = "Purchase Invoice View"
+    else:
+        obj_view = "Invoice Voucher View"
     if not is_item_invoice:
-        obj_view = "Invoice Voucher View" if is_invoice_type else "Accounting Voucher View"
         # Consolidate duplicate ledger entries and find party ledger
         from collections import defaultdict as _dd
         _consolidated: dict[tuple, float] = _dd(float)
@@ -411,8 +416,11 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <ISDEEMEDPOSITIVE>{is_deemed_positive}</ISDEEMEDPOSITIVE>
             <AMOUNT>{tally_amount:.2f}</AMOUNT>{bill_xml}{cost_centre_xml}
           </ALLLEDGERENTRIES.LIST>"""
-        if is_debit and not party_ledger_name:
-            party_ledger_name = ledger_name
+        if not party_ledger_name:
+            if tally_vch_type.lower() in ("purchase", "debit note") and not is_debit:
+                party_ledger_name = ledger_name
+            elif tally_vch_type.lower() not in ("purchase", "debit note") and is_debit:
+                party_ledger_name = ledger_name
 
     # Item Invoice XML — includes inventory allocation lines
     inventory_xml = ""
@@ -457,7 +465,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     </REQUESTDESC>
     <REQUESTDATA>
       <TALLYMESSAGE xmlns:UDF="TallyUDF">
-        <VOUCHER VCHTYPE="{tally_vch_type}" ACTION="Create" OBJVIEW="Invoice Voucher View">
+        <VOUCHER VCHTYPE="{tally_vch_type}" ACTION="Create" OBJVIEW="{obj_view}">
           <DATE>{tally_date}</DATE>
           <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
           <NARRATION>{_xml_escape(narration)}</NARRATION>
