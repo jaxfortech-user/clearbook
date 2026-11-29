@@ -78,9 +78,9 @@ RULES:
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
-- vendor_name: the COUNTERPARTY supplying goods/services or being paid â€” NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here.
-- buyer_name: the COUNTERPARTY who is the customer â€” for a receipt voucher, this is the CUSTOMER who made the payment.
-- bank_account: the bank account name used for payment/receipt (e.g. "Emirates NBD Current Account") â€” extract exactly as shown
+- vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here.
+- buyer_name: the COUNTERPARTY who is the customer Ã¢â‚¬â€ for a receipt voucher, this is the CUSTOMER who made the payment.
+- bank_account: the bank account name used for payment/receipt (e.g. "Emirates NBD Current Account") Ã¢â‚¬â€ extract exactly as shown
 - Null for missing fields, never empty string
 """
 
@@ -257,7 +257,7 @@ def _pdf_to_image(pdf_path: str) -> tuple[bytes, str]:
 
 # -- Voucher suggestion (called by POST /documents/{id}/create-voucher) -------
 
-def suggest_voucher_entries(extracted_data: dict) -> dict:
+def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None) -> dict:
     """
     Build complete voucher suggestion from extracted document data.
     - Detects item vs accounting invoice automatically
@@ -273,6 +273,12 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
     vat_rate = extracted_data.get("vat_rate")
     vendor = extracted_data.get("vendor_name") or "Supplier"
     buyer = extracted_data.get("buyer_name") or "Customer"
+    own = (own_company or "").strip().lower()
+    if own:
+        if doc_type == "sales_invoice" and buyer.strip().lower() == own and vendor.strip().lower() != own:
+            vendor, buyer = buyer, vendor
+        if doc_type == "purchase_invoice" and vendor.strip().lower() == own and buyer.strip().lower() != own:
+            vendor, buyer = buyer, vendor
     currency = extracted_data.get("currency") or "AED"
     narration = _build_narration(extracted_data)
     line_items = extracted_data.get("line_items") or []
@@ -355,7 +361,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
         }
 
     if doc_type == "contra_voucher":
-        # Cash â†” Bank transfer within same entity
+        # Cash Ã¢â€ â€ Bank transfer within same entity
         # Typically: Dr Cash, Cr Bank (withdrawal) or Dr Bank, Cr Cash (deposit)
         payment_method = (extracted_data.get("payment_method") or "").lower()
         notes_lower = (extracted_data.get("notes") or "").lower()
@@ -380,7 +386,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
         }
 
     if doc_type == "journal_voucher":
-        # Internal journal â€” try to build meaningful entries from line items
+        # Internal journal Ã¢â‚¬â€ try to build meaningful entries from line items
         entries = []
         if line_items:
             for li in line_items:
@@ -416,7 +422,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
                     "ledger_name": "Purchase Account",
                     "is_debit": True,
                     "amount": round(item["amount"], 2),
-                    "notes": f"{item['name']} â€“ {item['quantity']} {item['per']} @ {item['unit_price']}",
+                    "notes": f"{item['name']} Ã¢â‚¬â€œ {item['quantity']} {item['per']} @ {item['unit_price']}",
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
@@ -458,7 +464,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
                     "ledger_name": "Sales Account",
                     "is_debit": False,
                     "amount": round(item["amount"], 2),
-                    "notes": f"{item['name']} â€“ {item['quantity']} {item['per']} @ {item['unit_price']}",
+                    "notes": f"{item['name']} Ã¢â‚¬â€œ {item['quantity']} {item['per']} @ {item['unit_price']}",
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
@@ -539,7 +545,7 @@ def extract_bank_statement(file_path: str) -> dict:
     if ext in (".xlsx", ".xls"):
         return _extract_bank_statement_excel(file_path)
 
-    # PDF or image â€” use Vision API
+    # PDF or image Ã¢â‚¬â€ use Vision API
     if ext == ".pdf":
         image_bytes, mime_type = _pdf_to_image(file_path)
     else:
@@ -567,7 +573,7 @@ def extract_bank_statement(file_path: str) -> dict:
 
 
 def _extract_bank_statement_csv(file_path: str) -> dict:
-    """Parse a CSV bank statement â€” send raw text to GPT to extract structured transactions."""
+    """Parse a CSV bank statement Ã¢â‚¬â€ send raw text to GPT to extract structured transactions."""
     import csv as csv_mod
     rows = []
     try:
@@ -592,7 +598,7 @@ def _extract_bank_statement_csv(file_path: str) -> dict:
 
 
 def _extract_bank_statement_excel(file_path: str) -> dict:
-    """Parse an Excel bank statement â€” convert to text then send to GPT."""
+    """Parse an Excel bank statement Ã¢â‚¬â€ convert to text then send to GPT."""
     try:
         import openpyxl
         wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
@@ -647,7 +653,7 @@ _BANK_STATEMENT_PROMPT = """Extract all transactions from this bank statement. R
 }
 
 RULES:
-- Extract EVERY transaction row â€” do not skip any
+- Extract EVERY transaction row Ã¢â‚¬â€ do not skip any
 - debit = money going OUT (negative cash flow), credit = money coming IN (positive)
 - If the statement shows a single signed amount column: negative = debit, positive = credit
 - dates must be YYYY-MM-DD format

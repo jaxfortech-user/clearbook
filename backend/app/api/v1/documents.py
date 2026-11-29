@@ -18,6 +18,7 @@ from app.models.user import User
 from app.models.document import Document
 from app.models.voucher import Voucher
 from app.models.ledger import Ledger
+from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
 
 router = APIRouter()
@@ -27,7 +28,7 @@ HANDWRITTEN_THRESHOLD = 0.75
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf", ".webp", ".xlsx", ".xls", ".csv", ".docx", ".doc"}
 
 
-# ── S3 helpers ────────────────────────────────────────────────────────────────
+# â”€â”€ S3 helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _s3_client():
     return boto3.client(
@@ -64,7 +65,7 @@ def _s3_presigned_url(s3_key: str, expiry: int = 3600) -> str:
     )
 
 
-# ── Background extraction ─────────────────────────────────────────────────────
+# â”€â”€ Background extraction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 async def _run_extraction(doc_id: str):
     """Background task: download from S3, extract with Vision API, update DB."""
@@ -123,7 +124,7 @@ async def _run_extraction(doc_id: str):
                 os.unlink(tmp_path)
 
 
-# ── Endpoints ─────────────────────────────────────────────────────────────────
+# â”€â”€ Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 @router.post("/upload")
 async def upload_document(
@@ -182,7 +183,7 @@ async def list_documents_by_client(
     status: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Frontend calls GET /documents/client/{clientId} — this route handles it."""
+    """Frontend calls GET /documents/client/{clientId} â€” this route handles it."""
     q = select(Document).filter(Document.client_id == client_id)
     if status:
         q = q.filter(Document.status == status)
@@ -329,7 +330,9 @@ async def create_voucher_from_document(
             "If this is a different document, adjust the narration before creating."
         )
 
-    suggestion = suggest_voucher_entries(doc.extracted_data)
+    client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
+    own_name = client_row.tally_company if client_row else None
+    suggestion = suggest_voucher_entries(doc.extracted_data, own_company=own_name)
 
     # Auto-create any missing ledgers in the tenant's master
     tid = tenant_filter(user) or "system"
@@ -379,7 +382,7 @@ async def create_voucher_from_document(
     }
 
 
-# ── Ledger auto-create ────────────────────────────────────────────────────────
+# â”€â”€ Ledger auto-create â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 # Default Tally group for common ledger names used in UAE accounting
 _LEDGER_GROUP_MAP: dict[str, str] = {
@@ -462,7 +465,7 @@ async def _ensure_ledgers(db: AsyncSession, tenant_id: str, entries: list[dict])
     await db.flush()
 
 
-# ── Helper ────────────────────────────────────────────────────────────────────
+# â”€â”€ Helper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _doc_to_dict(doc: Document) -> dict:
     return {
