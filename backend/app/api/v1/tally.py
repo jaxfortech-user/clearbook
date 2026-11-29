@@ -147,9 +147,9 @@ async def test_tally_connection(client_id: str, db: AsyncSession = Depends(get_d
         response = await route_tally_xml(client, xml)
         return {"connected": True, "message": "Connected to Tally successfully.", "bytes": len(response)}
     except ConnectionError as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        return {"connected": False, "error": str(e)}
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Tally unreachable: {str(e)}")
+        return {"connected": False, "error": f"Tally unreachable: {str(e)}"}
 
 
 # ── Legacy direct test (dev only) ────────────────────────────────────────────
