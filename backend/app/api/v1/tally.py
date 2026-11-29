@@ -315,6 +315,9 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
                 _entry_meta[_k] = _e
         ledger_xml = ""
         party_name = ""
+        # For Purchase/Debit Note: party is the CR side (supplier payable)
+        # For Sales/Credit Note: party is the DR side (customer receivable)
+        _purchase_type = tally_vch_type.lower() in ("purchase", "debit note")
         for (_ln, _is_dr), _ta in _consolidated.items():
             _idp = "Yes" if _is_dr else "No"
             _e = _entry_meta[(_ln, _is_dr)]
@@ -337,8 +340,12 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <ISDEEMEDPOSITIVE>{_idp}</ISDEEMEDPOSITIVE>
             <AMOUNT>{_ta:.2f}</AMOUNT>{_bxml}{_cxml}
           </ALLLEDGERENTRIES.LIST>"""
-            if _is_dr and not party_name:
-                party_name = _ln
+            # Party: CR side for Purchase/Debit Note; DR side for Sales/Credit Note
+            if not party_name:
+                if _purchase_type and not _is_dr:
+                    party_name = _ln
+                elif not _purchase_type and _is_dr:
+                    party_name = _ln
         isinvoice_xml = "\n          <ISINVOICE>Yes</ISINVOICE>" if is_invoice_type else ""
         persistedview_xml = f"\n          <PERSISTEDVIEW>{obj_view}</PERSISTEDVIEW>" if is_invoice_type else ""
         party_xml = f"\n          <PARTYLEDGERNAME>{_xml_escape(party_name)}</PARTYLEDGERNAME>" if party_name and is_invoice_type else ""
