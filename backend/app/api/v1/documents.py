@@ -93,7 +93,8 @@ async def _run_extraction(doc_id: str):
             doc.confidence_score = confidence
             doc.is_handwritten = is_handwritten
             doc.document_type = result_data.get("document_type")
-            doc.status = "extracted" if confidence >= threshold else "needs_review"
+            trn_flags = result_data.get("trn_review") or []
+            doc.status = "extracted" if (confidence >= threshold and not trn_flags) else "needs_review"
             doc.updated_at = datetime.utcnow()
 
             from app.services.audit_service import log as audit_log
@@ -308,6 +309,10 @@ async def create_voucher_from_document(
         raise HTTPException(404, "Document not found")
     if not doc.extracted_data:
         raise HTTPException(400, "No extracted data. Run extraction first.")
+    trn_flags = doc.extracted_data.get("trn_review") or []
+    if trn_flags:
+        details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
+        raise HTTPException(400, f"TRN needs review before creating a voucher: {details}")
 
     # Duplicate detection: check if a voucher for this invoice number already exists
     from app.api.v1.vouchers import check_duplicate_invoice

@@ -1,3 +1,4 @@
+import re
 import base64
 import io
 import json
@@ -77,9 +78,9 @@ RULES:
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
-- vendor_name: the COUNTERPARTY supplying goods/services or being paid — NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here.
-- buyer_name: the COUNTERPARTY who is the customer — for a receipt voucher, this is the CUSTOMER who made the payment.
-- bank_account: the bank account name used for payment/receipt (e.g. "Emirates NBD Current Account") — extract exactly as shown
+- vendor_name: the COUNTERPARTY supplying goods/services or being paid â€” NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here.
+- buyer_name: the COUNTERPARTY who is the customer â€” for a receipt voucher, this is the CUSTOMER who made the payment.
+- bank_account: the bank account name used for payment/receipt (e.g. "Emirates NBD Current Account") â€” extract exactly as shown
 - Null for missing fields, never empty string
 """
 
@@ -130,12 +131,43 @@ def extract_from_image_with_vision(image_bytes: bytes, mime_type: str) -> dict:
 
 # -- New: file-path wrapper (called by background task in documents.py) --------
 
+TRN_FIELDS = ("vendor_trn", "buyer_trn")
+TRN_MAX_ATTEMPTS = 3
+
+
+def _trn_problems(data: dict) -> list:
+    """Return the TRN fields whose value is present but not 15 digits (UAE TRN)."""
+    problems = []
+    for field in TRN_FIELDS:
+        value = data.get(field)
+        if value in (None, ""):
+            continue
+        digits = re.sub(r"\D", "", str(value))
+        if len(digits) != 15:
+            problems.append({"field": field, "value": str(value), "digits": len(digits)})
+    return problems
+
+
 def extract_document(file_path: str) -> dict:
     """
     Main entry point for the background extraction task.
     Reads a file from disk and routes to vision or text extraction.
     For PDFs, sends up to 4 pages to the Vision API as multiple images.
+    Re-runs extraction (up to TRN_MAX_ATTEMPTS) when a UAE TRN is not 15 digits.
+    If it still fails, the result carries trn_review so the document is flagged.
     """
+    result = _extract_once(file_path)
+    attempts = 1
+    while _trn_problems(result) and attempts < TRN_MAX_ATTEMPTS:
+        result = _extract_once(file_path)
+        attempts += 1
+    problems = _trn_problems(result)
+    if problems:
+        result["trn_review"] = problems
+    return result
+
+
+def _extract_once(file_path: str) -> dict:
     ext = Path(file_path).suffix.lower()
 
     if ext == ".pdf":
@@ -323,7 +355,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
         }
 
     if doc_type == "contra_voucher":
-        # Cash ↔ Bank transfer within same entity
+        # Cash â†” Bank transfer within same entity
         # Typically: Dr Cash, Cr Bank (withdrawal) or Dr Bank, Cr Cash (deposit)
         payment_method = (extracted_data.get("payment_method") or "").lower()
         notes_lower = (extracted_data.get("notes") or "").lower()
@@ -348,7 +380,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
         }
 
     if doc_type == "journal_voucher":
-        # Internal journal — try to build meaningful entries from line items
+        # Internal journal â€” try to build meaningful entries from line items
         entries = []
         if line_items:
             for li in line_items:
@@ -384,7 +416,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
                     "ledger_name": "Purchase Account",
                     "is_debit": True,
                     "amount": round(item["amount"], 2),
-                    "notes": f"{item['name']} – {item['quantity']} {item['per']} @ {item['unit_price']}",
+                    "notes": f"{item['name']} â€“ {item['quantity']} {item['per']} @ {item['unit_price']}",
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
@@ -426,7 +458,7 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
                     "ledger_name": "Sales Account",
                     "is_debit": False,
                     "amount": round(item["amount"], 2),
-                    "notes": f"{item['name']} – {item['quantity']} {item['per']} @ {item['unit_price']}",
+                    "notes": f"{item['name']} â€“ {item['quantity']} {item['per']} @ {item['unit_price']}",
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
@@ -507,7 +539,7 @@ def extract_bank_statement(file_path: str) -> dict:
     if ext in (".xlsx", ".xls"):
         return _extract_bank_statement_excel(file_path)
 
-    # PDF or image — use Vision API
+    # PDF or image â€” use Vision API
     if ext == ".pdf":
         image_bytes, mime_type = _pdf_to_image(file_path)
     else:
@@ -535,7 +567,7 @@ def extract_bank_statement(file_path: str) -> dict:
 
 
 def _extract_bank_statement_csv(file_path: str) -> dict:
-    """Parse a CSV bank statement — send raw text to GPT to extract structured transactions."""
+    """Parse a CSV bank statement â€” send raw text to GPT to extract structured transactions."""
     import csv as csv_mod
     rows = []
     try:
@@ -560,7 +592,7 @@ def _extract_bank_statement_csv(file_path: str) -> dict:
 
 
 def _extract_bank_statement_excel(file_path: str) -> dict:
-    """Parse an Excel bank statement — convert to text then send to GPT."""
+    """Parse an Excel bank statement â€” convert to text then send to GPT."""
     try:
         import openpyxl
         wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
@@ -615,7 +647,7 @@ _BANK_STATEMENT_PROMPT = """Extract all transactions from this bank statement. R
 }
 
 RULES:
-- Extract EVERY transaction row — do not skip any
+- Extract EVERY transaction row â€” do not skip any
 - debit = money going OUT (negative cash flow), credit = money coming IN (positive)
 - If the statement shows a single signed amount column: negative = debit, positive = credit
 - dates must be YYYY-MM-DD format
