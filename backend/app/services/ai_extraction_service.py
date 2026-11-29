@@ -259,6 +259,10 @@ def suggest_voucher_entries(extracted_data: dict) -> dict:
     stock_items = []
     # Default cost centre for the invoice (fallback for each line)
     invoice_cost_centre = extracted_data.get("cost_centre") or None
+    # Service purchases (accounting invoices) need a cost centre for Tally cost reports.
+    # Default when the extraction didn't find one; override per invoice if needed.
+    if doc_type == "purchase_invoice" and not has_stock_items and not invoice_cost_centre:
+        invoice_cost_centre = "General & Administration"
 
     if has_stock_items:
         for li in line_items:

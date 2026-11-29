@@ -346,6 +346,7 @@ async def create_voucher_from_document(
         stock_items=suggestion.get("stock_items") or [],
         party_name=extracted.get("vendor_name") or extracted.get("buyer_name"),
         party_address=extracted.get("vendor_address") or extracted.get("buyer_address"),
+        bill_ref=invoice_number or None,
         dispatch_details=extracted.get("dispatch_details"),
         voucher_date=datetime.strptime(extracted["document_date"], "%Y-%m-%d").date()
             if extracted.get("document_date") else date.today(),

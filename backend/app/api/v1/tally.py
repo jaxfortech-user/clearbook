@@ -249,7 +249,7 @@ def _post_tally_xml(host: str, port: int, xml_body: str) -> str:
 
 
 def _build_voucher_xml(company, voucher_type, date, narration, entries,
-                       stock_items=None, invoice_subtype=None) -> str:
+                       stock_items=None, invoice_subtype=None, reference="") -> str:
     """
     Build Tally Import XML for a voucher.
     - stock_items present + invoice_subtype == 'item_invoice' → Item Invoice view with inventory lines
@@ -368,7 +368,8 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
           <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
           <NARRATION>{_xml_escape(narration)}</NARRATION>
           <VOUCHERTYPENAME>{tally_vch_type}</VOUCHERTYPENAME>{isinvoice_xml}{persistedview_xml}{party_xml}
-          <VOUCHERNUMBER></VOUCHERNUMBER>{ledger_xml}
+          <VOUCHERNUMBER></VOUCHERNUMBER>
+          <REFERENCE>{_xml_escape(reference)}</REFERENCE>{ledger_xml}
         </VOUCHER>
       </TALLYMESSAGE>
     </REQUESTDATA>
@@ -472,7 +473,8 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
           <VOUCHERTYPENAME>{tally_vch_type}</VOUCHERTYPENAME>
           <ISINVOICE>Yes</ISINVOICE>
           <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>{party_xml}
-          <VOUCHERNUMBER></VOUCHERNUMBER>{ledger_xml}{inventory_xml}
+          <VOUCHERNUMBER></VOUCHERNUMBER>
+          <REFERENCE>{_xml_escape(reference)}</REFERENCE>{ledger_xml}{inventory_xml}
         </VOUCHER>
       </TALLYMESSAGE>
     </REQUESTDATA>

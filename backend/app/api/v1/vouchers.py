@@ -360,6 +360,18 @@ def _auto_ledger_entries(voucher_type: str, party_name: str | None, amount: floa
     elif vtype == "contra":
         return [{"ledger_name": "Cash", "is_debit": True, "amount": amount},
                 {"ledger_name": "Bank Account", "is_debit": False, "amount": amount}]
+    elif vtype == "purchase":
+        return [{"ledger_name": "Purchase Account", "is_debit": True, "amount": amount},
+                {"ledger_name": party, "is_debit": False, "amount": amount}]
+    elif vtype == "sales":
+        return [{"ledger_name": party, "is_debit": True, "amount": amount},
+                {"ledger_name": "Sales Account", "is_debit": False, "amount": amount}]
+    elif vtype == "credit note":
+        return [{"ledger_name": "Sales Account", "is_debit": True, "amount": amount},
+                {"ledger_name": party, "is_debit": False, "amount": amount}]
+    elif vtype == "debit note":
+        return [{"ledger_name": party, "is_debit": True, "amount": amount},
+                {"ledger_name": "Purchase Account", "is_debit": False, "amount": amount}]
     else:
         return [{"ledger_name": party, "is_debit": True, "amount": amount},
                 {"ledger_name": "Cash", "is_debit": False, "amount": amount}]
@@ -431,6 +443,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
                 company=company, voucher_type=v.voucher_type, date=voucher_date,
                 narration=v.narration or "", entries=entries,
                 stock_items=stock_items, invoice_subtype=invoice_subtype,
+                reference=v.bill_ref or "",
             )
 
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
