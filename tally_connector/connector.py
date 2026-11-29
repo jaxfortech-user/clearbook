@@ -364,7 +364,12 @@ def main():
     connector_thread.start()
 
     # Tray blocks the main thread until the user clicks Exit.
-    _build_tray_icon(stop_event)
+    # If pystray is unavailable, fall back to blocking on stop_event.
+    try:
+        _build_tray_icon(stop_event)
+    except Exception as exc:
+        log.warning("Tray icon unavailable (%s) — running headless.", exc)
+        stop_event.wait()  # block until connector thread sets it
 
     # User clicked Exit — wait for connector thread to finish
     stop_event.set()
