@@ -1,6 +1,6 @@
 """
-Voucher approval workflow endpoints — fully async.
-Status flow: draft → pending_approval → approved → synced_to_tally | rejected
+Voucher approval workflow endpoints â€” fully async.
+Status flow: draft â†’ pending_approval â†’ approved â†’ synced_to_tally | rejected
 
 Phase 1 MVP additions:
   - Audit logging on every status change
@@ -346,7 +346,7 @@ async def check_duplicate_invoice(db: AsyncSession, client_id: str, invoice_numb
 # -- Auto ledger entry generator ---------------------------------------------
 
 def _auto_ledger_entries(voucher_type: str, party_name: str | None, amount: float) -> list:
-    # Journal and Contra: return empty — user must supply lines manually
+    # Journal and Contra: return empty â€” user must supply lines manually
     if voucher_type.lower() in ("journal", "contra"):
         return []
     party = (party_name or "Party Account").strip()
@@ -451,7 +451,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
         if stock_items:
             _, failed_items = await _ensure_stock_items_via_tunnel(company, _effective_client, stock_items)
             if failed_items:
-                # Tally setup doesn't support inventory — fall back to accounting voucher
+                # Tally setup doesn't support inventory â€” fall back to accounting voucher
                 xml = _build_voucher_xml(
                     company=company, voucher_type=v.voucher_type, date=voucher_date,
                     narration=v.narration or "", entries=entries,
@@ -474,7 +474,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
         if "LINEERROR" in response_text or "IMPORTERROR" in response_text:
             return {"success": False, "error": response_text}
 
-        # Check CREATED count — EDU/strict Tally may accept HTTP but create 0 vouchers
+        # Check CREATED count â€” EDU/strict Tally may accept HTTP but create 0 vouchers
         import xml.etree.ElementTree as _ET
         try:
             _root = _ET.fromstring(response_text)
@@ -537,6 +537,7 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "voucher_date": v.voucher_date.isoformat() if v.voucher_date else None,
         "party_name": v.party_name,
         "narration": v.narration,
+        "reference_number": v.bill_ref,
         "total_amount": float(v.amount) if v.amount else 0,
         "amount": float(v.amount) if v.amount else 0,
         "tax_amount": float(v.tax_amount) if v.tax_amount else 0,
@@ -581,7 +582,7 @@ async def submit_voucher(
     return {"id": voucher.id, "status": voucher.status}
 
 
-# ── Outstanding (bill-by-bill) ─────────────────────────────────────────────
+# â”€â”€ Outstanding (bill-by-bill) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class SettleRequest(BaseModel):
     settled_ref: str
@@ -598,6 +599,7 @@ def _outstanding_dict(v: Voucher):
         "amount": float(v.amount or 0),
         "tax_amount": float(v.tax_amount or 0),
         "narration": v.narration,
+        "reference_number": v.bill_ref,
         "status": v.status,
         "is_settled": v.is_settled,
         "settled_ref": v.settled_ref,
@@ -653,7 +655,7 @@ async def settle_voucher(
     return _outstanding_dict(voucher)
 
 
-# ── Tally XML builders for Payment / Receipt / Journal / Contra ──────────────
+# â”€â”€ Tally XML builders for Payment / Receipt / Journal / Contra â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _tally_date(d) -> str:
     from datetime import date as _d
@@ -767,7 +769,7 @@ def _make_contra_xml(v, company: str, voucher_date=None) -> str:
   </IMPORTDATA></BODY></ENVELOPE>"""
 
 
-# ── Manual voucher create ─────────────────────────────────────────────────────
+# â”€â”€ Manual voucher create â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class LineItemReq(BaseModel):
     ledger: str
