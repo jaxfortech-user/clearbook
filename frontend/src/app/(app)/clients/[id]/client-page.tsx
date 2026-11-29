@@ -709,7 +709,7 @@ function ClientDetailInner() {
 
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
                   <input type="checkbox" checked={tallyEduMode} onChange={e => setTallyEduMode(e.target.checked)} style={{ width: "14px", height: "14px", cursor: "pointer" }} />
-                  <span style={{ fontSize: "12.5px", color: "#525252" }}>EDU mode (round dates to 1st of month)</span>
+                  <span style={{ fontSize: "12.5px", color: "#525252" }}>EDU mode (dates rounded to last day of month)</span>
                 </label>
 
                 {tallyError && (
