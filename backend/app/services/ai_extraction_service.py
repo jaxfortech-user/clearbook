@@ -134,12 +134,15 @@ def extract_document(file_path: str) -> dict:
     """
     Main entry point for the background extraction task.
     Reads a file from disk and routes to vision or text extraction.
+    For PDFs, sends up to 4 pages to the Vision API as multiple images.
     """
     ext = Path(file_path).suffix.lower()
 
     if ext == ".pdf":
-        image_bytes, mime_type = _pdf_to_image(file_path)
-        return extract_from_image_with_vision(image_bytes, mime_type)
+        pages = _pdf_to_images(file_path, max_pages=4)
+        if len(pages) == 1:
+            return extract_from_image_with_vision(pages[0][0], pages[0][1])
+        return _extract_from_multi_page_pdf(pages)
 
     mime_map = {
         ".jpg": "image/jpeg",
@@ -153,48 +156,71 @@ def extract_document(file_path: str) -> dict:
     return extract_from_image_with_vision(image_bytes, mime_type)
 
 
-def _pdf_to_image(pdf_path: str) -> tuple[bytes, str]:
-    """
-    Convert first page of PDF to PNG for Vision API.
+def _extract_from_multi_page_pdf(pages: list[tuple[bytes, str]]) -> dict:
+    """Send all pages of a PDF to GPT-4o Vision in a single call."""
+    content = [{"type": "text", "text": EXTRACTION_PROMPT + "\n\nThis document has multiple pages. Extract from ALL pages combined."}]
+    for i, (image_bytes, mime_type) in enumerate(pages):
+        image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+        content.append({"type": "text", "text": f"Page {i + 1}:"})
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}", "detail": "high"}})
 
-    Tries pymupdf (fitz) first — no system dependencies needed.
-    Falls back to pdf2image (requires poppler).
-    Raises if neither is available so the caller gets a clear error
-    instead of silently sending raw PDF bytes that the Vision API rejects.
+    response = client.chat.completions.create(
+        model="gpt-4o",
+        messages=[
+            {"role": "system", "content": "You are a precise UAE accounting document extractor. Always return valid JSON only."},
+            {"role": "user", "content": content},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0,
+    )
+    return json.loads(response.choices[0].message.content)
+
+
+def _pdf_to_images(pdf_path: str, max_pages: int = 4) -> list[tuple[bytes, str]]:
+    """
+    Convert up to max_pages pages of a PDF to PNG images.
+    Returns a list of (image_bytes, mime_type) tuples.
     """
     # --- Attempt 1: pymupdf (pip install pymupdf) ---
     try:
         import fitz  # pymupdf
         doc = fitz.open(pdf_path)
-        page = doc[0]
-        # Render at 2x zoom (150 dpi equivalent) for good OCR quality
+        results = []
         mat = fitz.Matrix(2.0, 2.0)
-        pix = page.get_pixmap(matrix=mat)
-        buf = io.BytesIO(pix.tobytes("png"))
+        for i in range(min(max_pages, len(doc))):
+            pix = doc[i].get_pixmap(matrix=mat)
+            results.append((pix.tobytes("png"), "image/png"))
         doc.close()
-        return buf.getvalue(), "image/png"
+        return results
     except ImportError:
-        pass  # pymupdf not installed, try next
+        pass
     except Exception as e:
         raise RuntimeError(f"pymupdf failed to convert PDF: {e}") from e
 
     # --- Attempt 2: pdf2image (pip install pdf2image + poppler) ---
     try:
         from pdf2image import convert_from_path
-        images = convert_from_path(pdf_path, first_page=1, last_page=1, dpi=200)
-        buf = io.BytesIO()
-        images[0].save(buf, format="PNG")
-        return buf.getvalue(), "image/png"
+        images = convert_from_path(pdf_path, first_page=1, last_page=max_pages, dpi=200)
+        results = []
+        for img in images:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            results.append((buf.getvalue(), "image/png"))
+        return results
     except ImportError:
-        pass  # pdf2image not installed either
+        pass
     except Exception as e:
         raise RuntimeError(f"pdf2image failed to convert PDF: {e}") from e
 
-    # --- Neither library available ---
     raise RuntimeError(
         "Cannot convert PDF to image: neither 'pymupdf' nor 'pdf2image' is installed. "
         "Run: pip install pymupdf"
     )
+
+
+def _pdf_to_image(pdf_path: str) -> tuple[bytes, str]:
+    """Convert first page of PDF to PNG (kept for backward compatibility)."""
+    return _pdf_to_images(pdf_path, max_pages=1)[0]
 
 
 # -- Voucher suggestion (called by POST /documents/{id}/create-voucher) -------
