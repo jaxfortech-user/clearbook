@@ -85,8 +85,46 @@ def _show_setup_wizard(config_path: Path) -> dict:
     return config
 
 
+SETUP_FILE_NAME = "clearbook-setup.json"
+_SETUP_KEYS = ("clearbook_host", "api_key", "tally_host", "tally_port")
+
+
+def _app_dir() -> Path:
+    """Folder that holds the exe (or this script when run from source)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def _import_setup_file(config_path: Path) -> bool:
+    """
+    If a setup file sits beside the exe (downloaded from Clearbook with this
+    PC's key already in it), copy it into the saved config and delete it.
+    Lets the CA set up a PC by double-clicking, with no key to paste.
+    """
+    setup = _app_dir() / SETUP_FILE_NAME
+    if not setup.exists():
+        return False
+    try:
+        data = json.loads(setup.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    if not str(data.get("api_key", "")).strip():
+        return False
+    config = {**DEFAULTS, **{k: data[k] for k in _SETUP_KEYS if k in data}}
+    config["api_key"] = str(data["api_key"]).strip()
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+    try:
+        setup.unlink()
+    except OSError:
+        pass
+    return True
+
+
 def load_config() -> dict:
     config_path = get_config_dir() / "config.json"
+    _import_setup_file(config_path)
 
     # First run — show wizard
     if not config_path.exists():

@@ -44,5 +44,7 @@ class Voucher(Base):
     stock_items: Mapped[dict] = mapped_column(JSON, nullable=True)
     dispatch_details: Mapped[str] = mapped_column(Text, nullable=True)
     party_address: Mapped[str] = mapped_column(Text, nullable=True)
+    queued_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)           # when it was queued for Tally
+    queue_alert_sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)  # stale-queue alert sent
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

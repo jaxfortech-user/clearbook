@@ -1,22 +1,24 @@
 """
-WebSocket endpoint for the Tally Connector Agent.
+WebSocket endpoint for the Tally Connector agent.
 
-The Windows agent opens ONE persistent WSS connection per CA firm (tenant).
-Nginx proxies it with 3600s timeouts (see nginx.conf).
+Each ClearbookConnector.exe install (one Tally PC) opens one persistent WSS
+connection authenticated by its own connector API key.
 
-Endpoint: GET /api/v1/tally/ws?token=<api_key>
+Endpoint: GET /api/v1/tally/ws/?token=<connector_api_key>
 """
 import logging
+from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
+from app.core.database import AsyncSessionLocal, get_db
 from app.core.tally_tunnel import tunnel_manager
 from app.models.client import Client
-from app.models.tenant import Tenant
+from app.models.tally_connector import TallyConnector
+from app.services.tally_queue import schedule_queue_retry
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -24,55 +26,78 @@ router = APIRouter()
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
-async def _verify_connector_token(token: str, db: AsyncSession) -> Optional[str]:
-    """Validate the connector API key and return tenant_id, or None if invalid."""
-    result = await db.execute(
-        select(Tenant).where(Tenant.connector_api_key == token)
-    )
-    tenant = result.scalar_one_or_none()
-    return str(tenant.id) if tenant else None
+async def _connector_for_token(token: str) -> Optional[tuple[str, str]]:
+    """Return (connector_id, tenant_id) for a valid key, else None."""
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                select(TallyConnector.id, TallyConnector.tenant_id).where(
+                    TallyConnector.api_key == token
+                )
+            )
+        ).first()
+    return (row[0], row[1]) if row else None
 
 
-async def _set_all_clients_status(tenant_id: str, status: str, db: AsyncSession) -> None:
-    """Update tally_connector_status for every client under this tenant."""
-    await db.execute(
-        update(Client)
-        .where(Client.tenant_id == tenant_id)
-        .values(tally_connector_status=status)
-    )
-    await db.commit()
+async def _set_connector_status(connector_id: str, status: str) -> None:
+    """Record a connector's status and mirror it onto the clients assigned to it."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            update(TallyConnector)
+            .where(TallyConnector.id == connector_id)
+            .values(status=status, last_seen_at=datetime.utcnow())
+        )
+        await db.execute(
+            update(Client)
+            .where(Client.connector_id == connector_id)
+            .values(tally_connector_status=status)
+        )
+        await db.commit()
 
 
 # ── WebSocket endpoint ────────────────────────────────────────────────────────
 
 @router.websocket("/ws/")
-async def tally_connector_ws(
-    websocket: WebSocket,
-    token: str = Query(...),
-    db: AsyncSession = Depends(get_db),
-):
-    tenant_id = await _verify_connector_token(token, db)
-    if not tenant_id:
+async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
+    auth = await _connector_for_token(token)
+    if not auth:
         await websocket.close(code=4001)
-        logger.warning("[WS] Auth failed — invalid token")
+        logger.warning("[WS] Auth failed — unknown connector key")
         return
 
+    connector_id, tenant_id = auth
     await websocket.accept()
-    tunnel_manager.register(tenant_id, websocket)
-    await _set_all_clients_status(tenant_id, "connected", db)
-    logger.info("[WS] Connector connected: tenant=%s", tenant_id)
+    tunnel_manager.register(connector_id, websocket)
+    tunnel_manager.set_tally_alive(connector_id, True)
+    await _set_connector_status(connector_id, "connected")
+    schedule_queue_retry(connector_id)
+    logger.info("[WS] Connector connected: connector=%s tenant=%s", connector_id, tenant_id)
 
+    last_status = "connected"
     try:
         while True:
             data = await websocket.receive_json()
 
-            # Heartbeat from connector
+            # Heartbeat from the connector
             if "tally_alive" in data:
+                tunnel_manager.set_tally_alive(connector_id, bool(data["tally_alive"]))
                 status = "connected" if data["tally_alive"] else "tally_offline"
-                await _set_all_clients_status(tenant_id, status, db)
+                if status != last_status:
+                    await _set_connector_status(connector_id, status)
+                    last_status = status
+                    if status == "connected":
+                        schedule_queue_retry(connector_id)  # Tally just came back
+                else:
+                    async with AsyncSessionLocal() as db:
+                        await db.execute(
+                            update(TallyConnector)
+                            .where(TallyConnector.id == connector_id)
+                            .values(last_seen_at=datetime.utcnow())
+                        )
+                        await db.commit()
                 continue
 
-            # Tally response — resolve pending future
+            # Tally response — resolve the pending request
             request_id = data.get("request_id")
             response_xml = data.get("response_xml", "")
             error = data.get("error")
@@ -82,25 +107,29 @@ async def tally_connector_ws(
                 response_xml = f"<ERROR>{error}</ERROR>"
 
             if request_id:
-                tunnel_manager.resolve(tenant_id, request_id, response_xml)
+                tunnel_manager.resolve(connector_id, request_id, response_xml)
 
     except WebSocketDisconnect:
-        logger.info("[WS] Connector disconnected: tenant=%s", tenant_id)
+        logger.info("[WS] Connector disconnected: connector=%s", connector_id)
+    except Exception:
+        logger.exception("[WS] Connector loop failed: connector=%s", connector_id)
     finally:
-        tunnel_manager.deregister(tenant_id)
-        await _set_all_clients_status(tenant_id, "disconnected", db)
+        # Only mark offline if this socket is still the registered one. A newer
+        # connection from the same PC must not be knocked offline by an old one.
+        if tunnel_manager.deregister(connector_id, websocket):
+            await _set_connector_status(connector_id, "offline")
 
 
-# ── Status endpoint (for frontend indicator) ──────────────────────────────────
+# ── Status endpoint (frontend status dot) ─────────────────────────────────────
 
 @router.get("/ws/connector-status/{client_id}")
 async def connector_status(client_id: str, db: AsyncSession = Depends(get_db)):
-    """Returns live connector status for the frontend status dot."""
+    """Live status of the connector assigned to this client."""
     result = await db.execute(select(Client).where(Client.id == client_id))
     client = result.scalar_one_or_none()
     if not client:
         return {"status": "not_found", "tally_alive": False}
-    is_live = tunnel_manager.is_connected(str(client.tenant_id), client_id)
+    is_live = tunnel_manager.is_connected(client.connector_id or "")
     return {
         "status": client.tally_connector_status,
         "tally_alive": is_live,

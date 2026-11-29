@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { Sidebar } from "@/components/layout/sidebar";
 import { FloatingChat } from "@/components/chat/FloatingChat";
+import { TallyQueueBanner } from "@/components/layout/tally-queue-banner";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -9,6 +10,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <Sidebar />
       </Suspense>
       <div style={{ marginLeft: "236px", minHeight: "100vh" }}>
+        <TallyQueueBanner />
         {children}
       </div>
       <FloatingChat />

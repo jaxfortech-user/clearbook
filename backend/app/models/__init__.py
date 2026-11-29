@@ -8,3 +8,4 @@ from app.models.ledger import Ledger
 from app.models.bank_reconciliation import BankReconciliation, BankTransaction  # NEW
 from app.models.checklist import ChecklistState, ChecklistItem
 from app.models.client_period import ClientPeriod, PeriodChecklistItem, VATReturn
+from app.models.tally_connector import TallyConnector

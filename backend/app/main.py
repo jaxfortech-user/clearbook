@@ -4,15 +4,20 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
+import asyncio
+
 from app.core.tally_tunnel import tunnel_manager
 from app.api.v1 import api_router
+from app.services.tally_queue import run_alert_loop
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
+    # Startup — background check for vouchers stuck in the Tally queue
+    alert_task = asyncio.create_task(run_alert_loop())
     yield
-    # Shutdown — close all active tunnel connections cleanly
+    # Shutdown
+    alert_task.cancel()
     await tunnel_manager.disconnect_all()
 
 

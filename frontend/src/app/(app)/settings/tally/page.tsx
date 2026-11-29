@@ -3,7 +3,8 @@
 import { useEffect, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
-import { AlertCircle, CheckCircle, Loader2, Plug, Copy, Check, Download, Database } from "lucide-react";
+import { AlertCircle, CheckCircle, Loader2, Plug, Copy, Check, Database, Monitor } from "lucide-react";
+import Link from "next/link";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -66,10 +67,13 @@ function CopyField({ label, value, mono }: { label: string; value: string; mono?
 }
 
 const STATUS_STYLE: Record<string, { color: string; label: string }> = {
-  online:        { color: "#059669", label: "Connector online" },
-  offline:       { color: "#f59e0b", label: "Connector offline" },
-  not_installed: { color: "#a3a3a3", label: "Connector not installed" },
+  connected:     { color: "#059669", label: "Tally PC online" },
+  tally_offline: { color: "#f59e0b", label: "Tally PC running, Tally closed" },
+  offline:       { color: "#f59e0b", label: "Tally PC offline" },
+  not_installed: { color: "#a3a3a3", label: "No Tally PC assigned" },
 };
+
+type ConnectorOption = { id: string; name: string; status: string };
 
 function TallySettingsInner() {
   const searchParams = useSearchParams();
@@ -87,9 +91,9 @@ function TallySettingsInner() {
   const [port, setPort] = useState("9000");
   const [company, setCompany] = useState("");
   const [connectorStatus, setConnectorStatus] = useState("not_installed");
-  const [connectorApiKey, setConnectorApiKey] = useState("");
+  const [connectorId, setConnectorId] = useState("");
+  const [connectors, setConnectors] = useState<ConnectorOption[]>([]);
   const [saved, setSaved] = useState(false);
-  const [generatingKey, setGeneratingKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -119,7 +123,12 @@ function TallySettingsInner() {
             if (cfg.tally_port)             setPort(String(cfg.tally_port));
             if (cfg.tally_company)          setCompany(cfg.tally_company);
             if (cfg.tally_connector_status) setConnectorStatus(cfg.tally_connector_status);
-            if (cfg.connector_api_key)      setConnectorApiKey(cfg.connector_api_key);
+            setConnectorId(cfg.connector_id || "");
+          }
+          const cRes = await fetch(`${API}/api/v1/connector/connectors`, { headers: { ...authHeader() } });
+          if (cRes.ok) {
+            const data = await cRes.json();
+            setConnectors(data.connectors.map((c: any) => ({ id: c.id, name: c.name, status: c.status })));
           }
         } catch {}
         setLoading(false);
@@ -141,6 +150,7 @@ function TallySettingsInner() {
             tally_host:    host.trim() || "localhost",
             tally_port:    parseInt(port) || 9000,
             tally_company: company.trim(),
+            connector_id:  connectorId,
           }),
         });
       } catch {}
@@ -148,21 +158,6 @@ function TallySettingsInner() {
     setSaving(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
-  }
-
-  async function handleGenerateKey() {
-    setGeneratingKey(true);
-    try {
-      const res = await fetch(`${API}/api/v1/connector/generate-key`, {
-        method: "POST",
-        headers: { ...authHeader() },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setConnectorApiKey(data.api_key);
-      }
-    } catch {}
-    setGeneratingKey(false);
   }
 
   async function handleTest() {
@@ -256,45 +251,39 @@ function TallySettingsInner() {
           </div>
         </div>
 
-        {/* Connector Credentials card */}
+        {/* Tally PC assignment */}
         {clientId && (
           <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
             <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Connector Credentials</span>
-              <a
-                href="https://github.com/jaxfortech-user/clearbook/releases/download/connector-latest/ClearbookConnector.exe"
-                download
-                style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#5266eb", fontWeight: 500, textDecoration: "none" }}
-                onMouseEnter={e => (e.currentTarget.style.textDecoration = "underline")}
-                onMouseLeave={e => (e.currentTarget.style.textDecoration = "none")}
-              >
-                <Download size={12} /> Download Connector
-              </a>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", display: "flex", alignItems: "center", gap: "8px" }}>
+                <Monitor size={14} color="#5266eb" /> Tally PC
+              </span>
+              <Link href="/settings/connectors" style={{ fontSize: "12px", color: "#5266eb", fontWeight: 500, textDecoration: "none" }}>
+                Manage Tally PCs →
+              </Link>
             </div>
-            <div style={{ padding: "16px 24px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+            <div style={{ padding: "16px 24px 20px", display: "flex", flexDirection: "column", gap: "10px" }}>
               <p style={{ fontSize: "12px", color: "#737373", margin: 0, lineHeight: "1.5" }}>
-                Enter the API Key when you run <strong>ClearbookConnector.exe</strong> for the first time.
-                One connector connects all your clients — no Client ID needed.
+                The Tally PC where this client's books are open. Vouchers for this client are posted through that PC.
               </p>
               {loading ? (
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#a3a3a3", fontSize: "12.5px" }}>
-                  <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> Loading…
-                </div>
+                <div style={{ color: "#a3a3a3", fontSize: "12.5px" }}>Loading…</div>
               ) : (
-                <>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                <label style={{ fontSize: "12px", fontWeight: 600, color: "#525252" }}>API Key</label>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <div style={{ flex: 1, height: "36px", padding: "0 11px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "12.5px", background: "#f5f5f5", fontFamily: "monospace", display: "flex", alignItems: "center", overflow: "hidden", whiteSpace: "nowrap" as const }}>
-                    {connectorApiKey || <span style={{ color: "#a3a3a3" }}>Not generated yet</span>}
-                  </div>
-                  <button onClick={handleGenerateKey} disabled={generatingKey}
-                    style={{ height: "36px", padding: "0 14px", borderRadius: "7px", border: "1px solid #e0e0e0", background: "#fff", cursor: "pointer", fontSize: "12px", color: "#5266eb", fontWeight: 600 }}>
-                    {generatingKey ? "…" : connectorApiKey ? "Regenerate" : "Generate"}
-                  </button>
-                </div>
-              </div>
-                </>
+                <select
+                  value={connectorId}
+                  onChange={e => setConnectorId(e.target.value)}
+                  style={{ ...inputStyle, height: "38px" }}
+                >
+                  <option value="">— Not assigned —</option>
+                  {connectors.map(c => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              )}
+              {connectors.length === 0 && !loading && (
+                <p style={{ fontSize: "12px", color: "#92400e", margin: 0 }}>
+                  No Tally PCs yet. <Link href="/settings/connectors" style={{ color: "#5266eb" }}>Add one</Link> first.
+                </p>
               )}
             </div>
           </div>

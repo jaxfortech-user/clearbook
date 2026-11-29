@@ -17,6 +17,7 @@ import {
   ClipboardCheck,
   Building2,
   BookMarked,
+  Monitor,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { clearToken, getAuthUser } from "@/lib/auth";
@@ -36,6 +37,7 @@ const reportsNav = [
 
 const settingsNav = [
   { href: "/settings/ledgers", label: "Ledger Master", icon: BookMarked },
+  { href: "/settings/connectors", label: "Tally PCs", icon: Monitor },
 ];
 
 export function Sidebar() {

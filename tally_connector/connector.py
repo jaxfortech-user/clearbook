@@ -344,8 +344,22 @@ def _migrate_old_configs(config: dict) -> None:
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _keep_awake() -> None:
+    """Stop Windows sleeping from idle while the connector runs (display may still turn off)."""
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+    except Exception:
+        pass
+
+
 def main():
     _mutex = _acquire_single_instance()   # exits if already running
+    _keep_awake()
 
     stop_event = threading.Event()
 

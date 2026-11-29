@@ -13,6 +13,7 @@ function authH(): Record<string, string> {
 }
 
 const statusStyle: Record<string, { bg: string; color: string }> = {
+  queued_for_tally: { bg: "#fef3c7", color: "#b45309" },
   approved:         { bg: "#d1fae5", color: "#059669" },
   pending:          { bg: "#fef3c7", color: "#b45309" },
   pending_approval: { bg: "#fef3c7", color: "#b45309" },
@@ -62,6 +63,7 @@ function VoucherDetailPage() {
   const [posting, setPosting] = useState(false);
   const [postSuccess, setPostSuccess] = useState(false);
   const [postError, setPostError] = useState("");
+  const [queuedMsg, setQueuedMsg] = useState("");
 
   // Ledger entries editor state
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
@@ -199,6 +201,7 @@ function VoucherDetailPage() {
 
     setPosting(true);
     setPostError("");
+    setQueuedMsg("");
     setPostSuccess(false);
     try {
       const qp = new URLSearchParams({
@@ -213,7 +216,10 @@ function VoucherDetailPage() {
       );
       if (res.ok) {
         const data = await res.json();
-        if (data?.success === false) {
+        if (data?.queued) {
+          setQueuedMsg(data.message || "Saved. It will post to Tally automatically when the PC is back.");
+          setVoucher((prev: any) => ({ ...prev, status: "queued_for_tally" }));
+        } else if (data?.success === false) {
           setPostError(data?.error || "Tally rejected the voucher. Check ledger names exist in Tally.");
         } else {
           setPostSuccess(true);
@@ -256,6 +262,7 @@ function VoucherDetailPage() {
   const isPending = voucher?.status === "pending" || voucher?.status === "pending_approval";
   const isDraft = voucher?.status === "draft";
   const isPosted = voucher?.status === "synced_to_tally" || voucher?.status === "posted_to_tally";
+  const isQueued = voucher?.status === "queued_for_tally";
   const canEditEntries = !isPosted;
   const statusSt = voucher ? (statusStyle[voucher.status] ?? fallbackStyle) : fallbackStyle;
 
@@ -315,6 +322,13 @@ function VoucherDetailPage() {
           </div>
         )}
 
+        {queuedMsg && (
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "8px" }}>
+            <AlertCircle size={14} color="#b45309" />
+            <span style={{ fontSize: "13px", color: "#92400e" }}>{queuedMsg}</span>
+          </div>
+        )}
+
         {postError && (
           <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
@@ -365,7 +379,7 @@ function VoucherDetailPage() {
                   </button>
                 )}
 
-                {(isApproved || approveSuccess) && !postSuccess && (
+                {(isApproved || isQueued || approveSuccess) && !postSuccess && (
                   <button onClick={handlePostToTally} disabled={posting}
                     style={{ height: "36px", padding: "0 20px", background: posting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
                     onMouseEnter={e => { if (!posting) e.currentTarget.style.background = "#4254d4"; }}

@@ -202,6 +202,8 @@ async def approve_voucher(
     tally_result = None
     if req.post_to_tally and req.tally_company:
         tally_result = await _post_to_tally_sync(v, req.tally_company, req.tally_host, req.tally_port)
+        if tally_result.get("offline"):
+            return await _queue_for_tally(db, v, tally_result)
         if tally_result.get("success"):
             v.tally_voucher_id = tally_result.get("tally_voucher_id", "")
             v.tally_company = req.tally_company
@@ -212,10 +214,10 @@ async def approve_voucher(
                             details={"tally_company": req.tally_company,
                                      "tally_voucher_id": tally_result.get("tally_voucher_id")})
 
-            # Read-back verification
-            verified = _verify_tally_voucher(
-                req.tally_host, req.tally_port, req.tally_company,
-                tally_result.get("tally_voucher_id", "")
+            # Read-back verification, through the client's connector
+            _cl = (await db.execute(select(Client).filter(Client.id == v.client_id))).scalar_one_or_none()
+            verified = await _verify_tally_voucher(
+                _cl, req.tally_company, tally_result.get("tally_voucher_id", ""), v.voucher_date
             )
             tally_result["verified"] = verified
             await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
@@ -292,12 +294,14 @@ async def post_voucher_to_tally(
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
-    if v.status not in ("approved", "pending_approval"):
+    if v.status not in ("approved", "pending_approval", "queued_for_tally"):
         raise HTTPException(400, f"Voucher must be approved before posting. Status: '{v.status}'")
 
     client_result = await db.execute(select(Client).filter(Client.id == v.client_id))
     tally_client_obj = client_result.scalar_one_or_none()
     tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port, tally_edu_mode, client_obj=tally_client_obj)
+    if tally_result.get("offline"):
+        return await _queue_for_tally(db, v, tally_result)
     if tally_result.get("success"):
         v.tally_voucher_id = tally_result.get("tally_voucher_id", "")
         v.tally_company = tally_company
@@ -309,8 +313,9 @@ async def post_voucher_to_tally(
                                  "tally_voucher_id": tally_result.get("tally_voucher_id")})
 
         # Read-back verification
-        verified = _verify_tally_voucher(tally_host, tally_port, tally_company,
-                                         tally_result.get("tally_voucher_id", ""))
+        verified = await _verify_tally_voucher(
+            tally_client_obj, tally_company, tally_result.get("tally_voucher_id", ""), v.voucher_date
+        )
         tally_result["verified"] = verified
         await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
                         client_id=v.client_id,
@@ -489,20 +494,54 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
         tally_id = _extract_voucher_number(response_text) or getattr(v, "voucher_number", "") or ""
         return {"success": True, "tally_voucher_id": tally_id, "status": "synced_to_tally"}
 
+    except ConnectionError as e:
+        # PC offline, connector not running, or Tally closed: retry later, not an error.
+        return {"success": False, "offline": True, "error": str(e)}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
-def _verify_tally_voucher(host: str, port: int, company: str, voucher_id: str) -> bool:
+QUEUED_MESSAGE_STATUS = "queued_for_tally"
+QUEUED_MESSAGE = (
+    "Tally PC is offline. The voucher is saved and will post to Tally automatically "
+    "when the PC is back and Tally is open."
+)
+
+
+async def _queue_for_tally(db, v: Voucher, tally_result: dict) -> dict:
+    """Park a voucher that could not reach Tally; it posts when the PC is back."""
+    v.status = QUEUED_MESSAGE_STATUS
+    v.queued_at = datetime.utcnow()
+    v.queue_alert_sent_at = None
+    v.updated_at = datetime.utcnow()
+    await audit_log(db, "voucher", v.id, "queued_for_tally", client_id=v.client_id,
+                    details={"reason": str(tally_result.get("error", ""))[:300]})
+    await db.commit()
+    return {"success": False, "queued": True, "message": QUEUED_MESSAGE, "error": tally_result.get("error", "")}
+
+
+
+async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, voucher_date) -> bool:
     """
-    Reads back from Tally to confirm the voucher exists.
-    Returns True if Tally confirms it, False on any error or missing voucher.
+    Read the voucher back from Tally through the client's connector and check
+    that its voucher number is present in the date window it was posted to.
+    True only when Tally confirms the voucher; False on any error or if the
+    PC cannot be reached (the post itself is not undone).
     """
-    if not voucher_id:
+    if not voucher_id or client_obj is None or voucher_date is None:
         return False
     try:
-        from app.api.v1.tally import _post_tally_xml
-        import xml.etree.ElementTree as ET
+        from app.core.tally_routing import route_tally_xml
+        from app.api.v1.tally import _xml_escape
+        import calendar as _cal
+        from datetime import date as _date
+
+        # Window covers the posting date (EDU mode posts the previous month's last day).
+        first_this = voucher_date.replace(day=1)
+        prev_last = first_this.replace(day=1).fromordinal(first_this.toordinal() - 1)
+        window_from = prev_last.replace(day=1)
+        window_to = _date(voucher_date.year, voucher_date.month,
+                          _cal.monthrange(voucher_date.year, voucher_date.month)[1])
 
         xml = f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
@@ -510,15 +549,16 @@ def _verify_tally_voucher(host: str, port: int, company: str, voucher_id: str) -
     <REQUESTDESC>
       <REPORTNAME>Voucher</REPORTNAME>
       <STATICVARIABLES>
-        <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+        <SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY>
         <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        <SVFROMDATE>{window_from.strftime("%Y%m%d")}</SVFROMDATE>
+        <SVTODATE>{window_to.strftime("%Y%m%d")}</SVTODATE>
       </STATICVARIABLES>
     </REQUESTDESC>
   </EXPORTDATA></BODY>
 </ENVELOPE>"""
-        response = _post_tally_xml(host, port, xml)
-        # If response contains any voucher data we consider it verified
-        return bool(response) and "ENVELOPE" in response and len(response) > 100
+        response = await route_tally_xml(client_obj, xml)
+        return f"<VOUCHERNUMBER>{_xml_escape(str(voucher_id))}</VOUCHERNUMBER>" in response
     except Exception:
         return False
 

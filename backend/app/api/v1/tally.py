@@ -13,6 +13,8 @@ from app.core.deps import get_current_user
 from app.models.client import Client
 from app.models.ledger import Ledger
 from app.models.tenant import Tenant
+from app.models.tally_connector import TallyConnector
+from app.core.tally_tunnel import tunnel_manager
 
 router = APIRouter()
 
@@ -75,6 +77,7 @@ class TallySettingsUpdate(BaseModel):
     tally_port: Optional[int] = None
     tally_company: Optional[str] = None
     tally_edu_mode: Optional[bool] = None
+    connector_id: Optional[str] = None  # "" unassigns
 
 
 # ── DB-backed settings endpoints (Gap 3 fix) ─────────────────────────────────
@@ -85,9 +88,10 @@ async def get_tally_settings(client_id: str, db: AsyncSession = Depends(get_db))
     client = result.scalar_one_or_none()
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
-    # Fetch the tenant's connector_api_key
-    t_result = await db.execute(select(Tenant).where(Tenant.id == client.tenant_id))
-    tenant = t_result.scalar_one_or_none()
+    connector = None
+    if client.connector_id:
+        c_result = await db.execute(select(TallyConnector).where(TallyConnector.id == client.connector_id))
+        connector = c_result.scalar_one_or_none()
     return {
         "client_id": client.id,
         "tally_host": client.tally_host or "localhost",
@@ -95,7 +99,9 @@ async def get_tally_settings(client_id: str, db: AsyncSession = Depends(get_db))
         "tally_company": client.tally_company or "",
         "tally_edu_mode": client.tally_edu_mode or False,
         "tally_connector_status": client.tally_connector_status or "not_installed",
-        "connector_api_key": tenant.connector_api_key if tenant else "",
+        "connector_id": client.connector_id,
+        "connector_name": connector.name if connector else None,
+        "connector_api_key": connector.api_key if connector else "",
     }
 
 
@@ -119,6 +125,24 @@ async def update_tally_settings(
         client.tally_company = payload.tally_company
     if payload.tally_edu_mode is not None:
         client.tally_edu_mode = payload.tally_edu_mode
+    if payload.connector_id is not None:
+        if payload.connector_id == "":
+            client.connector_id = None
+            client.tally_connector_status = "not_installed"
+        else:
+            c_result = await db.execute(
+                select(TallyConnector).where(
+                    TallyConnector.id == payload.connector_id,
+                    TallyConnector.tenant_id == client.tenant_id,
+                )
+            )
+            connector = c_result.scalar_one_or_none()
+            if not connector:
+                raise HTTPException(status_code=404, detail="Connector not found for this tenant")
+            client.connector_id = connector.id
+            client.tally_connector_status = (
+                connector.status if tunnel_manager.is_connected(connector.id) else "offline"
+            )
 
     await db.commit()
     await db.refresh(client)

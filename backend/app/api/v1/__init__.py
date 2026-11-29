@@ -25,6 +25,8 @@ api_router.include_router(chat_router,          prefix="/chat",                t
 api_router.include_router(tally_router,         prefix="/tally",               tags=["tally"])
 api_router.include_router(tally_ws_router,      prefix="/tally",               tags=["tally-ws"])   # NEW
 api_router.include_router(connector_key_router, prefix="/connector",           tags=["connector"])  # NEW
+from app.api.v1.tally_queue_api import router as tally_queue_router
+api_router.include_router(tally_queue_router,     prefix="/tally-queue",         tags=["tally-queue"])
 api_router.include_router(dashboard_router,     prefix="/dashboard",           tags=["dashboard"])
 api_router.include_router(reports_router,       prefix="/reports",             tags=["reports"])
 api_router.include_router(bank_rec_router,      prefix="/bank-reconciliation", tags=["bank-reconciliation"])
