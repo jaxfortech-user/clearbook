@@ -298,6 +298,34 @@ async def update_extracted_data(
     return {"message": "Corrections saved", "status": doc.status}
 
 
+def _delivery_note_flags(extracted, invoice_date):
+    """Non-blocking review flags for delivery notes outside the expected window."""
+    flags = []
+    if not invoice_date:
+        return flags
+    for dn in extracted.get("delivery_notes") or []:
+        dn = dn or {}
+        ds = dn.get("date")
+        if not ds:
+            continue
+        try:
+            dn_date = datetime.strptime(ds, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        label = dn.get("number") or "Delivery note"
+        if dn_date > invoice_date:
+            flags.append({
+                "code": "dn_after_invoice",
+                "message": label + " is dated " + dn_date.strftime("%d-%m-%Y") + ", after the invoice date. Goods may not have been delivered when this was billed.",
+            })
+        elif (invoice_date - dn_date).days > 14:
+            flags.append({
+                "code": "dn_over_14_days",
+                "message": label + " is dated " + dn_date.strftime("%d-%m-%Y") + ", more than 14 days before the invoice date. Check the invoice against the VAT tax point.",
+            })
+    return flags
+
+
 @router.post("/{doc_id}/create-voucher")
 async def create_voucher_from_document(
     doc_id: str,
@@ -361,6 +389,7 @@ async def create_voucher_from_document(
         status="draft",
     )
     db.add(voucher)
+    voucher.review_flags = _delivery_note_flags(extracted, voucher.voucher_date)
 
     from app.services.audit_service import log as audit_log
     await audit_log(db, "voucher", voucher.id, "created_from_document",

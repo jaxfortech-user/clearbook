@@ -601,6 +601,7 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "approved_at": v.approved_at.isoformat() if getattr(v, "approved_at", None) else None,
         "rejection_reason": getattr(v, "rejection_reason", None),
         "tally_voucher_id": getattr(v, "tally_voucher_id", None),
+        "review_flags": getattr(v, "review_flags", None) or [],
         "tally_company": getattr(v, "tally_company", None),
         "tally_sync_at": v.tally_sync_at.isoformat() if getattr(v, "tally_sync_at", None) else None,
         "created_at": v.created_at.isoformat() if v.created_at else None,

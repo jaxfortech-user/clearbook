@@ -28,6 +28,7 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "invoice_date": "same as document_date for compatibility",
     "due_date": "YYYY-MM-DD or null",
     "delivery_note_number": "string or null",
+    "delivery_notes": [{"number": "string or null", "date": "YYYY-MM-DD or null"}],
     "dispatch_details": "string or null",
     "subtotal": numeric or null,
     "vat_amount": numeric or null,

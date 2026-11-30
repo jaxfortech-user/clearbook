@@ -46,5 +46,6 @@ class Voucher(Base):
     party_address: Mapped[str] = mapped_column(Text, nullable=True)
     queued_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)           # when it was queued for Tally
     queue_alert_sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)  # stale-queue alert sent
+    review_flags: Mapped[list] = mapped_column(JSON, nullable=True)  # non-blocking review warnings for the CA
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
