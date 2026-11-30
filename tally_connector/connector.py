@@ -23,13 +23,13 @@ from config import get_config_dir, load_config, reset_config, save_config
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 log_path = get_config_dir() / "connector.log"
+_handlers = [logging.FileHandler(str(log_path), encoding="utf-8")]
+if sys.stdout is not None:   # windowed exe (console=False) has no stdout
+    _handlers.append(logging.StreamHandler(sys.stdout))
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler(str(log_path), encoding="utf-8"),
-    ],
+    handlers=_handlers,
 )
 log = logging.getLogger(__name__)
 
@@ -219,16 +219,20 @@ async def run_connector(stop_event: threading.Event | None = None):
     _tally_port = int(config.get("tally_port", 9000))
 
     backoff = BACKOFF_INITIAL
+    attempt = 0
 
-    log.info("Clearbook Tally Connector starting…")
+    log.info("Clearbook Tally Connector starting… (pid %s)", os.getpid())
     log.info(f"Connecting to: wss://{config['clearbook_host']}/api/v1/tally/ws")
 
     while True:
         if stop_event and stop_event.is_set():
             break
+        attempt += 1
+        log.info("Connecting to cloud (attempt %d)…", attempt)
         try:
             async with websockets.connect(
                 ws_url,
+                open_timeout=15,
                 ping_interval=30,
                 ping_timeout=10,
                 close_timeout=5,
@@ -237,6 +241,7 @@ async def run_connector(stop_event: threading.Event | None = None):
                 _update_tray()
                 log.info("✓ Connected to Clearbook cloud")
                 backoff = BACKOFF_INITIAL
+                attempt = 0
 
                 alive = tally_is_alive(_tally_host, _tally_port)
                 _tally_alive = alive
@@ -287,7 +292,7 @@ async def run_connector(stop_event: threading.Event | None = None):
                 log.error("❌ Authentication failed — check your API Key in tray → Change Credentials.")
                 _show_auth_error()
                 sys.exit(1)
-            log.warning(f"Connection closed unexpectedly: {e}. Reconnecting in {backoff}s…")
+            log.warning("Connection closed unexpectedly: %s. Reconnecting in %ss…", e, backoff)
 
         except ConnectionClosedOK:
             _connected = False
@@ -299,7 +304,10 @@ async def run_connector(stop_event: threading.Event | None = None):
             _connected = False
             _tally_alive = False
             _update_tray()
-            log.error(f"Connection error: {e}. Reconnecting in {backoff}s…")
+            # str() is empty for some exceptions (e.g. TimeoutError), so log the type too
+            log.error("Connection error: %s: %s. Reconnecting in %ss…",
+                      type(e).__name__, e or "(no message)", backoff)
+            log.debug("Traceback", exc_info=True)
 
         if stop_event and stop_event.is_set():
             break
@@ -371,7 +379,7 @@ def main():
             try:
                 asyncio.run(run_connector(stop_event))
             except Exception as exc:
-                log.error("Connector crashed, restarting in 10s: %s", exc, exc_info=True)
+                log.error("Connector crashed (%s: %s), restarting in 10s", type(exc).__name__, exc, exc_info=True)
                 stop_event.wait(10)
 
     connector_thread = threading.Thread(target=_run_loop, daemon=False)

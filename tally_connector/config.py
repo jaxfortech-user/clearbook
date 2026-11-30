@@ -1,6 +1,6 @@
 """
 Clearbook Tally Connector — Configuration loader.
-Config is stored in %APPDATA%\ClearbookConnector\config.json so it persists
+Config is stored in %APPDATA%\\ClearbookConnector\\config.json so it persists
 regardless of where the exe is launched from.
 Shows a GUI setup wizard on first run / when credentials are missing.
 """
@@ -20,7 +20,7 @@ DEFAULTS = {
 
 
 def get_config_dir() -> Path:
-    """Always use %APPDATA%\ClearbookConnector — independent of launch location."""
+    """Always use the %APPDATA%\\ClearbookConnector folder, whatever the launch location."""
     appdata = os.environ.get("APPDATA") or str(Path.home())
     d = Path(appdata) / "ClearbookConnector"
     d.mkdir(parents=True, exist_ok=True)

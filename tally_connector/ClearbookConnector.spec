@@ -16,6 +16,7 @@ a = Analysis(
         'websockets',
         'websockets.legacy',
         'websockets.legacy.client',
+        'websockets.asyncio.client',
         'asyncio',
         'tkinter',
         'tkinter.messagebox',
