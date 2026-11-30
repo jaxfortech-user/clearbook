@@ -479,8 +479,8 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
 
         response_text = await route_tally_xml(client_obj, xml)
         # Keep the exact request and reply so a rejected voucher can be diagnosed from docker logs
-        logger.info("Tally voucher %s request:\n%s", v.id, xml)
-        logger.info("Tally voucher %s response:\n%s", v.id, response_text)
+        print(f"Tally voucher {v.id} request:\n{xml}", flush=True)
+        print(f"Tally voucher {v.id} response:\n{response_text}", flush=True)
 
         if "LINEERROR" in response_text or "IMPORTERROR" in response_text:
             return {"success": False, "error": response_text}
