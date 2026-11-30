@@ -3,7 +3,7 @@
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
-import { AlertCircle, ArrowLeft, CheckCircle, Loader2, Send, Plus, Trash2, Save } from "lucide-react";
+import { AlertCircle, ArrowLeft, CheckCircle, Loader2, RefreshCw, Send, Plus, Trash2, Save } from "lucide-react";
 import { approveVoucher, getLedgers, type Ledger } from "@/lib/api";
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -183,8 +183,9 @@ function VoucherDetailPage() {
     }
   }
 
-  async function handlePostToTally() {
+  async function handlePostToTally(repost: boolean = false) {
     if (!voucher) return;
+    if (repost && !window.confirm("Re-post will update the voucher already in Tally. Continue?")) return;
 
     // Use the client's saved Tally config (from the client record)
     const clientRecord = clients.find((c: any) => c.id === voucher.client_id);
@@ -209,6 +210,7 @@ function VoucherDetailPage() {
         tally_host: tallyConfig.host,
         tally_port: String(tallyConfig.port),
         ...(clientRecord?.tally_edu_mode ? { tally_edu_mode: "true" } : {}),
+        ...(repost ? { repost: "true" } : {}),
       });
       const res = await fetch(
         `${API}/api/v1/vouchers/${voucher.id}/post-to-tally?${qp}`,
@@ -224,6 +226,7 @@ function VoucherDetailPage() {
         } else {
           setPostSuccess(true);
           if (data?.id) setVoucher((prev: any) => ({ ...prev, ...data }));
+          if (repost) setVoucher((prev: any) => ({ ...prev, status: "synced_to_tally" }));
         }
       } else {
         const err = await res.json().catch(() => ({}));
@@ -381,13 +384,23 @@ function VoucherDetailPage() {
                 )}
 
                 {(isApproved || isQueued || approveSuccess) && !postSuccess && (
-                  <button onClick={handlePostToTally} disabled={posting}
+                  <button onClick={() => handlePostToTally(false)} disabled={posting}
                     style={{ height: "36px", padding: "0 20px", background: posting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
                     onMouseEnter={e => { if (!posting) e.currentTarget.style.background = "#4254d4"; }}
                     onMouseLeave={e => { if (!posting) e.currentTarget.style.background = "#5266eb"; }}
                   >
                     {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <Send size={13} />}
                     {posting ? "Posting…" : "Post to Tally"}
+                  </button>
+                )}
+
+                {isPosted && (
+                  <button onClick={() => handlePostToTally(true)} disabled={posting}
+                    title="Update the voucher already in Tally with the current entries"
+                    style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: posting ? "#a3a3a3" : "#5266eb", border: "1px solid #5266eb", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
+                  >
+                    {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <RefreshCw size={13} />}
+                    {posting ? "Re-posting…" : "Re-post to Tally"}
                   </button>
                 )}
 
