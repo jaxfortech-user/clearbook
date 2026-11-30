@@ -279,6 +279,12 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
             vendor, buyer = buyer, vendor
         if doc_type == "purchase_invoice" and vendor.strip().lower() == own and buyer.strip().lower() != own:
             vendor, buyer = buyer, vendor
+    # Sales invoices: the customer is the party we bill. Some extractions put the
+    # customer name in vendor_name and leave buyer_name empty; use it instead of
+    # the "Customer" placeholder, which would post to a ledger that doesn't exist.
+    if doc_type == "sales_invoice" and not extracted_data.get("buyer_name"):
+        if vendor and vendor != "Supplier" and vendor.strip().lower() != own:
+            buyer = vendor
     currency = extracted_data.get("currency") or "AED"
     narration = _build_narration(extracted_data)
     line_items = extracted_data.get("line_items") or []
