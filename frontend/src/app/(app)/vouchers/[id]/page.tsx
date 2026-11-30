@@ -39,6 +39,7 @@ interface LedgerEntry {
   bill_ref?: string;
   amount: number;
   notes?: string;
+  cost_centre?: string;
 }
 
 function emptyEntry(): LedgerEntry {
@@ -95,6 +96,7 @@ function VoucherDetailPage() {
             is_debit: e.is_debit !== false,
             amount: parseFloat(e.amount) || 0,
             notes: e.notes || "",
+            cost_centre: e.cost_centre || "",
           })));
         } else {
           // Start with two blank rows for convenience
@@ -267,7 +269,8 @@ function VoucherDetailPage() {
   const isDraft = voucher?.status === "draft";
   const isPosted = voucher?.status === "synced_to_tally" || voucher?.status === "posted_to_tally";
   const isQueued = voucher?.status === "queued_for_tally";
-  const canEditEntries = !isPosted;
+  // Posted vouchers stay editable so the change can be re-posted; the backend refuses synced_to_tally.
+  const canEditEntries = !isPosted || voucher?.status === "posted_to_tally";
   const statusSt = voucher ? (statusStyle[voucher.status] ?? fallbackStyle) : fallbackStyle;
 
   const clientId = voucher?.client_id || voucher?.client;
@@ -619,7 +622,7 @@ function VoucherDetailPage() {
                   </div>
                 )}
 
-                {isPosted && (
+                {!canEditEntries && (
                   <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "12px" }}>
                     Entries are locked — this voucher has been posted to Tally.
                   </p>
