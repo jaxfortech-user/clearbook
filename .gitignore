@@ -20,3 +20,4 @@ Thumbs.db
 
 # Docker
 *.log
+.vercel
