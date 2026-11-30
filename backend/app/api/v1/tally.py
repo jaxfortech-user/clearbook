@@ -586,7 +586,7 @@ def _create_ledger_xml(company: str, ledger_name: str, under_group: str) -> str:
 </ENVELOPE>"""
 
 
-def _create_stock_item_xml(company: str, item_name: str, uom: str = "Nos") -> str:
+def _create_stock_item_xml(company: str, item_name: str, uom: str = "Nos", parent: str = "Clearbook Stock") -> str:
     return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
   <BODY><IMPORTDATA>
@@ -598,9 +598,28 @@ def _create_stock_item_xml(company: str, item_name: str, uom: str = "Nos") -> st
       <TALLYMESSAGE xmlns:UDF="TallyUDF">
         <STOCKITEM NAME="{_xml_escape(item_name)}" ACTION="Create">
           <NAME>{_xml_escape(item_name)}</NAME>
-          <PARENT>Primary</PARENT>
+          <PARENT>{_xml_escape(parent)}</PARENT>
           <BASEUNITS>{_xml_escape(uom)}</BASEUNITS>
         </STOCKITEM>
+      </TALLYMESSAGE>
+    </REQUESTDATA>
+  </IMPORTDATA></BODY>
+</ENVELOPE>"""
+
+
+def _create_stock_group_xml(company: str, group_name: str) -> str:
+    return f"""<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY><IMPORTDATA>
+    <REQUESTDESC>
+      <REPORTNAME>All Masters</REPORTNAME>
+      <STATICVARIABLES><SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES>
+    </REQUESTDESC>
+    <REQUESTDATA>
+      <TALLYMESSAGE xmlns:UDF="TallyUDF">
+        <STOCKGROUP NAME="{_xml_escape(group_name)}" ACTION="Create">
+          <NAME>{_xml_escape(group_name)}</NAME>
+        </STOCKGROUP>
       </TALLYMESSAGE>
     </REQUESTDATA>
   </IMPORTDATA></BODY>
@@ -612,6 +631,11 @@ async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tu
     Returns (created, failed) — if any items failed, caller should fall back to accounting voucher."""
     from app.core.tally_routing import route_tally_xml
     created, failed = [], []
+    try:
+        _grp_reply = await route_tally_xml(client_obj, _create_stock_group_xml(company, "Clearbook Stock"))
+        print("Stock group Clearbook Stock Tally reply:", _grp_reply, flush=True)
+    except Exception as _e:
+        print("Stock group Clearbook Stock create failed:", _e, flush=True)
     for item in stock_items:
         item_name = (item.get("name") or "").strip()
         if not item_name:
