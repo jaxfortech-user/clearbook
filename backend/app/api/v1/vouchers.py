@@ -1,3 +1,4 @@
+import logging
 """
 Voucher approval workflow endpoints â€” fully async.
 Status flow: draft â†’ pending_approval â†’ approved â†’ synced_to_tally | rejected
@@ -23,6 +24,8 @@ from app.models.client import Client
 from app.models.document import Document
 from app.models.user import User
 from app.services.audit_service import log as audit_log
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -475,6 +478,9 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
             client_obj = _TallyClient(host, port, v.client_id)
 
         response_text = await route_tally_xml(client_obj, xml)
+        # Keep the exact request and reply so a rejected voucher can be diagnosed from docker logs
+        logger.info("Tally voucher %s request:\n%s", v.id, xml)
+        logger.info("Tally voucher %s response:\n%s", v.id, response_text)
 
         if "LINEERROR" in response_text or "IMPORTERROR" in response_text:
             return {"success": False, "error": response_text}
@@ -487,7 +493,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
             if _created is not None and _created.text and int(_created.text) == 0:
                 _ignored = _root.find(".//IGNORED")
                 _exceptions = _root.find(".//EXCEPTIONS")
-                return {"success": False, "error": f"Tally accepted request but created 0 vouchers. IGNORED={getattr(_ignored,'text','?')} EXCEPTIONS={getattr(_exceptions,'text','?')} Response: {response_text[:500]}"}
+                return {"success": False, "error": f"Tally accepted request but created 0 vouchers. IGNORED={getattr(_ignored,'text','?')} EXCEPTIONS={getattr(_exceptions,'text','?')} Response: {response_text[:2000]}"}
         except Exception:
             pass
 
