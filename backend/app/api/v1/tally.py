@@ -325,7 +325,8 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <AMOUNT>{tally_amount:.2f}</AMOUNT>{bill_xml}{cost_centre_xml}
           </ALLLEDGERENTRIES.LIST>"""
 
-    is_invoice_type = tally_vch_type.lower() in ("sales", "purchase", "credit note", "debit note")
+    # Accounting invoices post as plain accounting vouchers; invoice view applies only to item invoices.
+    is_invoice_type = is_item_invoice and tally_vch_type.lower() in ("sales", "purchase", "credit note", "debit note")
     if not is_invoice_type:
         obj_view = "Accounting Voucher View"
     elif tally_vch_type.lower() in ("purchase", "debit note"):
@@ -378,7 +379,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
                     party_name = _ln
         isinvoice_xml = "\n          <ISINVOICE>Yes</ISINVOICE>" if is_invoice_type else ""
         persistedview_xml = f"\n          <PERSISTEDVIEW>{obj_view}</PERSISTEDVIEW>" if is_invoice_type else ""
-        party_xml = f"\n          <PARTYLEDGERNAME>{_xml_escape(party_name)}</PARTYLEDGERNAME>" if party_name and is_invoice_type else ""
+        party_xml = f"\n          <PARTYLEDGERNAME>{_xml_escape(party_name)}</PARTYLEDGERNAME>" if party_name else ""
         return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
   <BODY><IMPORTDATA>
