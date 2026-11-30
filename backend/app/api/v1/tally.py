@@ -626,6 +626,26 @@ def _create_stock_group_xml(company: str, group_name: str) -> str:
 </ENVELOPE>"""
 
 
+def _create_unit_xml(company: str, unit_name: str) -> str:
+    return f"""<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY><IMPORTDATA>
+    <REQUESTDESC>
+      <REPORTNAME>All Masters</REPORTNAME>
+      <STATICVARIABLES><SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES>
+    </REQUESTDESC>
+    <REQUESTDATA>
+      <TALLYMESSAGE xmlns:UDF="TallyUDF">
+        <UNIT NAME="{_xml_escape(unit_name)}" ACTION="Create">
+          <NAME>{_xml_escape(unit_name)}</NAME>
+          <ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>
+        </UNIT>
+      </TALLYMESSAGE>
+    </REQUESTDATA>
+  </IMPORTDATA></BODY>
+</ENVELOPE>"""
+
+
 async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tuple[list, list]:
     """Auto-create missing stock items in Tally before posting an item invoice.
     Returns (created, failed) — if any items failed, caller should fall back to accounting voucher."""
@@ -636,6 +656,12 @@ async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tu
         print("Stock group Clearbook Stock Tally reply:", _grp_reply, flush=True)
     except Exception as _e:
         print("Stock group Clearbook Stock create failed:", _e, flush=True)
+    for _u in sorted({(i.get("per") or i.get("unit") or "Nos") for i in stock_items if (i.get("name") or "").strip()}):
+        try:
+            _unit_reply = await route_tally_xml(client_obj, _create_unit_xml(company, _u))
+            print("Unit " + _u + " Tally reply:", _unit_reply, flush=True)
+        except Exception as _e:
+            print("Unit " + _u + " create failed:", _e, flush=True)
     for item in stock_items:
         item_name = (item.get("name") or "").strip()
         if not item_name:
