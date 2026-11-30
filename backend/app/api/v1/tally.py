@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 import httpx
+import re
 import xml.etree.ElementTree as ET
 from datetime import date
 from typing import Optional
@@ -662,9 +663,10 @@ def _ensure_ledgers_exist_async_wrapper(company, client, entries, voucher_type):
     return created
 
 async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type):
-    """Async version of _ensure_ledgers_exist_async_wrapper that routes through WebSocket tunnel."""
+    """Create any ledger the voucher uses that Tally doesn't have yet. Raises if one can't be created."""
     from app.core.tally_routing import route_tally_xml
     created = []
+    failed = []
     for entry in entries:
         ledger_name = entry.get("ledger_name", "").strip()
         if not ledger_name:
@@ -674,14 +676,30 @@ async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type)
         xml = _create_ledger_xml(company, ledger_name, under_group)
         try:
             response = await route_tally_xml(client_obj, xml)
-            if "LINEERROR" in response or "IMPORTERROR" in response:
-                continue  # ledger likely already exists; non-fatal
+        except ConnectionError:
+            raise  # PC offline: let the caller queue the voucher
+        except Exception as e:
+            failed.append(f"'{ledger_name}': {e}")
+            continue
+        if "LINEERROR" in response or "IMPORTERROR" in response:
+            if "already" in response.lower():
+                continue  # already exists in Tally
+            line = re.search(r"<LINEERROR>(.*?)</LINEERROR>", response, re.S)
+            failed.append(f"'{ledger_name}': {(line.group(1).strip() if line else 'Tally rejected the ledger')}")
+            continue
+        try:
             root = ET.fromstring(response)
             created_el = root.find(".//CREATED")
             if created_el is not None and created_el.text and int(created_el.text) > 0:
                 created.append(ledger_name)
-        except Exception:
-            pass  # best-effort; voucher post will surface any real issue
+        except ET.ParseError:
+            failed.append(f"'{ledger_name}': invalid response from Tally")
+    if failed:
+        raise RuntimeError(
+            "Could not create ledger(s) in Tally, so the voucher was not posted. "
+            "Fix them in Tally or in Clearbook Settings > Ledgers, then post again: "
+            + "; ".join(failed)
+        )
     return created
 
 # Backward-compatible wrapper: accepts (company, host, port, entries, voucher_type)

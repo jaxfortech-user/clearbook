@@ -76,13 +76,16 @@ def _parse_tally_response(xml_text: str) -> tuple[bool, str]:
     """Return (success, message) from a Tally import response."""
     try:
         root = ET.fromstring(xml_text)
-        # Check for LINEERROR / ERRORS
-        for tag in ("LINEERROR", "ERRORS"):
-            el = root.find(f".//{tag}")
-            if el is not None and el.text:
-                txt = el.text.strip()
-                if txt:
-                    return False, txt
+        # Real errors carry text. Tally returns <ERRORS>0</ERRORS> on success, so "0" is not an error.
+        line_err = root.find(".//LINEERROR")
+        if line_err is not None and (line_err.text or "").strip():
+            txt = line_err.text.strip()
+            if "already" in txt.lower():
+                return True, "exists"
+            return False, txt
+        errs = root.find(".//ERRORS")
+        if errs is not None and (errs.text or "").strip() not in ("", "0"):
+            return False, f"Tally reported {errs.text.strip()} error(s)"
         # Check CREATED / ALTERED count
         created_el = root.find(".//CREATED")
         altered_el = root.find(".//ALTERED")
@@ -142,6 +145,31 @@ async def push_standard_masters(
             break
         except Exception as exc:
             errors.append(f"{name}: {exc}")
+
+    # Also push the tenant's own ledgers (seeded or added by hand) that are not in the standard list
+    from app.models.ledger import Ledger
+    standard_names = {name for name, _ in STANDARD_LEDGERS}
+    ledger_rows = (await db.execute(
+        select(Ledger).where(Ledger.tenant_id == client.tenant_id, Ledger.is_active == True)
+    )).scalars().all()
+    for row in ledger_rows:
+        if not row.tally_name or row.tally_name in standard_names or not tally_connected:
+            continue
+        xml = _make_ledger_xml(client.tally_company, row.tally_name, row.group or "Sundry Creditors")
+        try:
+            response = await route_tally_xml(client, xml)
+            ok, status = _parse_tally_response(response)
+            if ok and status == "created":
+                created += 1
+            elif ok:
+                already_exists += 1
+            else:
+                errors.append(f"{row.tally_name}: {status}")
+        except ConnectionError:
+            tally_connected = False
+            break
+        except Exception as exc:
+            errors.append(f"{row.tally_name}: {exc}")
 
     return {
         "db_seeded": db_seeded,

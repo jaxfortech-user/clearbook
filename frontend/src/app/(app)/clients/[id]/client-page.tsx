@@ -169,6 +169,11 @@ function ClientDetailInner() {
       } else {
         msg = `${data.created} created, ${data.already_exists} already exist in Tally`
         if (data.db_seeded > 0) msg += ` (+${data.db_seeded} in Clearbook)`
+        if (data.errors?.length) {
+          msg += `. ${data.errors.length} failed: ${data.errors.slice(0, 3).join("; ")}`
+          setMastersResult({ ok: false, message: msg })
+          return
+        }
       }
       setMastersResult({ ok: true, message: msg })
     } catch (e) {
