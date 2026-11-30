@@ -418,16 +418,20 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     ledger_xml = ""
     party_ledger_name = ""
     for (ledger_name, is_debit), tally_amount in consolidated.items():
+        if is_item_invoice and ledger_name == "Sales Account" and not is_debit:
+            continue
         is_deemed_positive = "Yes" if is_debit else "No"
         entry = entry_meta[(ledger_name, is_debit)]
         bill_ref = entry.get("bill_ref", "")
         cost_centre = entry.get("cost_centre") or ""
+        bill_name = bill_ref or reference
+        bill_type = "New Ref" if (is_item_invoice and not bill_ref) else "Against Ref"
         bill_xml = ""
-        if use_bill and bill_ref:
+        if use_bill and (bill_ref or (is_item_invoice and is_debit)):
             bill_xml = f"""
             <BILLALLOCATIONS.LIST>
-              <NAME>{_xml_escape(bill_ref)}</NAME>
-              <BILLTYPE>Against Ref</BILLTYPE>
+              <NAME>{_xml_escape(bill_name)}</NAME>
+              <BILLTYPE>{bill_type}</BILLTYPE>
               <AMOUNT>{tally_amount:.2f}</AMOUNT>
             </BILLALLOCATIONS.LIST>"""
         cost_centre_xml = ""
@@ -437,12 +441,19 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
               <NAME>{_xml_escape(cost_centre)}</NAME>
               <AMOUNT>{tally_amount:.2f}</AMOUNT>
             </COSTCENTREALLOCATION.LIST>"""
+        _ltag = "LEDGERENTRIES.LIST" if is_item_invoice else "ALLLEDGERENTRIES.LIST"
+        _rate_xml = ""
+        if is_item_invoice and not is_debit and "%" in ledger_name:
+            _rate = ledger_name.split("%")[0].split()[-1]
+            _rate_xml = f'<RATEOFINVOICETAX.LIST TYPE="Number"><RATEOFINVOICETAX>{_rate}</RATEOFINVOICETAX></RATEOFINVOICETAX.LIST>'
         ledger_xml += f"""
-          <ALLLEDGERENTRIES.LIST>
+          <{_ltag}>
             <LEDGERNAME>{_xml_escape(ledger_name)}</LEDGERNAME>
+            {_rate_xml}
             <ISDEEMEDPOSITIVE>{is_deemed_positive}</ISDEEMEDPOSITIVE>
+            {('<ISPARTYLEDGER>Yes</ISPARTYLEDGER>' if (is_item_invoice and is_debit) else '')}
             <AMOUNT>{tally_amount:.2f}</AMOUNT>{bill_xml}{cost_centre_xml}
-          </ALLLEDGERENTRIES.LIST>"""
+          </{_ltag}>"""
         if not party_ledger_name:
             if tally_vch_type.lower() in ("purchase", "debit note") and not is_debit:
                 party_ledger_name = ledger_name
@@ -477,13 +488,12 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
             <ACTUALQTY>{qty:.2f} {per}</ACTUALQTY>
             <BILLEDQTY>{qty:.2f} {per}</BILLEDQTY>
-            <BATCHALLOCATIONS.LIST>
-              <GODOWNNAME>Main Location</GODOWNNAME>
-              <BATCHNAME>Primary Batch</BATCHNAME>
+            <ACCOUNTINGALLOCATIONS.LIST>
+              <LEDGERNAME>Sales Account</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>
               <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
-              <ACTUALQTY>{qty:.2f} {per}</ACTUALQTY>
-              <BILLEDQTY>{qty:.2f} {per}</BILLEDQTY>
-            </BATCHALLOCATIONS.LIST>{item_cc_xml}
+            </ACCOUNTINGALLOCATIONS.LIST>
+            {item_cc_xml}
           </ALLINVENTORYENTRIES.LIST>"""
 
     party_xml = f"\n          <PARTYLEDGERNAME>{_xml_escape(party_ledger_name)}</PARTYLEDGERNAME>" if party_ledger_name else ""
@@ -653,25 +663,25 @@ async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tu
     created, failed = [], []
     try:
         _grp_reply = await route_tally_xml(client_obj, _create_stock_group_xml(company, "Clearbook Stock"))
-        print("Stock group Clearbook Stock Tally reply:", _grp_reply, flush=True)
+        pass
     except Exception as _e:
-        print("Stock group Clearbook Stock create failed:", _e, flush=True)
+        pass
     for _u in sorted({(i.get("per") or i.get("unit") or "Nos") for i in stock_items if (i.get("name") or "").strip()}):
         try:
             _unit_reply = await route_tally_xml(client_obj, _create_unit_xml(company, _u))
-            print("Unit " + _u + " Tally reply:", _unit_reply, flush=True)
+            pass
         except Exception as _e:
-            print("Unit " + _u + " create failed:", _e, flush=True)
+            pass
     for item in stock_items:
         item_name = (item.get("name") or "").strip()
         if not item_name:
             continue
         uom = item.get("per") or item.get("unit") or "Nos"
         xml = _create_stock_item_xml(company, item_name, uom)
-        print("Stock item " + item_name + " request:", xml, flush=True)
+        pass
         try:
             response = await route_tally_xml(client_obj, xml)
-            print("Stock item " + item_name + " Tally reply:", response, flush=True)
+            pass
             if "LINEERROR" in response or "IMPORTERROR" in response:
                 # Could mean item already exists (Tally returns ALTERED) or group missing
                 # Check if ALTERED > 0 (item exists, that's fine)
