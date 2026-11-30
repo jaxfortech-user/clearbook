@@ -451,6 +451,10 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
 
     # Item Invoice XML — includes inventory allocation lines
     inventory_xml = ""
+    # Sales: stock items are credits (not deemed positive, positive amounts). Purchases: debits.
+    _inv_sales = tally_vch_type.lower() in ("sales", "credit note")
+    _inv_deemed = "No" if _inv_sales else "Yes"
+    _inv_sign = "" if _inv_sales else "-"
     for item in stock_items:
         name = _xml_escape(item.get("name") or "Item")
         qty = float(item.get("quantity") or 0)
@@ -463,20 +467,20 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             item_cc_xml = f"""
               <COSTCENTREALLOCATION.LIST>
                 <NAME>{_xml_escape(item_cc)}</NAME>
-                <AMOUNT>-{amount:.2f}</AMOUNT>
+                <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
               </COSTCENTREALLOCATION.LIST>"""
         inventory_xml += f"""
           <ALLINVENTORYENTRIES.LIST>
             <STOCKITEMNAME>{name}</STOCKITEMNAME>
-            <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>
             <RATE>{rate:.2f}/{per}</RATE>
-            <AMOUNT>-{amount:.2f}</AMOUNT>
+            <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
             <ACTUALQTY>{qty:.2f} {per}</ACTUALQTY>
             <BILLEDQTY>{qty:.2f} {per}</BILLEDQTY>
             <BATCHALLOCATIONS.LIST>
               <GODOWNNAME>Main Location</GODOWNNAME>
               <BATCHNAME>Primary Batch</BATCHNAME>
-              <AMOUNT>-{amount:.2f}</AMOUNT>
+              <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
               <ACTUALQTY>{qty:.2f} {per}</ACTUALQTY>
               <BILLEDQTY>{qty:.2f} {per}</BILLEDQTY>
             </BATCHALLOCATIONS.LIST>{item_cc_xml}

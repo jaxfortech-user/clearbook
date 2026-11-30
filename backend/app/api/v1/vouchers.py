@@ -459,6 +459,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
         if stock_items:
             _, failed_items = await _ensure_stock_items_via_tunnel(company, _effective_client, stock_items)
             if failed_items:
+                raise RuntimeError("Stock items could not be created in Tally, so the item invoice was not posted: " + str(failed_items) + ". Fix the stock item setup, then post again.")
                 # Tally setup doesn't support inventory â€” fall back to accounting voucher
                 xml = _build_voucher_xml(
                     company=company, voucher_type=v.voucher_type, date=voucher_date,
