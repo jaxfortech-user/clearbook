@@ -274,7 +274,7 @@ def _post_tally_xml(host: str, port: int, xml_body: str) -> str:
 
 
 def _build_voucher_xml(company, voucher_type, date, narration, entries,
-                       stock_items=None, invoice_subtype=None, reference="") -> str:
+                       stock_items=None, invoice_subtype=None, reference="", master_id="") -> str:
     """
     Build Tally Import XML for a voucher.
     - stock_items present + invoice_subtype == 'item_invoice' → Item Invoice view with inventory lines
@@ -389,7 +389,8 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     </REQUESTDESC>
     <REQUESTDATA>
       <TALLYMESSAGE xmlns:UDF="TallyUDF">
-        <VOUCHER VCHTYPE="{tally_vch_type}" ACTION="Create" OBJVIEW="{obj_view}">
+        <VOUCHER VCHTYPE="{tally_vch_type}" ACTION="{'Alter' if master_id else 'Create'}" OBJVIEW="{obj_view}">
+          {('<MASTERID>' + str(master_id) + '</MASTERID>') if master_id else ''}
           <DATE>{tally_date}</DATE>
           <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
           <NARRATION>{_xml_escape(narration)}</NARRATION>
@@ -417,9 +418,13 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             entry_meta[key] = entry
     ledger_xml = ""
     party_ledger_name = ""
+    _is_purchase_inv = tally_vch_type.lower() == "purchase"
+    _stock_ledger = "Purchase Account" if _is_purchase_inv else "Sales Account"
     for (ledger_name, is_debit), tally_amount in consolidated.items():
-        if is_item_invoice and ledger_name == "Sales Account" and not is_debit:
+        # Item invoices post the stock ledger through the stock-item allocation, so skip the voucher-level line.
+        if is_item_invoice and ledger_name == _stock_ledger and is_debit == _is_purchase_inv:
             continue
+        _is_party_line = is_debit != _is_purchase_inv
         is_deemed_positive = "Yes" if is_debit else "No"
         entry = entry_meta[(ledger_name, is_debit)]
         bill_ref = entry.get("bill_ref", "")
@@ -427,7 +432,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         bill_name = bill_ref or reference
         bill_type = "New Ref" if (is_item_invoice and not bill_ref) else "Against Ref"
         bill_xml = ""
-        if use_bill and (bill_ref or (is_item_invoice and is_debit)):
+        if use_bill and (bill_ref or (is_item_invoice and _is_party_line)):
             bill_xml = f"""
             <BILLALLOCATIONS.LIST>
               <NAME>{_xml_escape(bill_name)}</NAME>
@@ -443,7 +448,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             </COSTCENTREALLOCATION.LIST>"""
         _ltag = "LEDGERENTRIES.LIST" if is_item_invoice else "ALLLEDGERENTRIES.LIST"
         _rate_xml = ""
-        if is_item_invoice and not is_debit and "%" in ledger_name:
+        if is_item_invoice and "%" in ledger_name:
             _rate = ledger_name.split("%")[0].split()[-1]
             _rate_xml = f'<RATEOFINVOICETAX.LIST TYPE="Number"><RATEOFINVOICETAX>{_rate}</RATEOFINVOICETAX></RATEOFINVOICETAX.LIST>'
         ledger_xml += f"""
@@ -451,7 +456,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <LEDGERNAME>{_xml_escape(ledger_name)}</LEDGERNAME>
             {_rate_xml}
             <ISDEEMEDPOSITIVE>{is_deemed_positive}</ISDEEMEDPOSITIVE>
-            {('<ISPARTYLEDGER>Yes</ISPARTYLEDGER>' if (is_item_invoice and is_debit) else '')}
+            {('<ISPARTYLEDGER>Yes</ISPARTYLEDGER>' if (is_item_invoice and _is_party_line) else '')}
             <AMOUNT>{tally_amount:.2f}</AMOUNT>{bill_xml}{cost_centre_xml}
           </{_ltag}>"""
         if not party_ledger_name:
@@ -472,14 +477,19 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         per = _xml_escape(item.get("per") or item.get("unit") or "Nos")
         rate = float(item.get("unit_price") or 0)
         amount = float(item.get("amount") or (qty * rate))
-        item_cc = item.get("cost_centre") or ""
+        # Goods purchases default to the Operations cost centre when none is given.
+        item_cc = item.get("cost_centre") or ("Operations" if (is_item_invoice and _is_purchase_inv) else "")
         item_cc_xml = ""
         if item_cc:
             item_cc_xml = f"""
-              <COSTCENTREALLOCATION.LIST>
-                <NAME>{_xml_escape(item_cc)}</NAME>
-                <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
-              </COSTCENTREALLOCATION.LIST>"""
+              <CATEGORYALLOCATIONS.LIST>
+                <CATEGORY>Primary Cost Category</CATEGORY>
+                <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>
+                <COSTCENTREALLOCATIONS.LIST>
+                  <NAME>{_xml_escape(item_cc)}</NAME>
+                  <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
+                </COSTCENTREALLOCATIONS.LIST>
+              </CATEGORYALLOCATIONS.LIST>"""
         inventory_xml += f"""
           <ALLINVENTORYENTRIES.LIST>
             <STOCKITEMNAME>{name}</STOCKITEMNAME>
@@ -489,11 +499,10 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <ACTUALQTY>{qty:.2f} {per}</ACTUALQTY>
             <BILLEDQTY>{qty:.2f} {per}</BILLEDQTY>
             <ACCOUNTINGALLOCATIONS.LIST>
-              <LEDGERNAME>Sales Account</LEDGERNAME>
+              <LEDGERNAME>{_stock_ledger}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>
-              <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
+              <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>{item_cc_xml}
             </ACCOUNTINGALLOCATIONS.LIST>
-            {item_cc_xml}
           </ALLINVENTORYENTRIES.LIST>"""
 
     party_xml = f"\n          <PARTYLEDGERNAME>{_xml_escape(party_ledger_name)}</PARTYLEDGERNAME>" if party_ledger_name else ""
@@ -506,7 +515,8 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     </REQUESTDESC>
     <REQUESTDATA>
       <TALLYMESSAGE xmlns:UDF="TallyUDF">
-        <VOUCHER VCHTYPE="{tally_vch_type}" ACTION="Create" OBJVIEW="{obj_view}">
+        <VOUCHER VCHTYPE="{tally_vch_type}" ACTION="{'Alter' if master_id else 'Create'}" OBJVIEW="{obj_view}">
+          {('<MASTERID>' + str(master_id) + '</MASTERID>') if master_id else ''}
           <DATE>{tally_date}</DATE>
           <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
           <NARRATION>{_xml_escape(narration)}</NARRATION>
@@ -525,7 +535,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
 def _extract_voucher_number(response_text: str) -> str:
     try:
         root = ET.fromstring(response_text)
-        for tag in ("MASTERID", "VOUCHERNUMBER", "VCHNO"):
+        for tag in ("LASTVCHID", "MASTERID", "VOUCHERNUMBER", "VCHNO"):
             el = root.find(f".//{tag}")
             if el is not None and el.text:
                 return el.text.strip()

@@ -44,6 +44,50 @@ STANDARD_LEDGERS = [
 ]
 
 
+# Groups whose ledgers take cost-centre allocations (sales, purchases, indirect expenses).
+CC_ENABLED_GROUPS = ("Sales Accounts", "Purchase Accounts", "Indirect Expenses")
+STANDARD_COST_CENTRES = ["Operations", "General & Administration"]
+
+
+def _import_envelope(company: str, message: str) -> str:
+    return f"""<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+{message}
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+
+
+def _make_cost_centre_xml(company: str, name: str) -> str:
+    esc = name.replace("&", "&amp;")
+    return _import_envelope(company, f"""          <COSTCENTRE NAME="{esc}" ACTION="Create">
+            <NAME.LIST><NAME>{esc}</NAME></NAME.LIST>
+            <PARENT></PARENT>
+          </COSTCENTRE>""")
+
+
+def _make_cost_centre_flag_xml(company: str, name: str) -> str:
+    # Turns cost centres on for an existing ledger without changing its other settings.
+    return _import_envelope(company, f"""          <LEDGER NAME="{name}" ACTION="Alter">
+            <NAME>{name}</NAME>
+            <ISCOSTCENTRESON>Yes</ISCOSTCENTRESON>
+          </LEDGER>""")
+
+
 def _make_ledger_xml(company: str, name: str, parent: str) -> str:
     return f"""<ENVELOPE>
   <HEADER>
@@ -63,7 +107,7 @@ def _make_ledger_xml(company: str, name: str, parent: str) -> str:
             <NAME>{name}</NAME>
             <PARENT>{parent}</PARENT>
             <ISBILLWISEON>No</ISBILLWISEON>
-            <ISCOSTCENTRESON>No</ISCOSTCENTRESON>
+            <ISCOSTCENTRESON>{'Yes' if parent in CC_ENABLED_GROUPS else 'No'}</ISCOSTCENTRESON>
           </LEDGER>
         </TALLYMESSAGE>
       </REQUESTDATA>
@@ -129,6 +173,19 @@ async def push_standard_masters(
     already_exists = 0
     errors: list[str] = []
 
+    # Cost centres first, so ledgers and vouchers can reference them
+    for cc_name in STANDARD_COST_CENTRES:
+        try:
+            response = await route_tally_xml(client, _make_cost_centre_xml(client.tally_company, cc_name))
+            ok, status = _parse_tally_response(response)
+            if not ok:
+                errors.append(f"cost centre {cc_name}: {status}")
+        except ConnectionError:
+            tally_connected = False
+            break
+        except Exception as exc:
+            errors.append(f"cost centre {cc_name}: {exc}")
+
     for name, parent in STANDARD_LEDGERS:
         xml = _make_ledger_xml(client.tally_company, name, parent)
         try:
@@ -145,6 +202,14 @@ async def push_standard_masters(
             break
         except Exception as exc:
             errors.append(f"{name}: {exc}")
+
+    # Existing ledgers (created before cost centres were enabled) need the flag turned on
+    for name, parent in STANDARD_LEDGERS:
+        if parent in CC_ENABLED_GROUPS and tally_connected:
+            try:
+                await route_tally_xml(client, _make_cost_centre_flag_xml(client.tally_company, name))
+            except Exception as exc:
+                errors.append(f"{name} cost centre flag: {exc}")
 
     # Also push the tenant's own ledgers (seeded or added by hand) that are not in the standard list
     from app.models.ledger import Ledger

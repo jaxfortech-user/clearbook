@@ -29,6 +29,23 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+import re
+
+
+def _retag_voucher(xml: str, voucher_id: str, repost: bool) -> str:
+    """Stamp the Tally voucher with its Clearbook id (REMOTEID). Alter on re-post, Create on first post."""
+    action = "Alter" if repost else "Create"
+
+    def fix(m):
+        tag = re.sub(r'\sACTION="[^"]*"', "", m.group(0))
+        tag = re.sub(r'\sREMOTEID="[^"]*"', "", tag)
+        return tag.replace("<VOUCHER", f'<VOUCHER REMOTEID="{voucher_id}" ACTION="{action}"', 1)
+
+    new, n = re.subn(r"<VOUCHER\b[^>]*>", fix, xml, count=1)
+    if n != 1:
+        raise RuntimeError("Could not find the voucher tag in the Tally request")
+    return new
+
 
 # -- Schemas -----------------------------------------------------------------
 
@@ -291,19 +308,28 @@ async def post_voucher_to_tally(
     tally_host: str = Query("localhost"),
     tally_port: int = Query(9000),
     tally_edu_mode: bool = Query(False),
+    repost: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
-    if v.status not in ("approved", "pending_approval", "queued_for_tally"):
+    if repost:
+        # Re-post alters the voucher already in Tally (builder sends ACTION="Alter" when tally_voucher_id is set)
+        if v.status not in ("synced_to_tally", "posted_to_tally") or not v.tally_voucher_id:
+            raise HTTPException(400, f"Only a voucher already posted to Tally can be re-posted. Status: '{v.status}'")
+        if v.line_items and (v.voucher_type or "").lower() in ("payment", "receipt", "journal", "contra"):
+            raise HTTPException(400, "Re-post is not supported yet for payment, receipt, journal or contra vouchers")
+    elif v.status not in ("approved", "pending_approval", "queued_for_tally"):
         raise HTTPException(400, f"Voucher must be approved before posting. Status: '{v.status}'")
 
     client_result = await db.execute(select(Client).filter(Client.id == v.client_id))
     tally_client_obj = client_result.scalar_one_or_none()
     tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port, tally_edu_mode, client_obj=tally_client_obj)
     if tally_result.get("offline"):
+        if repost:
+            raise HTTPException(503, "Tally PC is offline. Re-post when it is back online.")
         return await _queue_for_tally(db, v, tally_result)
     if tally_result.get("success"):
         v.tally_voucher_id = tally_result.get("tally_voucher_id", "")
@@ -451,7 +477,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
                 company=company, voucher_type=v.voucher_type, date=voucher_date,
                 narration=v.narration or "", entries=entries,
                 stock_items=stock_items, invoice_subtype=invoice_subtype,
-                reference=v.bill_ref or "",
+                reference=v.bill_ref or "", master_id="",
             )
         pass
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
@@ -465,6 +491,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
                     company=company, voucher_type=v.voucher_type, date=voucher_date,
                     narration=v.narration or "", entries=entries,
                     stock_items=[], invoice_subtype="accounting_invoice",
+                    reference=v.bill_ref or "", master_id="",
                 )
 
         if client_obj is None:
@@ -478,11 +505,13 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
                     self.tally_direct_mode = False
             client_obj = _TallyClient(host, port, v.client_id)
 
+        xml = _retag_voucher(xml, str(v.id), v.status in ("synced_to_tally", "posted_to_tally"))
         response_text = await route_tally_xml(client_obj, xml)
-        # Keep the exact request and reply so a rejected voucher can be diagnosed from docker logs
-        print(f"Tally voucher {v.id} request:\n{xml}", flush=True)
-        print(f"Tally voucher {v.id} response:\n{response_text}", flush=True)
 
+        if 'ACTION="Alter"' in xml:
+            _altered = re.search(r"<ALTERED>\s*(\d+)\s*</ALTERED>", response_text)
+            if not _altered or int(_altered.group(1)) == 0:
+                return {"success": False, "error": "Tally did not find the voucher to re-post, so nothing was changed. Response: " + response_text[:500]}
         if "LINEERROR" in response_text or "IMPORTERROR" in response_text:
             return {"success": False, "error": response_text}
 
@@ -491,7 +520,9 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
         try:
             _root = _ET.fromstring(response_text)
             _created = _root.find(".//CREATED")
-            if _created is not None and _created.text and int(_created.text) == 0:
+            _altered_el = _root.find(".//ALTERED")
+            _was_altered = _altered_el is not None and _altered_el.text and int(_altered_el.text) > 0
+            if _created is not None and _created.text and int(_created.text) == 0 and not _was_altered:
                 _ignored = _root.find(".//IGNORED")
                 _exceptions = _root.find(".//EXCEPTIONS")
                 return {"success": False, "error": f"Tally accepted request but created 0 vouchers. IGNORED={getattr(_ignored,'text','?')} EXCEPTIONS={getattr(_exceptions,'text','?')} Response: {response_text[:2000]}"}
