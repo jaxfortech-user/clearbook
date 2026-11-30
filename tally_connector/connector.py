@@ -118,7 +118,7 @@ def _build_tray_icon(stop_event: threading.Event):
         from PIL import Image, ImageDraw
     except ImportError:
         log.warning("pystray/Pillow not available — running without tray icon.")
-        return
+        return False
 
     def _make_icon(color: str) -> "Image.Image":
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -192,6 +192,7 @@ def _build_tray_icon(stop_event: threading.Event):
     _update_tray = _update_icon
 
     tray.run()
+    return True
 
 
 _update_tray = lambda: None   # replaced once tray starts
@@ -387,11 +388,17 @@ def main():
 
     # Tray blocks the main thread until the user clicks Exit.
     # If pystray is unavailable, fall back to blocking on stop_event.
+    # Without a tray (pystray missing) this must block here; otherwise main
+    # sets stop_event straight away and the connector thread exits before
+    # its first connection attempt.
     try:
-        _build_tray_icon(stop_event)
+        tray_ran = _build_tray_icon(stop_event)
     except Exception as exc:
         log.warning("Tray icon unavailable (%s) — running headless.", exc)
-        stop_event.wait()  # block until connector thread sets it
+        tray_ran = False
+    if not tray_ran:
+        log.info("Running without tray icon; connector keeps running until stopped.")
+        stop_event.wait()
 
     # User clicked Exit — wait for connector thread to finish
     stop_event.set()
