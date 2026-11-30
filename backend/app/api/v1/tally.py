@@ -687,7 +687,9 @@ async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tu
                 continue
             root = ET.fromstring(response)
             created_el = root.find(".//CREATED")
-            if created_el is not None and created_el.text and int(created_el.text) > 0:
+            _altered_el = root.find(".//ALTERED")
+            _already = _altered_el is not None and _altered_el.text and int(_altered_el.text) > 0
+            if (created_el is not None and created_el.text and int(created_el.text) > 0) or _already:
                 created.append(item_name)
             else:
                 failed.append(item_name)
