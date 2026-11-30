@@ -618,8 +618,10 @@ async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tu
             continue
         uom = item.get("per") or item.get("unit") or "Nos"
         xml = _create_stock_item_xml(company, item_name, uom)
+        print("Stock item " + item_name + " request:", xml, flush=True)
         try:
             response = await route_tally_xml(client_obj, xml)
+            print("Stock item " + item_name + " Tally reply:", response, flush=True)
             if "LINEERROR" in response or "IMPORTERROR" in response:
                 # Could mean item already exists (Tally returns ALTERED) or group missing
                 # Check if ALTERED > 0 (item exists, that's fine)
