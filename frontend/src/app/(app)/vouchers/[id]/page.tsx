@@ -257,6 +257,7 @@ function VoucherDetailPage() {
   const totalDebit = entries.filter(e => e.is_debit).reduce((s, e) => s + (parseFloat(String(e.amount)) || 0), 0);
   const totalCredit = entries.filter(e => !e.is_debit).reduce((s, e) => s + (parseFloat(String(e.amount)) || 0), 0);
   const balanced = Math.abs(totalDebit - totalCredit) < 0.01;
+  const reviewFlags: { code: string; message: string }[] = (voucher as any)?.review_flags ?? [];
 
   const isApproved = voucher?.status === "approved";
   const isPending = voucher?.status === "pending" || voucher?.status === "pending_approval";
@@ -403,6 +404,15 @@ function VoucherDetailPage() {
                 )}
               </div>
             </div>
+
+            {reviewFlags.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "12px 16px", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "8px" }}>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#92400e" }}>Review before posting ({reviewFlags.length})</span>
+                {reviewFlags.map((f, i) => (
+                  <span key={i} style={{ fontSize: "13px", color: "#92400e" }}>{f.message}</span>
+                ))}
+              </div>
+            )}
 
             {/* Voucher Info */}
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
