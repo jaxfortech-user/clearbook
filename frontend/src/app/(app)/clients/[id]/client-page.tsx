@@ -17,11 +17,19 @@ import {
   approveVoucher, updateTallyMapping, testTallyConnection,
   getPeriods, createPeriod, tickChecklistItem, getVatReturn, updateVatReturn,
   getLedgers, createLedger, updateLedger, deleteLedger, getOutstanding, settleVoucher,
-  deleteClient,
-  type Client, type Document, type Voucher, type Period, type PeriodChecklistItem, type VATReturn, type Ledger, type OutstandingVoucher
+  deleteClient, postOpeningBalances,
+  type Client, type Document, type Voucher, type Period, type PeriodChecklistItem, type VATReturn, type Ledger, type OutstandingVoucher,
+  type OpeningLinePayload
 } from "@/lib/api";
 
 type Tab = "overview" | "documents" | "vouchers" | "tally" | "periods" | "ledgers" | "outstanding";
+
+type OpeningRow = { ledger: string; group: string; type: "debit" | "credit"; amount: string };
+
+const OPENING_GROUPS = [
+  "Bank Accounts", "Cash-in-Hand", "Capital Account", "Sundry Debtors", "Sundry Creditors",
+  "Stock-in-Hand", "Fixed Assets", "Loans (Liability)", "Current Assets", "Current Liabilities",
+];
 
 const statusVariant: Record<string, "success" | "warning" | "default"> = {
   active: "success", pending: "warning", inactive: "default",
@@ -106,6 +114,15 @@ function ClientDetailInner() {
   const [mastersResult, setMastersResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [openingBooksBegin, setOpeningBooksBegin] = useState("");
+  const [openingRows, setOpeningRows] = useState<OpeningRow[]>([
+    { ledger: "", group: "Bank Accounts", type: "debit", amount: "" },
+    { ledger: "Cash", group: "Cash-in-Hand", type: "debit", amount: "" },
+    { ledger: "Capital", group: "Capital Account", type: "credit", amount: "" },
+  ]);
+  const [openingPosting, setOpeningPosting] = useState(false);
+  const [openingError, setOpeningError] = useState("");
+  const [openingResult, setOpeningResult] = useState("");
 
   useEffect(() => {
     setLoading(true);
@@ -144,12 +161,57 @@ function ClientDetailInner() {
         tally_edu_mode: tallyEduMode,
       });
       setClient(updated);
+      // Masters sync runs on save; show what it did
+      if (updated.masters) {
+        const m = updated.masters;
+        if (m.error) setMastersResult({ ok: false, message: `Masters sync failed: ${m.error}` });
+        else if (m.tally_connected === false) setMastersResult({ ok: true, message: `${m.db_seeded ?? 0} ledgers saved to Clearbook. Connect TallyPrime connector to sync with Tally.` });
+        else if (m.errors?.length) setMastersResult({ ok: false, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist. ${m.errors.length} failed: ${m.errors.slice(0, 3).join("; ")}` });
+        else setMastersResult({ ok: true, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist in Tally` });
+      }
       setTallySaved(true);
       setTimeout(() => setTallySaved(false), 3000);
     } catch (e: unknown) {
       setTallyError(e instanceof Error ? e.message : "Failed to save Tally mapping.");
     } finally {
       setTallySaving(false);
+    }
+  }
+
+  async function handleOpeningPost() {
+    setOpeningError(""); setOpeningResult("");
+    if (!openingBooksBegin) { setOpeningError("Enter the books-beginning date."); return; }
+    const lines: OpeningLinePayload[] = [];
+    for (const r of openingRows) {
+      if (!r.ledger.trim() && !r.amount.trim()) continue; // blank row
+      const amt = parseFloat(r.amount);
+      if (!r.ledger.trim() || !r.group.trim() || !(amt > 0)) {
+        setOpeningError("Each line needs a ledger name, a group and an amount above zero.");
+        return;
+      }
+      lines.push({ ledger: r.ledger.trim(), group: r.group, type: r.type, amount: amt });
+    }
+    if (lines.length < 2) { setOpeningError("Enter at least two lines."); return; }
+    const debit = lines.filter(l => l.type === "debit").reduce((s, l) => s + l.amount, 0);
+    const credit = lines.filter(l => l.type === "credit").reduce((s, l) => s + l.amount, 0);
+    if (Math.abs(debit - credit) > 0.005) {
+      setOpeningError(`Debits (${debit.toFixed(2)}) must equal credits (${credit.toFixed(2)}).`);
+      return;
+    }
+    if (!window.confirm(`Post opening balances of AED ${debit.toFixed(2)} to ${client?.tally_company}? This can only be done once.`)) return;
+    setOpeningPosting(true);
+    try {
+      const res = await postOpeningBalances(id, {
+        books_begin: openingBooksBegin,
+        lines,
+        narration: "Opening balances - books beginning",
+      });
+      setClient(c => (c ? { ...c, opening_balances_posted_at: new Date().toISOString() } : c));
+      setOpeningResult(`Posted to ${res.company} from ${res.books_begin}: AED ${res.total.toFixed(2)}`);
+    } catch (e: unknown) {
+      setOpeningError(e instanceof Error ? e.message : "Failed to post opening balances.");
+    } finally {
+      setOpeningPosting(false);
     }
   }
 
@@ -763,6 +825,91 @@ function ClientDetailInner() {
             </div>
 
 
+
+            {/* Opening balances: posted once to Tally */}
+            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
+              <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb" }}>
+                <p style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", margin: 0 }}>Opening balances</p>
+                <p style={{ fontSize: "12px", color: "#a3a3a3", margin: "2px 0 0" }}>
+                  The books-beginning journal, posted to Tally once for this company.
+                </p>
+              </div>
+              <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                {client?.opening_balances_posted_at ? (
+                  <p style={{ fontSize: "12.5px", color: "#16a34a", margin: 0 }}>
+                    Posted on {new Date(client.opening_balances_posted_at).toLocaleDateString("en-AE")}. Opening balances are not posted twice.
+                  </p>
+                ) : !client?.tally_connected ? (
+                  <p style={{ fontSize: "12.5px", color: "#a3a3a3", margin: 0 }}>
+                    Save the Tally mapping above before entering opening balances.
+                  </p>
+                ) : (
+                  <>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#525252", maxWidth: "220px" }}>
+                      Books beginning from
+                      <input type="date" value={openingBooksBegin} onChange={e => setOpeningBooksBegin(e.target.value)}
+                        style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px" }} />
+                    </label>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      {openingRows.map((r, i) => (
+                        <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 170px 80px 120px 28px", gap: "8px", alignItems: "center" }}>
+                          <input placeholder="Ledger name" value={r.ledger}
+                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, ledger: e.target.value } : x))}
+                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px" }} />
+                          <select value={r.group}
+                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, group: e.target.value } : x))}
+                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 6px", fontSize: "12.5px" }}>
+                            {OPENING_GROUPS.map(g => <option key={g} value={g}>{g}</option>)}
+                          </select>
+                          <select value={r.type}
+                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, type: e.target.value as "debit" | "credit" } : x))}
+                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 6px", fontSize: "12.5px" }}>
+                            <option value="debit">Dr</option>
+                            <option value="credit">Cr</option>
+                          </select>
+                          <input type="number" min="0" step="0.01" placeholder="0.00" value={r.amount}
+                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))}
+                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px", textAlign: "right" }} />
+                          <button type="button" aria-label="Remove line"
+                            onClick={() => setOpeningRows(rows => rows.filter((_, j) => j !== i))}
+                            style={{ background: "none", border: "none", cursor: "pointer", color: "#a3a3a3", padding: 0 }}>
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {(() => {
+                      const dr = openingRows.filter(r => r.type === "debit").reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
+                      const cr = openingRows.filter(r => r.type === "credit").reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
+                      const balanced = Math.abs(dr - cr) < 0.005;
+                      return (
+                        <p style={{ fontSize: "12px", color: balanced ? "#16a34a" : "#dc2626", margin: 0 }}>
+                          Debits {dr.toFixed(2)} · Credits {cr.toFixed(2)}{balanced ? " · balanced" : ` · difference ${(dr - cr).toFixed(2)}`}
+                        </p>
+                      );
+                    })()}
+
+                    {openingError && <p style={{ fontSize: "12px", color: "#dc2626", margin: 0 }}>{openingError}</p>}
+                    {openingResult && <p style={{ fontSize: "12px", color: "#16a34a", margin: 0 }}>{openingResult}</p>}
+
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <button type="button"
+                        onClick={() => setOpeningRows(rows => [...rows, { ledger: "", group: "Sundry Debtors", type: "debit", amount: "" }])}
+                        style={{ height: "32px", padding: "0 12px", background: "none", border: "1px solid #d4d4d4", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: "pointer", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <Plus size={12} /> Add line
+                      </button>
+                      <button type="button" onClick={handleOpeningPost} disabled={openingPosting}
+                        style={{ height: "32px", padding: "0 16px", background: openingPosting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: openingPosting ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: "6px" }}>
+                        {openingPosting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
+                        {openingPosting ? "Posting…" : "Post opening balances"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         )}
 

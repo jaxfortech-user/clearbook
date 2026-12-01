@@ -73,6 +73,9 @@ export interface Client {
   tally_edu_mode?: boolean;
   tally_last_sync?: string;
   tally_connector_status?: string;
+  // Onboarding
+  opening_balances_posted_at?: string | null;
+  masters?: MastersSyncResult;
   // legacy compat
   email?: string;
   phone?: string;
@@ -122,6 +125,41 @@ export function deleteClient(id: string) {
 
 export function updateTallyMapping(id: string, payload: TallyMappingPayload) {
   return api.put<Client>(`/api/v1/clients/${id}/tally-mapping`, payload);
+}
+
+export interface MastersSyncResult {
+  db_seeded?: number;
+  tally_connected?: boolean;
+  created?: number;
+  already_exists?: number;
+  errors?: string[];
+  error?: string;
+}
+
+export interface OpeningLinePayload {
+  ledger: string;
+  group: string;
+  type: "debit" | "credit";
+  amount: number;
+}
+
+export interface OpeningBalancesPayload {
+  books_begin: string; // YYYY-MM-DD
+  lines: OpeningLinePayload[];
+  narration?: string;
+}
+
+export interface OpeningBalancesResult {
+  status: string;
+  company: string;
+  books_begin: string;
+  total: number;
+}
+
+export function postOpeningBalances(clientId: string, payload: OpeningBalancesPayload) {
+  return api.post<OpeningBalancesResult>(
+    `/api/v1/clients/${clientId}/opening-balances`, payload
+  );
 }
 
 export function testTallyConnection(id: string) {
