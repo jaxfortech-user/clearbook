@@ -91,6 +91,7 @@ async def _run_extraction(doc_id: str):
             is_handwritten = bool(result_data.get("is_handwritten", False))
             threshold = HANDWRITTEN_THRESHOLD if is_handwritten else REVIEW_THRESHOLD
 
+            result_data = _with_corrections(result_data, doc.corrections)
             doc.extracted_data = result_data
             doc.confidence_score = confidence
             doc.is_handwritten = is_handwritten
@@ -369,6 +370,89 @@ def _apply_declared_side(doc, client_row) -> dict:
         data["vendor_name"], data["buyer_name"] = counterparty, own_name
     data["document_type"] = doc_type
     return data
+
+
+CORRECTABLE_FIELDS = {"vendor_name", "vendor_trn", "buyer_name", "buyer_trn", "invoice_number",
+                      "invoice_date", "due_date", "subtotal", "vat_amount", "total_amount"}
+AMOUNT_FIELDS = {"subtotal", "vat_amount", "total_amount"}
+DATE_FIELDS = {"invoice_date", "due_date"}
+
+
+def _trn_problems(data: dict) -> list:
+    problems = []
+    for field in ("vendor_trn", "buyer_trn"):
+        value = data.get(field)
+        if value and len(_digits(value)) != 15:
+            problems.append({"field": field, "value": value, "digits": len(_digits(value))})
+    return problems
+
+
+def _with_corrections(extracted: dict, corrections: dict | None) -> dict:
+    """Layer reviewer corrections over the model's output, so a re-extraction never undoes them."""
+    if not corrections:
+        return extracted
+    merged = dict(extracted or {})
+    merged.update(corrections)
+    merged["trn_review"] = _trn_problems(merged)
+    merged["corrected_fields"] = sorted(corrections)
+    return merged
+
+
+@router.put("/{doc_id}/corrections")
+async def correct_document_fields(
+    doc_id: str,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    from app.services.audit_service import log as audit_log
+    fields = (payload or {}).get("fields") or {}
+    unknown = sorted(set(fields) - CORRECTABLE_FIELDS)
+    if unknown:
+        raise HTTPException(400, f"These fields cannot be corrected: {', '.join(unknown)}")
+    result = await db.execute(select(Document).filter(Document.id == doc_id))
+    doc = result.scalar_one_or_none()
+    tid = tenant_filter(user)
+    if not doc or (tid and doc.tenant_id != tid):
+        raise HTTPException(404, "Document not found")
+    if doc.status == "voucher_created":
+        raise HTTPException(409, "This document already has a voucher. Reverse the voucher to change it.")
+    if not doc.extracted_data:
+        raise HTTPException(400, "No extracted data to correct. Run extraction first.")
+
+    clean = {}
+    for field, raw in fields.items():
+        value = "" if raw is None else str(raw).strip()
+        if field.endswith("_trn"):
+            value = _digits(value)
+        elif field in AMOUNT_FIELDS and value:
+            try:
+                value = round(float(value.replace(",", "")), 2)
+            except ValueError:
+                raise HTTPException(400, f"{field} must be a number")
+        elif field in DATE_FIELDS and value:
+            try:
+                value = date.fromisoformat(value).isoformat()
+            except ValueError:
+                raise HTTPException(400, f"{field} must be a date in YYYY-MM-DD format")
+        clean[field] = value if value != "" else None
+
+    current = dict(doc.extracted_data or {})
+    changed = {f: v for f, v in clean.items() if current.get(f) != v}
+    if not changed:
+        return {"id": doc.id, "changed": [], "trn_review": _trn_problems(current)}
+
+    for field, new_value in changed.items():
+        await audit_log(db, "document", doc.id, "field_corrected", client_id=doc.client_id,
+                        details={"field": field, "old": current.get(field), "new": new_value,
+                                 "by": getattr(user, "email", None)})
+    corrections = dict(doc.corrections or {})
+    corrections.update(changed)
+    doc.corrections = corrections
+    doc.extracted_data = _with_corrections(current, corrections)
+    doc.updated_at = datetime.utcnow()
+    await db.commit()
+    return {"id": doc.id, "changed": sorted(changed), "trn_review": doc.extracted_data.get("trn_review") or []}
 
 
 @router.put("/{doc_id}/declared-side")
