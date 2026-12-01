@@ -48,7 +48,7 @@ function InfoRow({ label, value, mono }: { label: string; value?: string; mono?:
     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
       <span style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
       <span style={{ fontSize: "13px", color: value ? "#0a0a0a" : "#d4d4d4", fontFamily: mono ? "monospace" : undefined }}>
-        {value || "—"}
+        {value || "â€”"}
       </span>
     </div>
   );
@@ -442,7 +442,7 @@ function ClientDetailInner() {
           ))}
         </div>
 
-        {/* ── OVERVIEW TAB ── */}
+        {/* â”€â”€ OVERVIEW TAB â”€â”€ */}
         {tab === "overview" && client && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
 
@@ -481,7 +481,7 @@ function ClientDetailInner() {
                   </div>
                   <div>
                     <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Email</p>
-                    <p style={{ fontSize: "13px", color: client.email ? "#0a0a0a" : "#d4d4d4" }}>{client.email || "—"}</p>
+                    <p style={{ fontSize: "13px", color: client.email ? "#0a0a0a" : "#d4d4d4" }}>{client.email || "â€”"}</p>
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -490,7 +490,7 @@ function ClientDetailInner() {
                   </div>
                   <div>
                     <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Phone</p>
-                    <p style={{ fontSize: "13px", color: client.phone ? "#0a0a0a" : "#d4d4d4" }}>{client.phone || "—"}</p>
+                    <p style={{ fontSize: "13px", color: client.phone ? "#0a0a0a" : "#d4d4d4" }}>{client.phone || "â€”"}</p>
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -499,7 +499,7 @@ function ClientDetailInner() {
                   </div>
                   <div>
                     <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Address</p>
-                    <p style={{ fontSize: "13px", color: client.address ? "#0a0a0a" : "#d4d4d4" }}>{client.address || "—"}</p>
+                    <p style={{ fontSize: "13px", color: client.address ? "#0a0a0a" : "#d4d4d4" }}>{client.address || "â€”"}</p>
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -508,7 +508,7 @@ function ClientDetailInner() {
                   </div>
                   <div>
                     <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Contact Person</p>
-                    <p style={{ fontSize: "13px", color: client.contactPerson ? "#0a0a0a" : "#d4d4d4" }}>{client.contactPerson || "—"}</p>
+                    <p style={{ fontSize: "13px", color: client.contactPerson ? "#0a0a0a" : "#d4d4d4" }}>{client.contactPerson || "â€”"}</p>
                   </div>
                 </div>
               </div>
@@ -518,7 +518,7 @@ function ClientDetailInner() {
             <div style={{ gridColumn: "span 2", display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "12px" }}>
               {[
                 { label: "Total Documents", value: client.docs?.toString() ?? "0", color: "#5266eb", bg: "#eef0fd" },
-                { label: "Pending Vouchers", value: "—", color: "#b45309", bg: "#fef3c7" },
+                { label: "Pending Vouchers", value: "â€”", color: "#b45309", bg: "#fef3c7" },
                 { label: "VAT Status", value: "Up to date", color: "#059669", bg: "#f0fdf4" },
               ].map(stat => (
                 <div key={stat.label} style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px" }}>
@@ -530,7 +530,7 @@ function ClientDetailInner() {
           </div>
         )}
 
-        {/* ── DOCUMENTS TAB ── */}
+        {/* â”€â”€ DOCUMENTS TAB â”€â”€ */}
         {tab === "documents" && (
           <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
@@ -578,10 +578,10 @@ function ClientDetailInner() {
                       <td style={{ padding: "12px 20px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                           <FileText size={14} color="#a3a3a3" />
-                          <span style={{ fontSize: "13px", fontWeight: 500, color: "#0a0a0a", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{doc.file_name ?? doc.name ?? "—"}</span>
+                          <span style={{ fontSize: "13px", fontWeight: 500, color: "#0a0a0a", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{doc.file_name ?? doc.name ?? "â€”"}</span>
                         </div>
                       </td>
-                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>{doc.document_type ?? doc.type ?? "—"}</td>
+                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>{doc.document_type ?? doc.type ?? "â€”"}</td>
                       <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
                         {(doc.confidence_score ?? doc.confidence ?? 0) > 0 ? (
                           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -590,13 +590,13 @@ function ClientDetailInner() {
                             </div>
                             <span style={{ fontSize: "11px", color: "#a3a3a3" }}>{doc.confidence_score ?? doc.confidence}%</span>
                           </div>
-                        ) : <span style={{ fontSize: "12px", color: "#a3a3a3" }}>—</span>}
+                        ) : <span style={{ fontSize: "12px", color: "#a3a3a3" }}>â€”</span>}
                       </td>
                       <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}><Badge variant={docStatusVariant[doc.status] ?? "default"}>{doc.status}</Badge></td>
                       <td style={{ padding: "12px 20px", fontSize: "13px", color: "#a3a3a3", whiteSpace: "nowrap" }}>
-                        {doc.created_at ? new Date(doc.created_at).toLocaleDateString("en-AE", { day: "numeric", month: "short", year: "numeric" }) : doc.uploaded ?? "—"}
+                        {doc.created_at ? new Date(doc.created_at).toLocaleDateString("en-AE", { day: "numeric", month: "short", year: "numeric" }) : doc.uploaded ?? "â€”"}
                       </td>
-                      <td style={{ padding: "12px 24px 12px 20px", textAlign: "right", fontSize: "12px", color: "#5266eb", fontWeight: 500 }}>View →</td>
+                      <td style={{ padding: "12px 24px 12px 20px", textAlign: "right", fontSize: "12px", color: "#5266eb", fontWeight: 500 }}>View â†’</td>
                     </tr>
                   ))}
                 </tbody>
@@ -605,7 +605,7 @@ function ClientDetailInner() {
           </div>
         )}
 
-        {/* ── VOUCHERS TAB ── */}
+        {/* â”€â”€ VOUCHERS TAB â”€â”€ */}
         {tab === "vouchers" && (
           <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
@@ -662,7 +662,7 @@ function ClientDetailInner() {
                       <td style={{ padding: "12px 24px 12px 20px", textAlign: "right" }}>
                         {v.status === "pending"
                           ? <Button size="sm" onClick={e => { e.stopPropagation(); handleApprove(v.id); }}>Approve</Button>
-                          : <span style={{ fontSize: "12px", color: "#5266eb", fontWeight: 500 }}>View →</span>
+                          : <span style={{ fontSize: "12px", color: "#5266eb", fontWeight: 500 }}>View â†’</span>
                         }
                       </td>
                     </tr>
@@ -672,7 +672,7 @@ function ClientDetailInner() {
             )}
           </div>
         )}
-        {/* ── TALLY TAB ── */}
+        {/* â”€â”€ TALLY TAB â”€â”€ */}
         {tab === "tally" && (
           <div style={{ maxWidth: "560px", display: "flex", flexDirection: "column", gap: "16px" }}>
 
@@ -685,7 +685,7 @@ function ClientDetailInner() {
               </div>
               <div>
                 <p style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", margin: 0 }}>
-                  {client?.tally_connected ? `Connected — ${client.tally_company}` : "Not connected to Tally"}
+                  {client?.tally_connected ? `Connected â€” ${client.tally_company}` : "Not connected to Tally"}
                 </p>
                 <p style={{ fontSize: "12px", color: "#a3a3a3", margin: "2px 0 0" }}>
                   {client?.tally_connected
@@ -709,7 +709,7 @@ function ClientDetailInner() {
                   onMouseEnter={e => (e.currentTarget.style.textDecoration = "underline")}
                   onMouseLeave={e => (e.currentTarget.style.textDecoration = "none")}
                 >
-                  Manage →
+                  Manage â†’
                 </a>
               </div>
               <div style={{ padding: "14px 20px", display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -730,7 +730,7 @@ function ClientDetailInner() {
                   </div>
                 </div>
                 <p style={{ fontSize: "11.5px", color: "#a3a3a3", margin: 0 }}>
-                  Click <strong>Manage →</strong> above to generate or view the API Key.
+                  Click <strong>Manage â†’</strong> above to generate or view the API Key.
                 </p>
               </div>
             </div>
@@ -800,7 +800,7 @@ function ClientDetailInner() {
                   onMouseLeave={e => { if (!tallyTesting) e.currentTarget.style.background = "none"; }}
                 >
                   {tallyTesting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
-                  {tallyTesting ? "Testing…" : "Test Connection"}
+                  {tallyTesting ? "Testingâ€¦" : "Test Connection"}
                 </button>
                 <button type="button" onClick={handlePushMasters} disabled={mastersPushing}
                   style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #5266eb", borderRadius: "7px", fontSize: "12.5px", color: "#5266eb", cursor: mastersPushing ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
@@ -819,7 +819,7 @@ function ClientDetailInner() {
                 >
                   {tallySaving && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
                   {tallySaved && <CheckCircle size={12} />}
-                  {tallySaving ? "Saving…" : tallySaved ? "Saved!" : "Save Mapping"}
+                  {tallySaving ? "Savingâ€¦" : tallySaved ? "Saved!" : "Save Mapping"}
                 </button>
               </div>
             </div>
@@ -853,7 +853,7 @@ function ClientDetailInner() {
 
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                       {openingRows.map((r, i) => (
-                        <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 170px 80px 120px 28px", gap: "8px", alignItems: "center" }}>
+                        <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 150px 64px 100px 24px", gap: "6px", alignItems: "center" }}>
                           <input placeholder="Ledger name" value={r.ledger}
                             onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, ledger: e.target.value } : x))}
                             style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px" }} />
@@ -886,7 +886,7 @@ function ClientDetailInner() {
                       const balanced = Math.abs(dr - cr) < 0.005;
                       return (
                         <p style={{ fontSize: "12px", color: balanced ? "#16a34a" : "#dc2626", margin: 0 }}>
-                          Debits {dr.toFixed(2)} · Credits {cr.toFixed(2)}{balanced ? " · balanced" : ` · difference ${(dr - cr).toFixed(2)}`}
+                          Debits {dr.toFixed(2)} Â· Credits {cr.toFixed(2)}{balanced ? " Â· balanced" : ` Â· difference ${(dr - cr).toFixed(2)}`}
                         </p>
                       );
                     })()}
@@ -903,7 +903,7 @@ function ClientDetailInner() {
                       <button type="button" onClick={handleOpeningPost} disabled={openingPosting}
                         style={{ height: "32px", padding: "0 16px", background: openingPosting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: openingPosting ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: "6px" }}>
                         {openingPosting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
-                        {openingPosting ? "Posting…" : "Post opening balances"}
+                        {openingPosting ? "Postingâ€¦" : "Post opening balances"}
                       </button>
                     </div>
                   </>
@@ -913,7 +913,7 @@ function ClientDetailInner() {
           </div>
         )}
 
-        {/* ── PERIODS TAB ── */}
+        {/* â”€â”€ PERIODS TAB â”€â”€ */}
         {tab === "periods" && (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
 
@@ -951,7 +951,7 @@ function ClientDetailInner() {
                 </div>
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
                   <input type="checkbox" checked={newPeriodVat} onChange={e => setNewPeriodVat(e.target.checked)} style={{ width: "14px", height: "14px" }} />
-                  <span style={{ fontSize: "12.5px", color: "#525252" }}>VAT period (includes filing steps 22–25)</span>
+                  <span style={{ fontSize: "12.5px", color: "#525252" }}>VAT period (includes filing steps 22â€“25)</span>
                 </label>
                 <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
                   <button onClick={() => setShowNewPeriod(false)}
@@ -960,7 +960,7 @@ function ClientDetailInner() {
                   </button>
                   <button onClick={handleCreatePeriod} disabled={newPeriodSaving || !newPeriodStart || !newPeriodEnd}
                     style={{ height: "30px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)", opacity: (!newPeriodStart || !newPeriodEnd) ? 0.5 : 1 }}>
-                    {newPeriodSaving ? "Creating…" : "Create Period"}
+                    {newPeriodSaving ? "Creatingâ€¦" : "Create Period"}
                   </button>
                 </div>
               </div>
@@ -988,12 +988,12 @@ function ClientDetailInner() {
               const statusBg: Record<string, string> = { OPEN: "#fffbeb", CLOSED: "#d1fae5", FILED: "#eef0fd" };
               const phases = ["OPEN_MONTH", "TRANSACTION_ENTRY", "RECONCILIATION", "MONTH_END_ADJUSTMENTS", "CLOSE_AND_VERIFY", "FILING"];
               const phaseLabels: Record<string, string> = {
-                OPEN_MONTH: "Phase 1 — Open Month",
-                TRANSACTION_ENTRY: "Phase 2 — Transaction Entry",
-                RECONCILIATION: "Phase 3 — Reconciliation",
-                MONTH_END_ADJUSTMENTS: "Phase 4 — Month-End Adjustments",
-                CLOSE_AND_VERIFY: "Phase 5 — Close & Verify",
-                FILING: "Phase 6 — Filing",
+                OPEN_MONTH: "Phase 1 â€” Open Month",
+                TRANSACTION_ENTRY: "Phase 2 â€” Transaction Entry",
+                RECONCILIATION: "Phase 3 â€” Reconciliation",
+                MONTH_END_ADJUSTMENTS: "Phase 4 â€” Month-End Adjustments",
+                CLOSE_AND_VERIFY: "Phase 5 â€” Close & Verify",
+                FILING: "Phase 6 â€” Filing",
               };
               return (
                 <div key={period.id} style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "10px", overflow: "hidden" }}>
@@ -1006,10 +1006,10 @@ function ClientDetailInner() {
                     {isOpen ? <ChevronDown size={14} color="#737373" /> : <ChevronRight size={14} color="#737373" />}
                     <div style={{ flex: 1 }}>
                       <div style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>
-                        {period.label || `${period.period_start} → ${period.period_end}`}
+                        {period.label || `${period.period_start} â†’ ${period.period_end}`}
                       </div>
                       <div style={{ fontSize: "11.5px", color: "#a3a3a3", marginTop: "1px" }}>
-                        {period.period_start} – {period.period_end}
+                        {period.period_start} â€“ {period.period_end}
                         {period.is_vat_period && <span style={{ marginLeft: "8px", color: "#5266eb", fontWeight: 600 }}>VAT</span>}
                       </div>
                     </div>
@@ -1085,67 +1085,67 @@ function ClientDetailInner() {
                         <span style={{ fontSize: "12px", fontWeight: 700, color: "#5266eb" }}>UAE VAT Return (VAT 201)</span>
                         <span style={{ fontSize: "11px", padding: "2px 8px", borderRadius: "4px", background: vr.status === "APPROVED" ? "#f0fdf4" : "#fef9c3", color: vr.status === "APPROVED" ? "#059669" : "#b45309", fontWeight: 600 }}>{vr.status}</span>
                       </div>
-                      <div style={secHdr}><span>A — Sales &amp; All Other Outputs</span><span style={{ color: "#737373", fontWeight: 400 }}>Amount (AED) | VAT (AED)</span></div>
-                      <div style={rowSt}><span style={lbl}>Box 1 — Standard rated supplies (5%)</span>
+                      <div style={secHdr}><span>A â€” Sales &amp; All Other Outputs</span><span style={{ color: "#737373", fontWeight: 400 }}>Amount (AED) | VAT (AED)</span></div>
+                      <div style={rowSt}><span style={lbl}>Box 1 â€” Standard rated supplies (5%)</span>
                         <div style={{ display: "flex", gap: "6px" }}>
                           <input type="number" style={inpStyle} placeholder="Amount" value={b.box1.amount || ""} onChange={e => handleUpdateVat(period.id, "box1_amount", parseFloat(e.target.value)||0)} />
                           <input type="number" style={inpStyle} placeholder="VAT" value={b.box1.vat || ""} onChange={e => handleUpdateVat(period.id, "box1_vat", parseFloat(e.target.value)||0)} />
                         </div>
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 2 — Exempt supplies</span>
+                      <div style={rowSt}><span style={lbl}>Box 2 â€” Exempt supplies</span>
                         <input type="number" style={inpStyle} placeholder="Amount" value={b.box2.amount || ""} onChange={e => handleUpdateVat(period.id, "box2_amount", parseFloat(e.target.value)||0)} />
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 3 — Zero-rated supplies</span>
+                      <div style={rowSt}><span style={lbl}>Box 3 â€” Zero-rated supplies</span>
                         <input type="number" style={inpStyle} placeholder="Amount" value={b.box3.amount || ""} onChange={e => handleUpdateVat(period.id, "box3_amount", parseFloat(e.target.value)||0)} />
                       </div>
-                      <div style={{ ...rowSt, background: "#fafafa" }}><span style={{ ...lbl, fontWeight: 600 }}>Box 4 — Total sales (auto)</span><span style={autoVal}>{aed(b.box4.amount)}</span></div>
-                      <div style={rowSt}><span style={lbl}>Box 5 — Reverse charge supplies</span>
+                      <div style={{ ...rowSt, background: "#fafafa" }}><span style={{ ...lbl, fontWeight: 600 }}>Box 4 â€” Total sales (auto)</span><span style={autoVal}>{aed(b.box4.amount)}</span></div>
+                      <div style={rowSt}><span style={lbl}>Box 5 â€” Reverse charge supplies</span>
                         <input type="number" style={inpStyle} placeholder="Amount" value={b.box5.amount || ""} onChange={e => handleUpdateVat(period.id, "box5_amount", parseFloat(e.target.value)||0)} />
                       </div>
-                      <div style={{ ...rowSt, background: "#eff6ff" }}><span style={{ ...lbl, fontWeight: 700, color: "#1d4ed8" }}>Box 8 — Total Output VAT</span><span style={{ ...autoVal, color: "#1d4ed8", fontSize: "14px" }}>{aed(b.box8_total_output_vat)}</span></div>
-                      <div style={secHdr}><span>B — Purchases &amp; All Other Inputs</span><span style={{ color: "#737373", fontWeight: 400 }}>Amount (AED) | VAT (AED)</span></div>
-                      <div style={rowSt}><span style={lbl}>Box 6 — Standard rated expenses (5%)</span>
+                      <div style={{ ...rowSt, background: "#eff6ff" }}><span style={{ ...lbl, fontWeight: 700, color: "#1d4ed8" }}>Box 8 â€” Total Output VAT</span><span style={{ ...autoVal, color: "#1d4ed8", fontSize: "14px" }}>{aed(b.box8_total_output_vat)}</span></div>
+                      <div style={secHdr}><span>B â€” Purchases &amp; All Other Inputs</span><span style={{ color: "#737373", fontWeight: 400 }}>Amount (AED) | VAT (AED)</span></div>
+                      <div style={rowSt}><span style={lbl}>Box 6 â€” Standard rated expenses (5%)</span>
                         <div style={{ display: "flex", gap: "6px" }}>
                           <input type="number" style={inpStyle} placeholder="Amount" value={b.box6.amount || ""} onChange={e => handleUpdateVat(period.id, "box6_amount", parseFloat(e.target.value)||0)} />
                           <input type="number" style={inpStyle} placeholder="VAT" value={b.box6.vat || ""} onChange={e => handleUpdateVat(period.id, "box6_vat", parseFloat(e.target.value)||0)} />
                         </div>
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 7 — Exempt purchases</span>
+                      <div style={rowSt}><span style={lbl}>Box 7 â€” Exempt purchases</span>
                         <input type="number" style={inpStyle} placeholder="Amount" value={b.box7.amount || ""} onChange={e => handleUpdateVat(period.id, "box7_amount", parseFloat(e.target.value)||0)} />
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 9 — Goods imported into UAE</span>
+                      <div style={rowSt}><span style={lbl}>Box 9 â€” Goods imported into UAE</span>
                         <div style={{ display: "flex", gap: "6px" }}>
                           <input type="number" style={inpStyle} placeholder="Amount" value={b.box9.amount || ""} onChange={e => handleUpdateVat(period.id, "box9_amount", parseFloat(e.target.value)||0)} />
                           <input type="number" style={inpStyle} placeholder="VAT" value={b.box9.vat || ""} onChange={e => handleUpdateVat(period.id, "box9_vat", parseFloat(e.target.value)||0)} />
                         </div>
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 10 — Adjustments (output VAT)</span>
+                      <div style={rowSt}><span style={lbl}>Box 10 â€” Adjustments (output VAT)</span>
                         <div style={{ display: "flex", gap: "6px" }}>
                           <input type="number" style={inpStyle} placeholder="Amount" value={b.box10.amount || ""} onChange={e => handleUpdateVat(period.id, "box10_amount", parseFloat(e.target.value)||0)} />
                           <input type="number" style={inpStyle} placeholder="VAT" value={b.box10.vat || ""} onChange={e => handleUpdateVat(period.id, "box10_vat", parseFloat(e.target.value)||0)} />
                         </div>
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 11 — Adjustments (input VAT)</span>
+                      <div style={rowSt}><span style={lbl}>Box 11 â€” Adjustments (input VAT)</span>
                         <div style={{ display: "flex", gap: "6px" }}>
                           <input type="number" style={inpStyle} placeholder="Amount" value={b.box11.amount || ""} onChange={e => handleUpdateVat(period.id, "box11_amount", parseFloat(e.target.value)||0)} />
                           <input type="number" style={inpStyle} placeholder="VAT" value={b.box11.vat || ""} onChange={e => handleUpdateVat(period.id, "box11_vat", parseFloat(e.target.value)||0)} />
                         </div>
                       </div>
-                      <div style={rowSt}><span style={lbl}>Box 12 — Output VAT due on imports</span>
+                      <div style={rowSt}><span style={lbl}>Box 12 â€” Output VAT due on imports</span>
                         <div style={{ display: "flex", gap: "6px" }}>
                           <input type="number" style={inpStyle} placeholder="Amount" value={b.box12.amount || ""} onChange={e => handleUpdateVat(period.id, "box12_amount", parseFloat(e.target.value)||0)} />
                           <input type="number" style={inpStyle} placeholder="VAT" value={b.box12.vat || ""} onChange={e => handleUpdateVat(period.id, "box12_vat", parseFloat(e.target.value)||0)} />
                         </div>
                       </div>
-                      <div style={{ ...rowSt, background: "#eff6ff" }}><span style={{ ...lbl, fontWeight: 700, color: "#1d4ed8" }}>Box 13 — Total Input VAT recoverable</span><span style={{ ...autoVal, color: "#1d4ed8", fontSize: "14px" }}>{aed(b.box13_total_input_vat)}</span></div>
+                      <div style={{ ...rowSt, background: "#eff6ff" }}><span style={{ ...lbl, fontWeight: 700, color: "#1d4ed8" }}>Box 13 â€” Total Input VAT recoverable</span><span style={{ ...autoVal, color: "#1d4ed8", fontSize: "14px" }}>{aed(b.box13_total_input_vat)}</span></div>
                       <div style={{ margin: "12px 16px", padding: "14px 20px", background: b.box14_net_vat_due > 0 ? "#fef2f2" : "#f0fdf4", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                         <div>
-                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#737373", textTransform: "uppercase" as const, letterSpacing: "0.06em" }}>Box 14 — Net VAT Payable to FTA</div>
-                          <div style={{ fontSize: "10.5px", color: "#a3a3a3", marginTop: "2px" }}>Box 8 − Box 13</div>
+                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#737373", textTransform: "uppercase" as const, letterSpacing: "0.06em" }}>Box 14 â€” Net VAT Payable to FTA</div>
+                          <div style={{ fontSize: "10.5px", color: "#a3a3a3", marginTop: "2px" }}>Box 8 âˆ’ Box 13</div>
                         </div>
                         <div style={{ fontSize: "22px", fontWeight: 800, color: b.box14_net_vat_due > 0 ? "#dc2626" : "#059669" }}>{aed(b.box14_net_vat_due)}</div>
                       </div>
-                      {vatSaving && <div style={{ padding: "4px 16px 8px", fontSize: "11px", color: "#a3a3a3" }}>Saving…</div>}
+                      {vatSaving && <div style={{ padding: "4px 16px 8px", fontSize: "11px", color: "#a3a3a3" }}>Savingâ€¦</div>}
                     </div>
                   );
                 })()}
@@ -1160,7 +1160,7 @@ function ClientDetailInner() {
 
       </div>
 
-      {/* ── DELETE CONFIRM DIALOG ── */}
+      {/* â”€â”€ DELETE CONFIRM DIALOG â”€â”€ */}
       {showDeleteConfirm && client && (
         <div
           onClick={() => { if (!deleting) setShowDeleteConfirm(false); }}
@@ -1192,7 +1192,7 @@ function ClientDetailInner() {
                 disabled={deleting}
                 style={{ height: "32px", padding: "0 14px", background: deleting ? "#f5f5f5" : "#dc2626", color: deleting ? "#a3a3a3" : "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: deleting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
               >
-                {deleting ? <><Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> Deleting…</> : "Delete Company"}
+                {deleting ? <><Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> Deletingâ€¦</> : "Delete Company"}
               </button>
             </div>
           </div>
