@@ -18,6 +18,7 @@ class Document(Base):
     confidence_score = Column(Float)
     is_handwritten = Column(Boolean, default=False)
     extracted_data = Column(JSON)
+    declared_side = Column(String(32), nullable=True)
     notes = Column(Text)
     uploaded_by = Column(String(255))
     created_at = Column(DateTime, default=datetime.utcnow)

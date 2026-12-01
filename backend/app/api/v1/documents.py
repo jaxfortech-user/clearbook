@@ -3,6 +3,7 @@ Document upload, extraction queue, and voucher creation endpoints.
 Files are stored on S3; extraction downloads to a temp file, runs Vision API, then cleans up.
 """
 import os
+import re
 import uuid
 import tempfile
 import boto3
@@ -326,6 +327,72 @@ def _delivery_note_flags(extracted, invoice_date):
     return flags
 
 
+DECLARED_SIDES = {
+    # side chosen by the user -> (Tally document type, which role our company plays)
+    "our_sales_invoice": ("sales_invoice", "issuer"),
+    "supplier_invoice": ("purchase_invoice", "buyer"),
+    "our_credit_note": ("credit_note", "issuer"),
+    "supplier_credit_note": ("credit_note", "buyer"),
+}
+
+
+def _digits(value) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def _apply_declared_side(doc, client_row) -> dict:
+    """Return the extracted data with the side the user declared, after checking the TRNs.
+    The model's sales/purchase label is never used: the user's choice decides, and the
+    issuer or buyer TRN on the document must match our company's TRN."""
+    side = doc.declared_side
+    if side not in DECLARED_SIDES:
+        raise HTTPException(400, "Choose what this document is (our sales invoice, supplier invoice or credit note) before creating a voucher.")
+    if not client_row or not client_row.trn:
+        raise HTTPException(400, "Set the client's TRN before creating a voucher.")
+    doc_type, role = DECLARED_SIDES[side]
+    data = dict(doc.extracted_data or {})
+    our_trn = _digits(client_row.trn)
+    own_name = client_row.tally_company or client_row.name
+    if role == "issuer":
+        if _digits(data.get("vendor_trn")) != our_trn:
+            raise HTTPException(422, f"Declared as our document, but the issuer TRN on it is '{data.get('vendor_trn') or 'missing'}' and our TRN is '{client_row.trn}'.")
+        counterparty = (data.get("buyer_name") or "").strip()
+        if not counterparty:
+            raise HTTPException(422, "The customer name is missing on this document.")
+        data["vendor_name"], data["buyer_name"] = own_name, counterparty
+    else:
+        if _digits(data.get("buyer_trn")) != our_trn:
+            raise HTTPException(422, f"Declared as a supplier document, but the buyer TRN on it is '{data.get('buyer_trn') or 'missing'}' and our TRN is '{client_row.trn}'.")
+        counterparty = (data.get("vendor_name") or "").strip()
+        if not counterparty:
+            raise HTTPException(422, "The supplier name is missing on this document.")
+        data["vendor_name"], data["buyer_name"] = counterparty, own_name
+    data["document_type"] = doc_type
+    return data
+
+
+@router.put("/{doc_id}/declared-side")
+async def set_declared_side(
+    doc_id: str,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    side = (payload or {}).get("declared_side")
+    if side not in DECLARED_SIDES:
+        raise HTTPException(400, f"declared_side must be one of: {', '.join(DECLARED_SIDES)}")
+    result = await db.execute(select(Document).filter(Document.id == doc_id))
+    doc = result.scalar_one_or_none()
+    tid = tenant_filter(user)
+    if not doc or (tid and doc.tenant_id != tid):
+        raise HTTPException(404, "Document not found")
+    if doc.status == "voucher_created":
+        raise HTTPException(409, "A voucher already exists for this document")
+    doc.declared_side = side
+    await db.commit()
+    return {"id": doc.id, "declared_side": side}
+
+
 @router.post("/{doc_id}/create-voucher")
 async def create_voucher_from_document(
     doc_id: str,
@@ -359,8 +426,9 @@ async def create_voucher_from_document(
         )
 
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
-    own_name = client_row.tally_company if client_row else None
-    suggestion = suggest_voucher_entries(doc.extracted_data, own_company=own_name)
+    own_name = (client_row.tally_company or client_row.name) if client_row else None
+    data = _apply_declared_side(doc, client_row)
+    suggestion = suggest_voucher_entries(data, own_company=own_name)
 
     # Auto-create any missing ledgers in the tenant's master
     tid = tenant_filter(user) or "system"

@@ -58,6 +58,7 @@ interface DocumentDetail {
   document_type?: string;
   type?: string;
   status: string;
+  declared_side?: string | null;
   confidence_score?: number;
   confidence?: number;
   client_id?: string;
@@ -171,6 +172,9 @@ function DocumentDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [declaredSide, setDeclaredSide] = useState<string>("");
+  const [savingSide, setSavingSide] = useState(false);
+  const [sideError, setSideError] = useState<string | null>(null);
   const [voucher, setVoucher] = useState<VoucherCreated | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [clients, setClients] = useState<{ id: string; name: string }[]>([]);
@@ -272,6 +276,24 @@ function DocumentDetailPage() {
   const extracted = doc?.extracted_data;
   const transactions = extracted?.transactions ?? extracted?.line_items ?? [];
 
+  const handleSaveSide = async () => {
+    if (!doc || !declaredSide) return;
+    setSavingSide(true);
+    setSideError(null);
+    try {
+      const res = await fetchJson<{ declared_side: string }>(`${API}/api/v1/documents/${doc.id}/declared-side`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ declared_side: declaredSide }),
+      });
+      setDoc({ ...doc, declared_side: res.declared_side });
+    } catch (e: unknown) {
+      setSideError(e instanceof Error ? e.message : "Could not save");
+    } finally {
+      setSavingSide(false);
+    }
+  };
+
   const canCreateVoucher = doc && doc.client_id && !["voucher_created", "approved"].includes(doc.status) && ["extracted", "needs_review", "verified"].includes(doc.status);
   const noClientWarning = doc && !doc.client_id && ["extracted", "needs_review", "verified"].includes(doc.status);
 
@@ -340,9 +362,33 @@ function DocumentDetailPage() {
               </Button>
             )}
             {canCreateVoucher && (
+              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <select
+                  value={declaredSide || doc?.declared_side || ""}
+                  onChange={e => setDeclaredSide(e.target.value)}
+                  style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", background: "#ffffff" }}
+                >
+                  <option value="">This document is…</option>
+                  <option value="our_sales_invoice">Our sales invoice</option>
+                  <option value="supplier_invoice">Supplier invoice</option>
+                  <option value="our_credit_note">Our credit note (to customer)</option>
+                  <option value="supplier_credit_note">Supplier credit note</option>
+                </select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={savingSide || !declaredSide || declaredSide === doc?.declared_side}
+                  onClick={handleSaveSide}
+                >
+                  {savingSide ? "Saving…" : "Save"}
+                </Button>
+                {sideError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{sideError}</span>}
+              </div>
+            )}
+            {canCreateVoucher && (
               <Button
                 size="sm"
-                disabled={creating}
+                disabled={creating || !doc?.declared_side}
                 onClick={handleCreateVoucher}
                 style={{ display: "flex", gap: "5px", alignItems: "center" }}
               >
