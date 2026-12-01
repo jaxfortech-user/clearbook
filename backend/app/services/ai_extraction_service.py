@@ -79,7 +79,7 @@ RULES:
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
-- vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here.
+- vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here. For a CREDIT NOTE, vendor_name is the company that ISSUED the document (the letterhead or header at the top of the page), and buyer_name is the party it is addressed to (under Party, Bill to or Customer).
 - buyer_name: the COUNTERPARTY who is the customer Ã¢â‚¬â€ for a receipt voucher, this is the CUSTOMER who made the payment.
 - bank_account: the bank account name used for payment/receipt (e.g. "Emirates NBD Current Account") Ã¢â‚¬â€ extract exactly as shown
 - Null for missing fields, never empty string
@@ -491,6 +491,22 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
             "total_amount": total,
             "stock_items": stock_items,
             "entries": entries,
+        }
+
+    elif doc_type == "credit_note" and own and vendor.strip().lower() == own and buyer.strip().lower() != own:
+        # We issued this credit note to a customer: it reverses our sale.
+        return {
+            "voucher_type": "Credit Note",
+            "invoice_subtype": invoice_subtype,
+            "narration": narration,
+            "currency": currency,
+            "total_amount": total,
+            "stock_items": [],
+            "entries": [
+                {"ledger_name": buyer, "is_debit": False, "amount": round(total, 2), "notes": "Reduce customer receivable"},
+                {"ledger_name": "Sales Return", "is_debit": True, "amount": round(subtotal, 2), "notes": "Sales return"},
+                {"ledger_name": vat_label_out, "is_debit": True, "amount": round(vat_amount, 2), "notes": "Reverse output VAT"},
+            ],
         }
 
     elif doc_type == "credit_note":
