@@ -72,6 +72,12 @@ function VoucherDetailPage() {
   const [saveEntriesSuccess, setSaveEntriesSuccess] = useState(false);
   const [saveEntriesError, setSaveEntriesError] = useState("");
 
+  // Credit note: invoice it reverses
+  const [refInvoice, setRefInvoice] = useState("");
+  const [savingRef, setSavingRef] = useState(false);
+  const [refSuccess, setRefSuccess] = useState(false);
+  const [refError, setRefError] = useState("");
+
   useEffect(() => {
     if (!id) return;
     setLoading(true);
@@ -449,6 +455,52 @@ function VoucherDetailPage() {
                 </div>
               )}
             </div>
+
+            {/* Credit note: link to the invoice it reverses */}
+            {(voucher.voucher_type || voucher.type || "").toLowerCase().includes("credit note") && (
+              <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+                <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
+                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Credit Note Reference</span>
+                </div>
+                <div style={{ padding: "20px 24px", display: "flex", gap: "10px", alignItems: "flex-end", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", flex: 1, minWidth: "220px" }}>
+                    <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Reverses invoice</label>
+                    <input
+                      value={refInvoice || voucher.reference_invoice || ""}
+                      onChange={e => { setRefInvoice(e.target.value); setRefSuccess(false); }}
+                      placeholder="INV-2026-0401"
+                      style={{ height: "36px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 10px", fontSize: "13.5px" }}
+                    />
+                  </div>
+                  <button
+                    disabled={savingRef || !(refInvoice || voucher.reference_invoice || "").trim()}
+                    onClick={async () => {
+                      const value = (refInvoice || voucher.reference_invoice || "").trim();
+                      setSavingRef(true); setRefError(""); setRefSuccess(false);
+                      try {
+                        const res = await fetch(`${API}/api/v1/vouchers/${id}/reference-invoice`, {
+                          method: "PUT",
+                          headers: { "Content-Type": "application/json", ...authH() },
+                          body: JSON.stringify({ reference_invoice: value }),
+                        });
+                        if (!res.ok) throw new Error(`Error ${res.status}`);
+                        setVoucher((prev: any) => ({ ...prev, reference_invoice: value }));
+                        setRefSuccess(true);
+                      } catch (e: any) {
+                        setRefError(e?.message || "Could not save the invoice reference");
+                      } finally {
+                        setSavingRef(false);
+                      }
+                    }}
+                    style={{ height: "36px", padding: "0 16px", borderRadius: "8px", border: "none", background: "#0a0a0a", color: "#ffffff", fontSize: "13px", fontWeight: 500, cursor: "pointer" }}
+                  >
+                    {savingRef ? "Saving…" : "Save reference"}
+                  </button>
+                  {refSuccess && <span style={{ fontSize: "13px", color: "#059669", fontWeight: 500 }}>Saved</span>}
+                  {refError && <span style={{ fontSize: "13px", color: "#dc2626" }}>{refError}</span>}
+                </div>
+              </div>
+            )}
 
             {/* Ledger Entries */}
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
