@@ -660,6 +660,9 @@ _LEDGER_GROUP_MAP: dict[str, str] = {
     "Direct Expenses":       "Direct Expenses",
     "Indirect Expenses":     "Indirect Expenses",
     "Freight Charges":       "Direct Expenses",
+    "Freight & Forwarding Charges": "Direct Expenses",
+    "Courier Charges":       "Direct Expenses",
+    "Service Charges":       "Indirect Expenses",
     "Petty Cash Expenses":   "Indirect Expenses",
     # VAT
     "Input VAT":             "Duties & Taxes",

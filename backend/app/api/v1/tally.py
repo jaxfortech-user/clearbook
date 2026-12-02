@@ -30,6 +30,7 @@ _STANDARD_LEDGER_SEEDS = [
     ("Sales Return",                   "Sales Return",                   "Sales Accounts"),
     ("Purchase Return",                "Purchase Return",                "Purchase Accounts"),
     ("Service Charges",                "Service Charges",                "Indirect Expenses"),
+    ("Courier Charges",                "Courier Charges",                "Direct Expenses"),
     ("Freight & Forwarding Charges",   "Freight & Forwarding Charges",   "Direct Expenses"),
     ("Discount Allowed",               "Discount Allowed",               "Indirect Expenses"),
     ("Discount Received",              "Discount Received",              "Indirect Incomes"),
@@ -584,9 +585,11 @@ def _guess_ledger_group(ledger_name: str, is_debit: bool, voucher_type: str) -> 
         return "Sales Accounts"
     if any(k in name_lower for k in ("purchase", "cost of goods", "cogs", "raw material")):
         return "Purchase Accounts"
-    if any(k in name_lower for k in ("expense", "overhead", "rent", "utility", "telephone", "transport",
+    if any(k in name_lower for k in ("courier", "freight", "forwarding", "transport", "shipping")):
+        return "Direct Expenses"
+    if any(k in name_lower for k in ("expense", "overhead", "rent", "utility", "telephone",
                                       "postage", "printing", "repair", "maintenance", "insurance",
-                                      "commission", "advertisement", "freight", "discount allowed")):
+                                      "commission", "advertisement", "service charge", "discount allowed")):
         return "Indirect Expenses"
     if any(k in name_lower for k in ("discount received", "interest received", "other income")):
         return "Indirect Incomes"
@@ -906,8 +909,10 @@ def _dispatch_payload(delivery_notes=None, legacy_text=None):
         return None
     lines = []
     for d in notes:
-        # DN token only when a number exists (was "DN -" before). Fields with no value are skipped.
-        number = d.get("delivery_note_no")
+        # DN token only when a real number exists. Strip placeholder dashes.
+        number = (d.get("delivery_note_no") or "").strip()
+        if number in ("-", "—", "N/A", "n/a", "none", "None"):
+            number = ""
         parts = [f"DN {number}"] if number else []
         for label, key in (("date", "date"), ("dispatch doc", "dispatch_doc_no"), ("via", "dispatched_through"),
                            ("destination", "destination"), ("carrier", "carrier_name"),
