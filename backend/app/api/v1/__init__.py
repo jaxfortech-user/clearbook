@@ -15,6 +15,7 @@ from app.api.v1.tenants import router as tenants_router
 from app.api.v1.ledgers import router as ledgers_router
 from app.api.v1.periods import router as periods_router
 from app.api.v1.tally_masters import router as tally_masters_router
+from app.api.v1.opening_balances import router as opening_balances_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
@@ -38,3 +39,4 @@ api_router.include_router(
     periods_router, prefix="/periods", tags=["periods"]
 )
 api_router.include_router(tally_masters_router, prefix="/tally-masters", tags=["tally-masters"])
+api_router.include_router(opening_balances_router, prefix="/clients", tags=["opening-balances"])

@@ -57,6 +57,7 @@ class VoucherEntrySchema(BaseModel):
     line_narration: Optional[str] = None
     amount: float
     notes: Optional[str] = None
+    cost_centre: Optional[str] = None
 
 
 class VoucherCreateRequest(BaseModel):
@@ -208,8 +209,21 @@ async def approve_voucher(
         raise HTTPException(404, "Voucher not found")
     if v.status not in ("pending_approval", "draft"):
         raise HTTPException(400, f"Cannot approve a voucher with status '{v.status}'")
+    _bank_msg = await _check_bank_statement_match(db, v)
+    if _bank_msg:
+        raise HTTPException(400, _bank_msg)
+    _cn_msg = await _check_credit_note_reference(db, v)
+    if _cn_msg:
+        raise HTTPException(400, _cn_msg)
 
     approved = [e.model_dump() for e in req.entries] if req.entries else v.ledger_entries
+    # Refuse blank or zero rows, and unbalanced entries, before anything can reach Tally.
+    if not approved or any(not str(e.get("ledger_name") or "").strip() or not float(e.get("amount") or 0) for e in approved):
+        raise HTTPException(400, "Every ledger row needs a name and a non-zero amount before approval.")
+    if all("is_debit" in e for e in approved):
+        signed = sum(float(e["amount"]) if e["is_debit"] else -float(e["amount"]) for e in approved)
+        if abs(signed) > 0.01:
+            raise HTTPException(400, f"Entries do not balance: difference {signed:.2f}.")
     v.approved_entries = approved
     v.approved_by = req.approved_by
     v.approved_at = datetime.utcnow()
@@ -287,7 +301,8 @@ async def update_voucher_entries(
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
-    if v.status == "synced_to_tally":
+    # Posted vouchers can be edited only when they can be re-posted to Tally in place
+    if v.status == "synced_to_tally" and not v.tally_voucher_id:
         raise HTTPException(400, "Cannot edit entries on a voucher already posted to Tally.")
 
     entries_data = [e.model_dump() for e in req.entries]
@@ -401,7 +416,7 @@ def _auto_ledger_entries(voucher_type: str, party_name: str | None, amount: floa
         return [{"ledger_name": party, "is_debit": True, "amount": amount},
                 {"ledger_name": "Sales Account", "is_debit": False, "amount": amount}]
     elif vtype == "credit note":
-        return [{"ledger_name": "Sales Account", "is_debit": True, "amount": amount},
+        return [{"ledger_name": "Sales Return", "is_debit": True, "amount": amount},
                 {"ledger_name": party, "is_debit": False, "amount": amount}]
     elif vtype == "debit note":
         return [{"ledger_name": party, "is_debit": True, "amount": amount},
@@ -439,7 +454,7 @@ def _normalize_entries(raw_entries) -> list:
 
 async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, edu_mode: bool = False, client_obj=None) -> dict:
     try:
-        from app.api.v1.tally import _build_voucher_xml, _extract_voucher_number, _ensure_ledgers_via_tunnel, _ensure_stock_items_via_tunnel
+        from app.api.v1.tally import _build_voucher_xml, _extract_voucher_number, _ensure_ledgers_via_tunnel, _ensure_stock_items_via_tunnel, _dispatch_payload
         from app.core.tally_routing import route_tally_xml
 
         entries = _normalize_entries(v.approved_entries or v.ledger_entries or [])
@@ -464,6 +479,19 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
         else:
             voucher_date = v.voucher_date
 
+        # Party line carries the bill reference: sales/purchase invoices open a New Ref;
+        # credit/debit notes settle the invoice they reverse (Agst Ref).
+        _vt0 = (v.voucher_type or "").lower()
+        _bill_target = None
+        if _vt0 in ("sales", "purchase"):
+            _bill_target = v.bill_ref
+        elif _vt0 in ("credit note", "debit note"):
+            _bill_target = getattr(v, "reference_invoice", None)
+        if _bill_target and v.party_name:
+            for _e in entries:
+                if str(_e.get("ledger_name", "")).strip().lower() == v.party_name.strip().lower() and not _e.get("bill_ref"):
+                    _e["bill_ref"] = _bill_target
+
         # Route by voucher type when line_items present (Payment/Receipt/Journal/Contra)
         _vt = (v.voucher_type or "").lower()
         if v.line_items and _vt in ("payment", "receipt"):
@@ -478,6 +506,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
                 narration=v.narration or "", entries=entries,
                 stock_items=stock_items, invoice_subtype=invoice_subtype,
                 reference=v.bill_ref or "", master_id="",
+                dispatch=_dispatch_payload(getattr(v, "delivery_notes", None), getattr(v, "dispatch_details", None)),
             )
         pass
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
@@ -623,6 +652,8 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "invoice_subtype": getattr(v, "invoice_subtype", None) or "accounting_invoice",
         "stock_items": getattr(v, "stock_items", None) or [],
         "dispatch_details": getattr(v, "dispatch_details", None),
+        "delivery_notes": getattr(v, "delivery_notes", None) or [],
+        "reference_invoice": getattr(v, "reference_invoice", None),
         "party_address": getattr(v, "party_address", None),
         "ai_suggested_data": {"entries": v.ledger_entries or [], "voucher_type": v.voucher_type, "narration": v.narration},
         "ledger_entries": v.ledger_entries or [],
@@ -964,3 +995,135 @@ async def create_from_template(
     await db.commit()
     await db.refresh(v)
     return _outstanding_dict(v)
+
+
+async def _check_bank_statement_match(db, v):
+    """A payment/receipt through a bank ledger must match a bank statement line
+    (same amount, within 3 days) once a statement exists for this client."""
+    if (v.voucher_type or "").lower() not in ("payment", "receipt"):
+        return None
+    entries = v.ledger_entries or []
+    def _is_bank(name):
+        n = str(name or "").lower()
+        return "bank" in n and "charge" not in n
+    if not any(_is_bank(e.get("ledger_name")) for e in entries):
+        return None
+    from app.models.bank_reconciliation import BankReconciliation, BankTransaction
+    rec_ids = (await db.execute(
+        select(BankReconciliation.id).where(BankReconciliation.client_id == v.client_id)
+    )).scalars().all()
+    if not rec_ids:
+        return None  # no statement uploaded for this client yet
+    want_debit = (v.voucher_type or "").lower() == "payment"
+    amount = round(float(v.amount or 0), 2)
+    txns = (await db.execute(
+        select(BankTransaction).where(BankTransaction.reconciliation_id.in_(rec_ids))
+    )).scalars().all()
+    for t in txns:
+        side = float(t.debit or 0) if want_debit else float(t.credit or 0)
+        if (abs(side - amount) < 0.01 and v.voucher_date and t.transaction_date
+                and abs((t.transaction_date - v.voucher_date).days) <= 3):
+            return None
+    side_name = "debit" if want_debit else "credit"
+    return (f"No bank statement line shows {amount:,.2f} as a {side_name} within 3 days of "
+            f"{v.voucher_date}. Check the amount and date against the statement before approving.")
+
+
+class DeliveryNoteItem(BaseModel):
+    delivery_note_no: Optional[str] = None
+    date: Optional[str] = None
+    dispatch_doc_no: Optional[str] = None
+    dispatched_through: Optional[str] = None
+    destination: Optional[str] = None
+    carrier_name: Optional[str] = None
+    bill_of_lading_no: Optional[str] = None
+    motor_vehicle_no: Optional[str] = None
+
+
+class DeliveryNotesRequest(BaseModel):
+    delivery_notes: list[DeliveryNoteItem]
+
+
+@router.put("/{voucher_id}/delivery-notes")
+async def set_delivery_notes(voucher_id: str, req: DeliveryNotesRequest, db: AsyncSession = Depends(get_db)):
+    """Record one or more delivery notes against one invoice. Re-post to Tally to send them."""
+    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
+    v = result.scalar_one_or_none()
+    if not v:
+        raise HTTPException(404, "Voucher not found")
+    v.delivery_notes = [d.model_dump() for d in req.delivery_notes]
+    v.updated_at = datetime.utcnow()
+    await db.commit()
+    return {"success": True, "count": len(v.delivery_notes)}
+
+
+async def _check_credit_note_reference(db, v):
+    """A credit/debit note must reverse an invoice of the same client, and cannot exceed
+    what is still open on that invoice."""
+    from sqlalchemy import func
+    vt = (v.voucher_type or "").lower()
+    if vt not in ("credit note", "debit note"):
+        return None
+    ref = (getattr(v, "reference_invoice", None) or "").strip()
+    if not ref:
+        return "A credit note needs the original invoice number before it can be approved."
+    orig_type = "sales" if vt == "credit note" else "purchase"
+    orig = (await db.execute(select(Voucher).where(
+        Voucher.client_id == v.client_id,
+        Voucher.bill_ref == ref,
+        func.lower(Voucher.voucher_type) == orig_type,
+    ))).scalars().first()
+    if not orig:
+        return f"Original {orig_type} invoice {ref} was not found for this client."
+    prior = (await db.execute(select(func.coalesce(func.sum(Voucher.amount), 0)).where(
+        Voucher.client_id == v.client_id,
+        Voucher.reference_invoice == ref,
+        func.lower(Voucher.voucher_type) == vt,
+        Voucher.id != v.id,
+        Voucher.status != "rejected",
+    ))).scalar() or 0
+    left = float(orig.amount or 0) - float(prior)
+    if float(v.amount or 0) > left + 0.005:
+        return (f"This note is {float(v.amount):,.2f} but only {left:,.2f} is still open on invoice {ref}.")
+    return None
+
+
+class ReferenceInvoiceRequest(BaseModel):
+    reference_invoice: str
+
+
+@router.put("/{voucher_id}/reference-invoice")
+async def set_reference_invoice(voucher_id: str, req: ReferenceInvoiceRequest, db: AsyncSession = Depends(get_db)):
+    """Set the invoice a credit or debit note reverses."""
+    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
+    v = result.scalar_one_or_none()
+    if not v:
+        raise HTTPException(404, "Voucher not found")
+    v.reference_invoice = req.reference_invoice.strip()
+    v.updated_at = datetime.utcnow()
+    await db.commit()
+    return {"success": True, "reference_invoice": v.reference_invoice}
+
+
+DELETABLE_STATUSES = ("draft", "pending_approval", "approved", "rejected")
+
+
+@router.delete("/{voucher_id}")
+async def delete_draft_voucher(voucher_id: str, db: AsyncSession = Depends(get_db),
+                               user=Depends(get_current_user)):
+    """Delete a voucher that has not reached Tally. Recorded in the audit log.
+    Posted vouchers are refused: cancel and repost them instead."""
+    tid = tenant_filter(user)
+    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
+    v = result.scalar_one_or_none()
+    if not v or (tid and v.tenant_id != tid):
+        raise HTTPException(404, "Voucher not found")
+    if v.status not in DELETABLE_STATUSES:
+        raise HTTPException(400, f"A voucher with status '{v.status}' has reached Tally. Cancel and repost it instead of deleting.")
+    actor = getattr(user, "email", None) or getattr(user, "username", None) or "unknown"
+    await audit_log(db, "voucher", v.id, "deleted_draft", client_id=v.client_id, actor=actor,
+                    tenant_id=v.tenant_id,
+                    details={"status": v.status, "voucher_type": v.voucher_type, "reference": v.bill_ref or ""})
+    await db.delete(v)
+    await db.commit()
+    return {"deleted": voucher_id}

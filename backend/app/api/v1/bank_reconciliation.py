@@ -115,7 +115,14 @@ async def _auto_match_and_suggest(
 
     for txn in txns:
         txn_amount = float(txn.debit or 0) if float(txn.debit or 0) > 0 else float(txn.credit or 0)
+        # Direction guard: a bank debit (money out) can only be settled by a
+        # Payment voucher, a bank credit (money in) only by a Receipt voucher.
+        # Without this, a payment of 2,152.50 wrongly matches a purchase invoice
+        # of 2,152.50, so no payment is ever created for it.
+        wanted_type = "Payment" if float(txn.debit or 0) > 0 else "Receipt"
         for v in vouchers:
+            if (v.voucher_type or "").strip().lower() != wanted_type.lower():
+                continue
             v_amount = abs(float(v.amount or 0))
             if v_amount == 0:
                 continue
@@ -134,6 +141,52 @@ async def _auto_match_and_suggest(
                     break
 
 
+BANK_CHARGE_WORDS = ("bank charge", "bank fee")
+BANK_CHARGE_LEDGER = "Bank Charges"
+BANK_CHARGE_COST_CENTRE = "Operations"
+TRANSFER_PREFIXES = (
+    "NEFT TO ", "NEFT FROM ", "IPP TO ", "IPP FROM ", "IMPS TO ", "IMPS FROM ",
+    "RTGS TO ", "RTGS FROM ", "TRANSFER TO ", "TRANSFER FROM ",
+)
+
+
+async def _match_ledger(db, tenant_id: str, text: str, group: str) -> Optional[str]:
+    """Longest active ledger in the given Tally group whose name appears in the text."""
+    from app.models.ledger import Ledger
+    rows = (await db.execute(
+        select(Ledger).where(Ledger.tenant_id == tenant_id, Ledger.is_active == True, Ledger.group == group)
+    )).scalars().all()
+    hay = text.upper()
+    best = None
+    for row in rows:
+        name = (row.tally_name or "").strip()
+        if len(name) >= 4 and name.upper() in hay and (best is None or len(name) > len(best)):
+            best = name
+    return best
+
+
+async def _resolve_bank_ledger(db, tenant_id: str, bank_ledger_name: str) -> str:
+    """Use the Tally bank ledger name when the statement header contains it."""
+    return await _match_ledger(db, tenant_id, bank_ledger_name, "Bank Accounts") or bank_ledger_name
+
+
+async def _resolve_counterpart(db, tenant_id: str, description: str, is_credit: bool):
+    """Return (ledger name, cost centre) for the other side of a bank line."""
+    text = description.strip()
+    if any(word in text.lower() for word in BANK_CHARGE_WORDS):
+        return BANK_CHARGE_LEDGER, BANK_CHARGE_COST_CENTRE
+    group = "Sundry Debtors" if is_credit else "Sundry Creditors"
+    matched = await _match_ledger(db, tenant_id, text, group)
+    if matched:
+        return matched, None
+    upper = text.upper()
+    for prefix in TRANSFER_PREFIXES:
+        if upper.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return _infer_party_from_description(text, is_credit), None
+
+
 async def _auto_create_vouchers(
     txns: list[BankTransaction],
     client_id: str,
@@ -149,6 +202,7 @@ async def _auto_create_vouchers(
                       (extracted from the statement header, e.g. "Emirates NBD Current Account")
     """
     created = 0
+    bank_ledger_name = await _resolve_bank_ledger(db, tenant_id, bank_ledger_name)
     for txn in txns:
         if txn.is_matched or txn.suggested_voucher_id:
             continue  # already handled
@@ -162,19 +216,19 @@ async def _auto_create_vouchers(
         amount       = credit if credit > 0 else debit
 
         # Try to extract a counterpart name from the description
-        counterpart = _infer_party_from_description(txn.description or "", credit > 0)
+        counterpart, counterpart_cc = await _resolve_counterpart(db, tenant_id, txn.description or "", credit > 0)
 
         # Ledger entries: bank account + counterpart
         if credit > 0:
             # Receipt: Dr Bank, Cr Counterpart (debtor / customer)
             entries = [
                 {"ledger_name": bank_ledger_name, "is_debit": True,  "amount": round(amount, 2), "notes": txn.description or ""},
-                {"ledger_name": counterpart,       "is_debit": False, "amount": round(amount, 2), "notes": "Receipt from party"},
+                {"ledger_name": counterpart,       "is_debit": False, "amount": round(amount, 2), "notes": "Receipt from party", "cost_centre": counterpart_cc},
             ]
         else:
             # Payment: Dr Counterpart (creditor / supplier), Cr Bank
             entries = [
-                {"ledger_name": counterpart,       "is_debit": True,  "amount": round(amount, 2), "notes": "Payment to party"},
+                {"ledger_name": counterpart,       "is_debit": True,  "amount": round(amount, 2), "notes": "Payment to party", "cost_centre": counterpart_cc},
                 {"ledger_name": bank_ledger_name,  "is_debit": False, "amount": round(amount, 2), "notes": txn.description or ""},
             ]
 
@@ -348,6 +402,10 @@ async def upload_bank_statement(
 
         debit  = Decimal(str(r.get("debit")  or 0))
         credit = Decimal(str(r.get("credit") or 0))
+        # Balance lines are not transactions: skip zero rows and opening/closing balance lines.
+        desc_l = str(r.get("description") or "").strip().lower()
+        if (debit == 0 and credit == 0) or re.match(r"^(opening|closing) balance", desc_l):
+            continue
         amount = credit - debit
         balance_val = r.get("balance")
 
@@ -375,9 +433,26 @@ async def upload_bank_statement(
     # Auto-create draft vouchers for truly unmatched transactions
     await _auto_create_vouchers(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name)
 
+    # Balance proof: opening balance + net movement must equal the statement's closing balance
+    net = sum((t.amount for t in txn_objects), Decimal("0"))
+    balance_check = None
+    if opening_balance is not None and closing_balance is not None:
+        expected = Decimal(str(opening_balance)) + net
+        diff = expected - Decimal(str(closing_balance))
+        balance_check = {
+            "opening": float(opening_balance),
+            "net_movement": float(net),
+            "expected_closing": float(expected),
+            "statement_closing": float(closing_balance),
+            "difference": float(diff),
+            "balanced": abs(diff) < Decimal("0.01"),
+        }
+
     await db.commit()
     await db.refresh(rec)
-    return await _rec_out(rec, db)
+    out = await _rec_out(rec, db)
+    out["balance_check"] = balance_check
+    return out
 
 
 @router.post("")
