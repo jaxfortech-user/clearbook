@@ -58,6 +58,7 @@ interface DocumentDetail {
   document_type?: string;
   type?: string;
   status: string;
+  declared_side?: string | null;
   confidence_score?: number;
   confidence?: number;
   client_id?: string;
@@ -171,6 +172,13 @@ function DocumentDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [declaredSide, setDeclaredSide] = useState<string>("");
+  const [savingSide, setSavingSide] = useState(false);
+  const [sideError, setSideError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [savingFields, setSavingFields] = useState(false);
+  const [fieldsError, setFieldsError] = useState<string | null>(null);
   const [voucher, setVoucher] = useState<VoucherCreated | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [clients, setClients] = useState<{ id: string; name: string }[]>([]);
@@ -272,6 +280,69 @@ function DocumentDetailPage() {
   const extracted = doc?.extracted_data;
   const transactions = extracted?.transactions ?? extracted?.line_items ?? [];
 
+  const handleSaveSide = async () => {
+    if (!doc || !declaredSide) return;
+    setSavingSide(true);
+    setSideError(null);
+    try {
+      const res = await fetchJson<{ declared_side: string }>(`${API}/api/v1/documents/${doc.id}/declared-side`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ declared_side: declaredSide }),
+      });
+      setDoc({ ...doc, declared_side: res.declared_side });
+    } catch (e: unknown) {
+      setSideError(e instanceof Error ? e.message : "Could not save");
+    } finally {
+      setSavingSide(false);
+    }
+  };
+
+  const CORRECTABLE: { key: string; label: string }[] = [
+    { key: "vendor_name", label: "Vendor name" },
+    { key: "vendor_trn", label: "Vendor TRN (15 digits)" },
+    { key: "buyer_name", label: "Buyer name" },
+    { key: "buyer_trn", label: "Buyer TRN (15 digits)" },
+    { key: "invoice_number", label: "Invoice number" },
+    { key: "invoice_date", label: "Invoice date (YYYY-MM-DD)" },
+    { key: "due_date", label: "Due date (YYYY-MM-DD)" },
+    { key: "subtotal", label: "Subtotal (AED)" },
+    { key: "vat_amount", label: "VAT amount (AED)" },
+    { key: "total_amount", label: "Total amount (AED)" },
+  ];
+
+  const startEditing = () => {
+    const current = (doc?.extracted_data ?? {}) as Record<string, unknown>;
+    const d: Record<string, string> = {};
+    for (const f of CORRECTABLE) {
+      const v = current[f.key];
+      d[f.key] = v == null ? "" : String(v);
+    }
+    setDraft(d);
+    setFieldsError(null);
+    setEditing(true);
+  };
+
+  const handleSaveFields = async () => {
+    if (!doc) return;
+    setSavingFields(true);
+    setFieldsError(null);
+    try {
+      await fetchJson(`${API}/api/v1/documents/${doc.id}/corrections`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields: draft }),
+      });
+      const updated = await fetchJson<DocumentDetail>(`${API}/api/v1/documents/${doc.id}`);
+      setDoc(updated);
+      setEditing(false);
+    } catch (e: unknown) {
+      setFieldsError(e instanceof Error ? e.message : "Could not save corrections");
+    } finally {
+      setSavingFields(false);
+    }
+  };
+
   const canCreateVoucher = doc && doc.client_id && !["voucher_created", "approved"].includes(doc.status) && ["extracted", "needs_review", "verified"].includes(doc.status);
   const noClientWarning = doc && !doc.client_id && ["extracted", "needs_review", "verified"].includes(doc.status);
 
@@ -340,9 +411,33 @@ function DocumentDetailPage() {
               </Button>
             )}
             {canCreateVoucher && (
+              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <select
+                  value={declaredSide || doc?.declared_side || ""}
+                  onChange={e => setDeclaredSide(e.target.value)}
+                  style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", background: "#ffffff" }}
+                >
+                  <option value="">This document is…</option>
+                  <option value="our_sales_invoice">Our sales invoice</option>
+                  <option value="supplier_invoice">Supplier invoice</option>
+                  <option value="our_credit_note">Our credit note (to customer)</option>
+                  <option value="supplier_credit_note">Supplier credit note</option>
+                </select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={savingSide || !declaredSide || declaredSide === doc?.declared_side}
+                  onClick={handleSaveSide}
+                >
+                  {savingSide ? "Saving…" : "Save"}
+                </Button>
+                {sideError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{sideError}</span>}
+              </div>
+            )}
+            {canCreateVoucher && (
               <Button
                 size="sm"
-                disabled={creating}
+                disabled={creating || !doc?.declared_side}
                 onClick={handleCreateVoucher}
                 style={{ display: "flex", gap: "5px", alignItems: "center" }}
               >
@@ -408,6 +503,37 @@ function DocumentDetailPage() {
           <FieldRow label="AI Confidence" value={confidence > 0 ? `${(confidence * 100).toFixed(0)}%` : "Processing…"} />
           <FieldRow label="Uploaded" value={doc.created_at ?? doc.uploaded ? new Date((doc.created_at ?? doc.uploaded)!).toLocaleString("en-AE") : "—"} />
         </Section>
+
+        {doc && extracted && doc.status !== "voucher_created" && (
+          <Section title="Review & Correct">
+            {!editing ? (
+              <div style={{ padding: "12px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+                <span style={{ fontSize: "13px", color: "#737373" }}>Fix any wrong field before creating a voucher. Every change is recorded.</span>
+                <Button size="sm" variant="outline" onClick={startEditing}>Edit fields</Button>
+              </div>
+            ) : (
+              <div style={{ padding: "12px 20px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                {CORRECTABLE.map(f => (
+                  <label key={f.key} style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#737373" }}>
+                    {f.label}
+                    <input
+                      value={draft[f.key] ?? ""}
+                      onChange={e => setDraft({ ...draft, [f.key]: e.target.value })}
+                      style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", color: "#0a0a0a" }}
+                    />
+                  </label>
+                ))}
+                <div style={{ gridColumn: "1 / -1", display: "flex", gap: "8px", alignItems: "center" }}>
+                  <Button size="sm" disabled={savingFields} onClick={handleSaveFields}>
+                    {savingFields ? "Saving…" : "Save corrections"}
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={savingFields} onClick={() => setEditing(false)}>Cancel</Button>
+                  {fieldsError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{fieldsError}</span>}
+                </div>
+              </div>
+            )}
+          </Section>
+        )}
 
         {/* Extracted fields */}
         {extracted && (
