@@ -32,6 +32,8 @@ const nav = [
 const reportsNav = [
   { href: "/reports", label: "Reports", icon: TrendingUp },
   { href: "/reports/vat", label: "VAT Workings", icon: TrendingUp },
+  { href: "/reports/vat201", label: "VAT Form 201", icon: TrendingUp },
+  { href: "/reports/ageing", label: "AR/AP Ageing", icon: TrendingUp },
   { href: "/bank-rec", label: "Bank Reconciliation", icon: Landmark },
   { href: "/checklist", label: "Month-end Checklist", icon: ClipboardCheck },
 ];

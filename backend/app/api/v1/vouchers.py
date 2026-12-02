@@ -1127,6 +1127,129 @@ async def delete_draft_voucher(voucher_id: str, db: AsyncSession = Depends(get_d
     return {"deleted": voucher_id}
 
 
+@router.get("/{voucher_id}/pdf")
+async def download_voucher_pdf(
+    voucher_id: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Generate a printable PDF for a voucher."""
+    from fastapi.responses import StreamingResponse
+    from io import BytesIO
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, HRFlowable
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+
+    tid = tenant_filter(user)
+    v = (await db.execute(select(Voucher).filter(Voucher.id == voucher_id))).scalar_one_or_none()
+    if not v or (tid and v.tenant_id != tid):
+        raise HTTPException(404, "Voucher not found")
+
+    client = (await db.execute(select(Client).filter(Client.id == v.client_id))).scalar_one_or_none()
+    client_name = client.name if client else "—"
+    client_trn = getattr(client, "trn", None) or ""
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4,
+                            leftMargin=20*mm, rightMargin=20*mm,
+                            topMargin=20*mm, bottomMargin=20*mm)
+    styles = getSampleStyleSheet()
+    bold = ParagraphStyle("bold", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=10)
+    normal = ParagraphStyle("normal", parent=styles["Normal"], fontSize=9)
+    small = ParagraphStyle("small", parent=styles["Normal"], fontSize=8, textColor=colors.grey)
+    title_style = ParagraphStyle("title", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=14)
+
+    story = []
+
+    # Header
+    story.append(Paragraph(client_name, title_style))
+    if client_trn:
+        story.append(Paragraph(f"TRN: {client_trn}", small))
+    story.append(Spacer(1, 4*mm))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#5266eb")))
+    story.append(Spacer(1, 4*mm))
+
+    # Voucher type heading
+    vtype_label = (v.voucher_type or "Voucher").replace("_", " ").title()
+    story.append(Paragraph(vtype_label, bold))
+    story.append(Spacer(1, 2*mm))
+
+    # Meta info table
+    meta_rows = [
+        ["Voucher No:", v.voucher_number or "—", "Date:", str(v.voucher_date)],
+        ["Party:", v.party_name or "—", "Currency:", v.currency or "AED"],
+        ["Status:", v.status.replace("_", " ").title(), "Amount:", f"{v.currency or 'AED'} {float(v.amount or 0):,.2f}"],
+    ]
+    if v.narration:
+        meta_rows.append(["Narration:", Paragraph(v.narration, normal), "", ""])
+
+    meta_table = Table(meta_rows, colWidths=[35*mm, 65*mm, 25*mm, 45*mm])
+    meta_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(meta_table)
+    story.append(Spacer(1, 5*mm))
+
+    # Ledger entries
+    entries = _normalize_entries(v.approved_entries or v.ledger_entries or [])
+    if entries:
+        story.append(Paragraph("Ledger Entries", bold))
+        story.append(Spacer(1, 2*mm))
+        header = [
+            Paragraph("Ledger", bold),
+            Paragraph("Dr / Cr", bold),
+            Paragraph("Amount (AED)", bold),
+        ]
+        rows = [header]
+        for e in entries:
+            rows.append([
+                Paragraph(str(e.get("ledger_name") or "—"), normal),
+                "Dr" if e.get("is_debit") else "Cr",
+                f"{float(e.get('amount') or 0):,.2f}",
+            ])
+        tbl = Table(rows, colWidths=[100*mm, 20*mm, 50*mm])
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#5266eb")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f9fafb")]),
+            ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+            ("ALIGN", (2, 0), (-1, -1), "RIGHT"),
+            ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#e0e0e0")),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(tbl)
+        story.append(Spacer(1, 4*mm))
+
+    # Approval info
+    if v.approved_by:
+        story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#e0e0e0")))
+        story.append(Spacer(1, 2*mm))
+        approved_at = v.approved_at.strftime("%d %b %Y %H:%M") if v.approved_at else "—"
+        story.append(Paragraph(f"Approved by: <b>{v.approved_by}</b> on {approved_at}", normal))
+
+    story.append(Spacer(1, 6*mm))
+    story.append(Paragraph(f"Generated by Clearbook · {v.id}", small))
+
+    doc.build(story)
+    buf.seek(0)
+
+    filename = f"voucher_{v.voucher_number or v.id[:8]}.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.post("/{voucher_id}/mark-cancelled-in-tally")
 async def mark_cancelled_in_tally(
     voucher_id: str,

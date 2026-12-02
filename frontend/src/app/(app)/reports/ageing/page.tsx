@@ -1,0 +1,223 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Topbar } from "@/components/layout/topbar";
+import { getClients, type Client } from "@/lib/api";
+import { AlertCircle, RefreshCw } from "lucide-react";
+
+const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+function fmt(n: number) {
+  return n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+interface AgeingRow {
+  party: string;
+  outstanding: number;
+  bucket: string;
+  days: number;
+  oldest_invoice_date: string;
+}
+
+interface AgeingLedger {
+  rows: AgeingRow[];
+  totals: Record<string, number>;
+  grand_total: number;
+}
+
+interface AgeingReport {
+  client_id: string;
+  as_of_date: string;
+  ar: AgeingLedger;
+  ap: AgeingLedger;
+}
+
+const BUCKETS = ["0-30", "31-60", "61-90", "90+"];
+const BUCKET_COLORS: Record<string, string> = {
+  "0-30": "#059669",
+  "31-60": "#b45309",
+  "61-90": "#dc2626",
+  "90+": "#7f1d1d",
+};
+
+function AgeingTable({ title, data, color }: { title: string; data: AgeingLedger; color: string }) {
+  if (!data.rows.length) {
+    return (
+      <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
+        <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#fafafa" }}>
+          <span style={{ fontSize: "13px", fontWeight: 600, color }}>{title}</span>
+        </div>
+        <div style={{ padding: "24px 20px", fontSize: "13px", color: "#a3a3a3", textAlign: "center" as const }}>No outstanding balances</div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
+      {/* Header */}
+      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <span style={{ fontSize: "13px", fontWeight: 600, color }}>{title}</span>
+        <span style={{ fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color }}>
+          Total: AED {fmt(data.grand_total)}
+        </span>
+      </div>
+
+      {/* Bucket summary */}
+      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "8px" }}>
+        {BUCKETS.map(b => (
+          <div key={b} style={{ padding: "8px 12px", borderRadius: "8px", background: `${BUCKET_COLORS[b]}12`, border: `1px solid ${BUCKET_COLORS[b]}30` }}>
+            <div style={{ fontSize: "11px", fontWeight: 600, color: BUCKET_COLORS[b], marginBottom: "2px" }}>{b} days</div>
+            <div style={{ fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: (data.totals[b] || 0) > 0 ? BUCKET_COLORS[b] : "#c0c0c0" }}>
+              {(data.totals[b] || 0) > 0 ? `AED ${fmt(data.totals[b])}` : "—"}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Detail rows */}
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead>
+          <tr style={{ background: "#fafafa", borderBottom: "1px solid #ebebeb" }}>
+            <th style={{ padding: "8px 20px", textAlign: "left" as const, fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Party</th>
+            <th style={{ padding: "8px 16px", textAlign: "right" as const, fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Outstanding (AED)</th>
+            <th style={{ padding: "8px 16px", textAlign: "center" as const, fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Bucket</th>
+            <th style={{ padding: "8px 16px", textAlign: "right" as const, fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Days</th>
+            <th style={{ padding: "8px 20px", textAlign: "left" as const, fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Oldest Invoice</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.map((row, i) => (
+            <tr key={i} style={{ borderBottom: "1px solid #f5f5f5" }}
+              onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
+              onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+              <td style={{ padding: "9px 20px", fontSize: "13px", color: "#0a0a0a" }}>{row.party}</td>
+              <td style={{ padding: "9px 16px", textAlign: "right" as const, fontSize: "13px", fontFamily: "monospace", fontWeight: 500, color: row.outstanding < 0 ? "#059669" : "#0a0a0a" }}>
+                {fmt(row.outstanding)}
+              </td>
+              <td style={{ padding: "9px 16px", textAlign: "center" as const }}>
+                <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: 700, background: `${BUCKET_COLORS[row.bucket]}18`, color: BUCKET_COLORS[row.bucket] }}>
+                  {row.bucket}
+                </span>
+              </td>
+              <td style={{ padding: "9px 16px", textAlign: "right" as const, fontSize: "13px", fontFamily: "monospace", color: BUCKET_COLORS[row.bucket] }}>{row.days}</td>
+              <td style={{ padding: "9px 20px", fontSize: "12px", color: "#a3a3a3" }}>{row.oldest_invoice_date}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function AgeingPage() {
+  const [clients, setClients] = useState<Client[]>([]);
+  const [clientId, setClientId] = useState("");
+  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [report, setReport] = useState<AgeingReport | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<"ar" | "ap" | "both">("both");
+
+  useEffect(() => {
+    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+  }, []);
+
+  const fetchReport = async () => {
+    if (!clientId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const token = localStorage.getItem("access_token");
+      const res = await fetch(
+        `${API}/reports/ageing?client_id=${clientId}&as_of_date=${asOfDate}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      setReport(await res.json());
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to load report");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { if (clientId) fetchReport(); }, [clientId]);
+
+  const inputStyle = {
+    height: "34px", padding: "0 10px", borderRadius: "7px",
+    border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a",
+    background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)",
+  };
+
+  const tabStyle = (active: boolean) => ({
+    padding: "5px 14px", borderRadius: "6px", fontSize: "12.5px", fontWeight: 600,
+    cursor: "pointer" as const, border: "none",
+    background: active ? "#5266eb" : "transparent",
+    color: active ? "#fff" : "#525252",
+  });
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+      <Topbar
+        title="AR / AP Ageing"
+        subtitle="Outstanding balances by age"
+        actions={
+          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
+            <RefreshCw size={12} /> Refresh
+          </button>
+        }
+      />
+
+      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
+        {/* Controls */}
+        <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
+            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
+              {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>As of Date</label>
+            <input type="date" value={asOfDate} onChange={e => setAsOfDate(e.target.value)} style={inputStyle} />
+          </div>
+          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+            Load
+          </button>
+          <div style={{ marginLeft: "auto", display: "flex", gap: "4px", background: "#f5f5f5", borderRadius: "8px", padding: "3px" }}>
+            <button onClick={() => setView("both")} style={tabStyle(view === "both")}>Both</button>
+            <button onClick={() => setView("ar")} style={tabStyle(view === "ar")}>AR</button>
+            <button onClick={() => setView("ap")} style={tabStyle(view === "ap")}>AP</button>
+          </div>
+        </div>
+
+        {loading && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
+            <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
+            <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Computing ageing…</span>
+          </div>
+        )}
+
+        {!loading && error && (
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+            <AlertCircle size={14} color="#dc2626" />
+            <span style={{ fontSize: "13px", color: "#dc2626" }}>{error}</span>
+          </div>
+        )}
+
+        {!loading && report && (
+          <>
+            {(view === "ar" || view === "both") && (
+              <AgeingTable title="Accounts Receivable (AR) — Debtors" data={report.ar} color="#5266eb" />
+            )}
+            {(view === "ap" || view === "both") && (
+              <AgeingTable title="Accounts Payable (AP) — Creditors" data={report.ap} color="#dc2626" />
+            )}
+          </>
+        )}
+      </div>
+
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+    </div>
+  );
+}

@@ -380,3 +380,235 @@ async def get_stock_on_hand(
         "source": "clearbook_vouchers",
         "note": "Approximate — based on purchase voucher stock items; does not account for sales or adjustments",
     }
+
+
+# ── VAT Form 201 ──────────────────────────────────────────────────────────────
+
+@router.get("/vat201")
+async def get_vat201(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Map VAT workings to UAE FTA Form 201 boxes."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    )
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    # Invoice/credit-note types that generate VAT
+    OUTPUT_TYPES = {"sales_invoice", "Sales Invoice", "Sales", "credit_note", "Credit Note"}
+    INPUT_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase", "bank_charges_voucher"}
+    CREDIT_NOTE_TYPES = {"credit_note", "Credit Note"}
+
+    # Totals for Form 201 boxes
+    box1a_sales = 0.0       # Taxable supplies (standard rated) - taxable amount
+    box1b_output = 0.0      # Output VAT on box1a
+    box4a_zero = 0.0        # Zero-rated supplies (export)
+    box5_exempt = 0.0       # Exempt supplies
+    box9a_purchases = 0.0   # Standard-rated expenses - taxable amount
+    box9b_input = 0.0       # Recoverable input VAT
+    box3a_credits = 0.0     # Adjustments / credit notes (output)
+    box10a_credits = 0.0    # Adjustments / credit notes (input)
+
+    for v in vouchers:
+        entries = v.approved_entries or v.ledger_entries or []
+        if not isinstance(entries, list):
+            entries = []
+
+        taxable_amount = float(v.amount or 0) - float(v.tax_amount or 0)
+        vat_amount = float(v.tax_amount or 0)
+
+        # Derive amounts from entries if available
+        entry_output_vat = sum(float(e.get("amount") or 0) for e in entries if "output vat" in (e.get("ledger_name") or "").lower())
+        entry_input_vat = sum(float(e.get("amount") or 0) for e in entries if "input vat" in (e.get("ledger_name") or "").lower())
+
+        vtype = v.voucher_type or ""
+        if vtype in OUTPUT_TYPES:
+            if vtype in CREDIT_NOTE_TYPES:
+                box3a_credits += taxable_amount
+                box1b_output -= entry_output_vat or vat_amount
+            else:
+                box1a_sales += taxable_amount
+                box1b_output += entry_output_vat or vat_amount
+        elif vtype in INPUT_TYPES:
+            box9a_purchases += taxable_amount
+            box9b_input += entry_input_vat or vat_amount
+
+    # Box 11 = output adjustments (from credit notes issued)
+    # Box 12 = total output VAT due (box1b + box11 adjustments)
+    box11_adjustments = -box3a_credits * 0.05 if box3a_credits > 0 else 0.0
+    box12_total_output = box1b_output + box11_adjustments
+    # Box 13 = input VAT recoverable adjustments
+    box13_adjustments = 0.0
+    # Box 14 = net VAT payable
+    box14_net = box12_total_output - box9b_input - box13_adjustments
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "period": f"{_from.strftime('%b %Y')} – {_to.strftime('%b %Y')}",
+        "boxes": {
+            "1a": round(box1a_sales, 2),
+            "1b": round(box1b_output, 2),
+            "2a": 0.0,
+            "2b": 0.0,
+            "3a": round(box3a_credits, 2),
+            "3b": round(box3a_credits * 0.05, 2),
+            "4a": round(box4a_zero, 2),
+            "4b": 0.0,
+            "5": round(box5_exempt, 2),
+            "6": round(box1a_sales + box4a_zero + box5_exempt, 2),
+            "7": round(box1b_output, 2),
+            "8": 0.0,
+            "9a": round(box9a_purchases, 2),
+            "9b": round(box9b_input, 2),
+            "10a": round(box10a_credits, 2),
+            "10b": 0.0,
+            "11": round(box11_adjustments, 2),
+            "12": round(box12_total_output, 2),
+            "13": round(box13_adjustments, 2),
+            "14": round(box14_net, 2),
+        },
+        "labels": {
+            "1a": "Standard rated supplies",
+            "1b": "VAT on standard rated supplies",
+            "2a": "Tax refunds provided to tourists",
+            "2b": "VAT refunded to tourists",
+            "3a": "Supplies subject to Reverse Charge",
+            "3b": "VAT on Reverse Charge supplies",
+            "4a": "Zero-rated supplies",
+            "4b": "Exempt supplies",
+            "5": "Goods imported into UAE",
+            "6": "Total value of sales and all other outputs",
+            "7": "Total output tax (incl. tax on imports)",
+            "8": "Supplies subject to Reverse Charge (Purchases)",
+            "9a": "Standard rated expenses",
+            "9b": "Recoverable VAT on expenses",
+            "10a": "Supplies subject to Reverse Charge",
+            "10b": "VAT on Reverse Charge (Purchases)",
+            "11": "Total value of purchases and all other inputs",
+            "12": "Total input tax",
+            "13": "Net VAT due (or refundable)",
+            "14": "Net VAT payable to FTA",
+        },
+    }
+
+
+# ── AR / AP Ageing ────────────────────────────────────────────────────────────
+
+@router.get("/ageing")
+async def get_ageing(
+    client_id: str = Query(...),
+    as_of_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """AR and AP ageing report bucketed into 0-30, 31-60, 61-90, 90+ days."""
+    from datetime import timedelta
+
+    today = date.fromisoformat(as_of_date) if as_of_date else date.today()
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+    )
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    AR_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
+    AP_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase"}
+    RECEIPT_TYPES = {"receipt", "Receipt", "our_receipt_voucher"}
+    PAYMENT_TYPES = {"payment", "Payment", "our_payment_voucher", "cash_payment_voucher"}
+    CREDIT_NOTE_TYPES = {"credit_note", "Credit Note"}
+
+    # party -> {total_amount, paid_amount, oldest_date}
+    ar: dict[str, dict] = {}
+    ap: dict[str, dict] = {}
+
+    for v in vouchers:
+        party = (v.party_name or "Unknown").strip()
+        amount = float(v.amount or 0)
+        vtype = v.voucher_type or ""
+
+        if vtype in AR_TYPES:
+            if party not in ar:
+                ar[party] = {"outstanding": 0.0, "oldest_date": v.voucher_date}
+            ar[party]["outstanding"] += amount
+            if v.voucher_date < ar[party]["oldest_date"]:
+                ar[party]["oldest_date"] = v.voucher_date
+        elif vtype in RECEIPT_TYPES:
+            if party in ar:
+                ar[party]["outstanding"] -= amount
+        elif vtype in CREDIT_NOTE_TYPES:
+            if party in ar:
+                ar[party]["outstanding"] -= amount
+
+        if vtype in AP_TYPES:
+            if party not in ap:
+                ap[party] = {"outstanding": 0.0, "oldest_date": v.voucher_date}
+            ap[party]["outstanding"] += amount
+            if v.voucher_date < ap[party]["oldest_date"]:
+                ap[party]["oldest_date"] = v.voucher_date
+        elif vtype in PAYMENT_TYPES:
+            if party in ap:
+                ap[party]["outstanding"] -= amount
+
+    def _age_bucket(d: date) -> str:
+        days = (today - d).days
+        if days <= 30:
+            return "0-30"
+        elif days <= 60:
+            return "31-60"
+        elif days <= 90:
+            return "61-90"
+        return "90+"
+
+    def _build_rows(ledger: dict) -> list:
+        rows = []
+        for party, data in ledger.items():
+            outstanding = round(data["outstanding"], 2)
+            if abs(outstanding) < 0.01:
+                continue
+            bucket = _age_bucket(data["oldest_date"])
+            rows.append({
+                "party": party,
+                "outstanding": outstanding,
+                "bucket": bucket,
+                "days": (today - data["oldest_date"]).days,
+                "oldest_invoice_date": str(data["oldest_date"]),
+            })
+        return sorted(rows, key=lambda r: -r["days"])
+
+    ar_rows = _build_rows(ar)
+    ap_rows = _build_rows(ap)
+
+    def _bucket_totals(rows: list) -> dict:
+        totals = {"0-30": 0.0, "31-60": 0.0, "61-90": 0.0, "90+": 0.0}
+        for r in rows:
+            totals[r["bucket"]] = round(totals[r["bucket"]] + r["outstanding"], 2)
+        return totals
+
+    return {
+        "client_id": client_id,
+        "as_of_date": str(today),
+        "ar": {
+            "rows": ar_rows,
+            "totals": _bucket_totals(ar_rows),
+            "grand_total": round(sum(r["outstanding"] for r in ar_rows), 2),
+        },
+        "ap": {
+            "rows": ap_rows,
+            "totals": _bucket_totals(ap_rows),
+            "grand_total": round(sum(r["outstanding"] for r in ap_rows), 2),
+        },
+    }

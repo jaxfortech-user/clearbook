@@ -214,11 +214,40 @@ function DocumentDetailPage() {
     }
   };
 
+  const DOC_TYPE_TO_SIDE: Record<string, string> = {
+    sales_invoice: "our_sales_invoice",
+    purchase_invoice: "supplier_invoice",
+    tax_invoice: "our_sales_invoice",
+    credit_note: "our_credit_note",
+    debit_note: "supplier_credit_note",
+    receipt: "our_receipt_voucher",
+    payment_receipt: "our_receipt_voucher",
+    payment: "our_payment_voucher",
+    cash_payment: "cash_payment_voucher",
+    bank_statement: "bank_charges_voucher",
+    bank_charges: "bank_charges_voucher",
+    bank_interest: "bank_interest_received_voucher",
+    journal: "journal_voucher",
+    journal_voucher: "journal_voucher",
+    opening_balance: "journal_voucher",
+    delivery_note: "delivery_note_voucher",
+    grn: "grn_voucher",
+  };
+
   useEffect(() => {
     if (!id) return;
     setLoading(true);
     fetchJson<DocumentDetail>(`${API}/api/v1/documents/${id}`)
-      .then(d => { setDoc(d); setLoading(false); })
+      .then(d => {
+        setDoc(d);
+        setLoading(false);
+        // Auto-suggest declared side if not yet set
+        if (!d.declared_side) {
+          const rawType = (d.extracted_data?.document_type || d.document_type || "").toLowerCase().replace(/[\s-]/g, "_");
+          const suggested = DOC_TYPE_TO_SIDE[rawType];
+          if (suggested) setDeclaredSide(suggested);
+        }
+      })
       .catch(e => { setError(e.message); setLoading(false); });
   }, [id]);
 

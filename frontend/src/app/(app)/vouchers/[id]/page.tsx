@@ -3,7 +3,7 @@
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
-import { AlertCircle, ArrowLeft, CheckCircle, Loader2, RefreshCw, Send, Plus, Trash2, Save } from "lucide-react";
+import { AlertCircle, ArrowLeft, CheckCircle, Loader2, RefreshCw, Send, Plus, Trash2, Save, Download } from "lucide-react";
 import { approveVoucher, getLedgers, type Ledger } from "@/lib/api";
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -340,15 +340,39 @@ function VoucherDetailPage() {
         title="Voucher Detail"
         subtitle={voucher?.id ? `#${voucher.id.slice(0, 8)}…` : "Loading…"}
         actions={
-          <button
-            onClick={() => router.push("/vouchers")}
-            style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "8px", fontSize: "12.5px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-            onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}
-            onMouseLeave={e => (e.currentTarget.style.background = "none")}
-          >
-            <ArrowLeft size={13} />
-            Back to Vouchers
-          </button>
+          <div style={{ display: "flex", gap: "8px" }}>
+            {voucher && (
+              <a
+                href={`${API}/vouchers/${voucher.id}/pdf`}
+                target="_blank"
+                rel="noreferrer"
+                onClick={e => {
+                  e.preventDefault();
+                  const token = typeof window !== "undefined" ? (localStorage.getItem("clearbook_token") || localStorage.getItem("access_token")) : null;
+                  fetch(`${API}/vouchers/${voucher.id}/pdf`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+                    .then(r => r.blob()).then(blob => {
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url; a.download = `voucher_${voucher.id.slice(0, 8)}.pdf`; a.click();
+                      URL.revokeObjectURL(url);
+                    });
+                }}
+                style={{ height: "32px", padding: "0 14px", background: "#5266eb", border: "none", borderRadius: "8px", fontSize: "12.5px", color: "#fff", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px", textDecoration: "none" }}
+              >
+                <Download size={13} />
+                Download PDF
+              </a>
+            )}
+            <button
+              onClick={() => router.push("/vouchers")}
+              style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "8px", fontSize: "12.5px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+              onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}
+              onMouseLeave={e => (e.currentTarget.style.background = "none")}
+            >
+              <ArrowLeft size={13} />
+              Back to Vouchers
+            </button>
+          </div>
         }
       />
 
