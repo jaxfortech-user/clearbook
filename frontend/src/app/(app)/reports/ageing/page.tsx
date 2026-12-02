@@ -112,13 +112,14 @@ function AgeingTable({ title, data, color }: { title: string; data: AgeingLedger
 export default function AgeingPage() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
-  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [asOfDate, setAsOfDate] = useState("");
   const [report, setReport] = useState<AgeingReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"ar" | "ap" | "both">("both");
 
   useEffect(() => {
+    setAsOfDate(new Date().toISOString().slice(0, 10));
     getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
   }, []);
 

@@ -46,16 +46,16 @@ const BOX_ORDER = [
 export default function Vat201Page() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
-  const [fromDate, setFromDate] = useState(() => {
-    const t = new Date();
-    return `${t.getFullYear()}-04-01`;
-  });
-  const [toDate, setToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [report, setReport] = useState<Vat201Report | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const d = new Date();
+    setFromDate(`${d.getFullYear()}-04-01`);
+    setToDate(d.toISOString().slice(0, 10));
     getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
   }, []);
 
