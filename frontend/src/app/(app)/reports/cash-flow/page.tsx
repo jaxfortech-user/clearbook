@@ -109,7 +109,7 @@ export default function CashFlowPage() {
               { label: "Financing Cash Flow", value: report.financing.net, },
               { label: "Net Change in Cash", value: report.net_change, big: true },
             ].map(({ label, value, big }) => (
-              <div key={label} style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${big ? (value >= 0 ? "#bbf7d0" : "#fecaca") : COLORS.border}`, borderRadius: 12, background: big ? (value >= 0 ? "#f0fdf4" : "#fef2f2") : COLORS.card } as React.CSSProperties}>
+              <div key={label} style={{ flex: 1, padding: "18px 20px", background: big ? (value >= 0 ? "#f0fdf4" : "#fef2f2") : COLORS.card, border: `1px solid ${big ? (value >= 0 ? "#bbf7d0" : "#fecaca") : COLORS.border}`, borderRadius: 12 } as React.CSSProperties}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
                 <div style={{ fontSize: big ? 24 : 20, fontWeight: 700, fontFamily: "monospace", color: value >= 0 ? COLORS.green : COLORS.red }}>{value >= 0 ? "+" : "−"}AED {fmt(Math.abs(value))}</div>
               </div>
