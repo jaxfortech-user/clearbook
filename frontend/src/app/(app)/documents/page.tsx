@@ -18,6 +18,8 @@ function docName(doc: import("@/lib/api").Document) {
   return doc.file_name ?? doc.name ?? "—";
 }
 function docType(doc: import("@/lib/api").Document) {
+  const DECLARED_LABEL: Record<string, string> = { our_sales_invoice: "Sales invoice", supplier_invoice: "Purchase invoice", our_credit_note: "Sales credit note", supplier_credit_note: "Purchase credit note", our_receipt_voucher: "Receipt", our_payment_voucher: "Payment" };
+  if (doc.declared_side && DECLARED_LABEL[doc.declared_side]) return DECLARED_LABEL[doc.declared_side];
   return doc.document_type ?? doc.type ?? "Processing…";
 }
 function docConfidence(doc: import("@/lib/api").Document): number {
