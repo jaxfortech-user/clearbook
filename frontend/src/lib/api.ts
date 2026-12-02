@@ -187,6 +187,7 @@ export function updateTallySettings(clientId: string, payload: Partial<TallySett
 
 // ── Documents ─────────────────────────────────────────────────────────────────
 export interface Document {
+  declared_side?: string | null;
   id: string;
   name: string;
   file_name?: string;
