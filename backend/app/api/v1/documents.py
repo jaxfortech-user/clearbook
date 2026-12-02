@@ -564,6 +564,9 @@ async def create_voucher_from_document(
         details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
         raise HTTPException(400, f"TRN needs review before creating a voucher: {details}")
 
+    if "credit" in str(suggestion.get("voucher_type", "")).lower() and not (doc.extracted_data or {}).get("reference_invoice_number"):
+        raise HTTPException(422, "This credit note has no referenced invoice. Correct the invoice number it refers to before creating the voucher.")
+
     # Duplicate detection: check if a voucher for this invoice number already exists
     from app.api.v1.vouchers import check_duplicate_invoice
     invoice_number = (
@@ -615,7 +618,7 @@ async def create_voucher_from_document(
         party_name=extracted.get("vendor_name") or extracted.get("buyer_name"),
         party_address=extracted.get("vendor_address") or extracted.get("buyer_address"),
         bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
-                  if suggestion.get("voucher_type") in ("Receipt", "Payment") else invoice_number) or None,
+                  if suggestion.get("voucher_type") in ("Receipt", "Payment") else ((doc.extracted_data or {}).get("reference_invoice_number") if "credit" in str(suggestion.get("voucher_type", "")).lower() else invoice_number)) or None,
         dispatch_details=extracted.get("dispatch_details"),
         reference_invoice=extracted.get("reference_invoice_number") or None,
         delivery_notes=_delivery_notes_from_extracted(extracted),
@@ -731,7 +734,7 @@ async def _ensure_ledgers(db: AsyncSession, tenant_id: str, entries: list[dict])
 
 # â”€â”€ Helper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-def _doc_to_dict(doc: Document) -> dict:
+def _doc_to_dict_base(doc: Document) -> dict:
     return {
         "id": doc.id,
         "client_id": doc.client_id,
@@ -825,3 +828,10 @@ async def save_vendor_default(client_id: str, body: VendorDefaultIn, db: AsyncSe
         row.cost_centre = body.cost_centre or None
     await db.commit()
     return {"vendor_key": key, "expense_ledger": row.expense_ledger, "cost_centre": row.cost_centre}
+
+
+def _doc_to_dict(doc: Document) -> dict:
+    """Document response, including the side the user declared (used by the Type column)."""
+    out = _doc_to_dict_base(doc)
+    out["declared_side"] = doc.declared_side
+    return out

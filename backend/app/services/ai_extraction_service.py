@@ -482,7 +482,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                 bool(line_items) and all("service" in str(li.get("description") or "").lower() for li in line_items))
             entries.append({
                 "ledger_name": extracted_data.get("default_expense_ledger")
-                    or ("Service Charges" if is_service else "Purchase Account"),
+                    or _courier_ledger(extracted_data) or ("Service Charges" if is_service else "Purchase Account"),
                 "is_debit": True,
                 "amount": round(subtotal, 2),
                 "notes": "Purchase/expense (excl VAT)",
@@ -764,3 +764,14 @@ def _build_narration(extracted: dict) -> str:
     if doc_date:
         parts.append(f"dated {doc_date}")
     return " ".join(parts)
+
+
+COURIER_LEDGER = "Courier Charges"
+
+
+def _courier_ledger(data) -> str | None:
+    """Courier invoices go to a courier expense ledger, never to Service Charges."""
+    text = " ".join(str(data.get(k) or "") for k in ("vendor_name", "description", "line_items"))
+    if "courier" in text.lower():
+        return COURIER_LEDGER
+    return None
