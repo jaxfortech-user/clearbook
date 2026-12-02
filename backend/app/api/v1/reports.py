@@ -611,4 +611,596 @@ async def get_ageing(
             "totals": _bucket_totals(ap_rows),
             "grand_total": round(sum(r["outstanding"] for r in ap_rows), 2),
         },
+
+
+# ── Balance Sheet ─────────────────────────────────────────────────────────────
+
+@router.get("/balance-sheet")
+async def get_balance_sheet(
+    client_id: str = Query(...),
+    as_of_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Approximate balance sheet built from approved/synced vouchers."""
+    today = date.fromisoformat(as_of_date) if as_of_date else date.today()
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date <= today,
+    )
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    ledger_balances: dict[str, float] = {}
+    for v in vouchers:
+        entries = v.approved_entries or v.ledger_entries or []
+        if not isinstance(entries, list):
+            continue
+        for e in entries:
+            name = (e.get("ledger_name") or "").strip()
+            amt = float(e.get("amount") or 0)
+            if not name or amt == 0:
+                continue
+            is_debit = bool(e.get("is_debit"))
+            ledger_balances[name] = ledger_balances.get(name, 0) + (amt if is_debit else -amt)
+
+    ASSET_KEYWORDS = ["cash", "bank", "receivable", "stock", "inventory", "deposit", "prepaid", "asset", "equipment", "furniture", "vehicle", "land", "building", "investment"]
+    LIABILITY_KEYWORDS = ["payable", "loan", "creditor", "overdraft", "liability", "vat payable", "tax payable", "accrued"]
+    EQUITY_KEYWORDS = ["capital", "equity", "retained", "reserve", "profit", "drawings"]
+
+    assets, liabilities, equity = {}, {}, {}
+
+    def _classify(name: str, bal: float):
+        nl = name.lower()
+        if any(k in nl for k in ASSET_KEYWORDS):
+            return "assets"
+        if any(k in nl for k in LIABILITY_KEYWORDS):
+            return "liabilities"
+        if any(k in nl for k in EQUITY_KEYWORDS):
+            return "equity"
+        return "assets" if bal >= 0 else "liabilities"
+
+    for name, bal in ledger_balances.items():
+        cat = _classify(name, bal)
+        if cat == "assets":
+            assets[name] = round(bal, 2)
+        elif cat == "liabilities":
+            liabilities[name] = round(abs(bal), 2)
+        else:
+            equity[name] = round(abs(bal), 2)
+
+    total_assets = round(sum(assets.values()), 2)
+    total_liabilities = round(sum(liabilities.values()), 2)
+    total_equity = round(sum(equity.values()), 2)
+
+    return {
+        "client_id": client_id,
+        "as_of_date": str(today),
+        "assets": [{"name": k, "amount": v} for k, v in sorted(assets.items())],
+        "liabilities": [{"name": k, "amount": v} for k, v in sorted(liabilities.items())],
+        "equity": [{"name": k, "amount": v} for k, v in sorted(equity.items())],
+        "total_assets": total_assets,
+        "total_liabilities": total_liabilities,
+        "total_equity": total_equity,
+        "total_liabilities_and_equity": round(total_liabilities + total_equity, 2),
+        "balanced": abs(total_assets - (total_liabilities + total_equity)) < 1.0,
+        "source": "clearbook_vouchers",
+    }
+
+
+# ── Tax Invoice Register ───────────────────────────────────────────────────────
+
+@router.get("/tax-invoice-register")
+async def get_tax_invoice_register(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Output tax register — all sales invoices with VAT amounts."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales", "our_sales_invoice"}
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    ).order_by(Voucher.voucher_date)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    rows = []
+    total_taxable, total_vat, total_gross = 0.0, 0.0, 0.0
+
+    for v in vouchers:
+        if v.voucher_type not in SALES_TYPES:
+            continue
+        gross = float(v.amount or 0)
+        vat = float(v.tax_amount or 0)
+        taxable = gross - vat
+        # Try to get VAT from entries if tax_amount is 0
+        if vat == 0:
+            entries = v.approved_entries or v.ledger_entries or []
+            if isinstance(entries, list):
+                vat = sum(float(e.get("amount") or 0) for e in entries if "output vat" in (e.get("ledger_name") or "").lower())
+                taxable = gross - vat
+        rows.append({
+            "date": str(v.voucher_date),
+            "voucher_id": v.id,
+            "invoice_no": v.voucher_number or v.bill_ref or "—",
+            "party": v.party_name or "—",
+            "narration": (v.narration or "")[:80],
+            "taxable_amount": round(taxable, 2),
+            "vat_amount": round(vat, 2),
+            "gross_amount": round(gross, 2),
+            "currency": v.currency or "AED",
+            "status": v.status,
+        })
+        total_taxable += taxable
+        total_vat += vat
+        total_gross += gross
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "rows": rows,
+        "summary": {
+            "count": len(rows),
+            "total_taxable": round(total_taxable, 2),
+            "total_vat": round(total_vat, 2),
+            "total_gross": round(total_gross, 2),
+        },
+    }
+
+
+# ── Purchase Register ─────────────────────────────────────────────────────────
+
+@router.get("/purchase-register")
+async def get_purchase_register(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Input tax register — all purchase invoices with recoverable VAT."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    PURCHASE_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase", "supplier_invoice", "bank_charges_voucher"}
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    ).order_by(Voucher.voucher_date)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    rows = []
+    total_taxable, total_vat, total_gross = 0.0, 0.0, 0.0
+
+    for v in vouchers:
+        if v.voucher_type not in PURCHASE_TYPES:
+            continue
+        gross = float(v.amount or 0)
+        vat = float(v.tax_amount or 0)
+        taxable = gross - vat
+        if vat == 0:
+            entries = v.approved_entries or v.ledger_entries or []
+            if isinstance(entries, list):
+                vat = sum(float(e.get("amount") or 0) for e in entries if "input vat" in (e.get("ledger_name") or "").lower())
+                taxable = gross - vat
+        rows.append({
+            "date": str(v.voucher_date),
+            "voucher_id": v.id,
+            "invoice_no": v.voucher_number or v.bill_ref or "—",
+            "supplier": v.party_name or "—",
+            "narration": (v.narration or "")[:80],
+            "taxable_amount": round(taxable, 2),
+            "vat_amount": round(vat, 2),
+            "gross_amount": round(gross, 2),
+            "currency": v.currency or "AED",
+            "status": v.status,
+        })
+        total_taxable += taxable
+        total_vat += vat
+        total_gross += gross
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "rows": rows,
+        "summary": {
+            "count": len(rows),
+            "total_taxable": round(total_taxable, 2),
+            "total_vat": round(total_vat, 2),
+            "total_gross": round(total_gross, 2),
+        },
+    }
+
+
+# ── Party Ledger ──────────────────────────────────────────────────────────────
+
+@router.get("/party-ledger")
+async def get_party_ledger(
+    client_id: str = Query(...),
+    party_name: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Statement of account for a specific party with running balance."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-01-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.party_name.ilike(f"%{party_name}%"),
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    ).order_by(Voucher.voucher_date)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    DEBIT_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
+    rows = []
+    running_balance = 0.0
+
+    for v in vouchers:
+        amount = float(v.amount or 0)
+        is_debit = v.voucher_type in DEBIT_TYPES
+        if is_debit:
+            running_balance += amount
+        else:
+            running_balance -= amount
+        rows.append({
+            "date": str(v.voucher_date),
+            "voucher_id": v.id,
+            "type": v.voucher_type,
+            "ref": v.voucher_number or v.bill_ref or "—",
+            "narration": (v.narration or "")[:100],
+            "debit": round(amount, 2) if is_debit else 0.0,
+            "credit": round(amount, 2) if not is_debit else 0.0,
+            "balance": round(running_balance, 2),
+        })
+
+    return {
+        "client_id": client_id,
+        "party_name": party_name,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "rows": rows,
+        "closing_balance": round(running_balance, 2),
+        "total_debit": round(sum(r["debit"] for r in rows), 2),
+        "total_credit": round(sum(r["credit"] for r in rows), 2),
+    }
+
+
+# ── Party List (for autocomplete) ─────────────────────────────────────────────
+
+@router.get("/parties")
+async def get_parties(
+    client_id: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Distinct party names for a client."""
+    q = select(Voucher.party_name).where(
+        Voucher.client_id == client_id,
+        Voucher.party_name.isnot(None),
+    ).distinct()
+    result = await db.execute(q)
+    names = sorted([r[0] for r in result.fetchall() if r[0]])
+    return {"parties": names}
+
+
+# ── Sales Analysis ────────────────────────────────────────────────────────────
+
+@router.get("/sales-analysis")
+async def get_sales_analysis(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Sales grouped by month and by customer."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-01-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.voucher_type.in_(SALES_TYPES),
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    ).order_by(Voucher.voucher_date)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    by_month: dict[str, float] = {}
+    by_customer: dict[str, float] = {}
+    total = 0.0
+
+    for v in vouchers:
+        amt = float(v.amount or 0)
+        month_key = v.voucher_date.strftime("%b %Y")
+        party = v.party_name or "Unknown"
+        by_month[month_key] = round(by_month.get(month_key, 0) + amt, 2)
+        by_customer[party] = round(by_customer.get(party, 0) + amt, 2)
+        total += amt
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "total_sales": round(total, 2),
+        "invoice_count": len(vouchers),
+        "by_month": [{"month": k, "amount": v} for k, v in by_month.items()],
+        "by_customer": sorted([{"customer": k, "amount": v} for k, v in by_customer.items()], key=lambda x: -x["amount"]),
+    }
+
+
+# ── Voucher Register ──────────────────────────────────────────────────────────
+
+@router.get("/voucher-register")
+async def get_voucher_register(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    voucher_type: str = Query(None),
+    status: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Full audit-trail register of all vouchers."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    filters = [
+        Voucher.client_id == client_id,
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    ]
+    if voucher_type:
+        filters.append(Voucher.voucher_type == voucher_type)
+    if status:
+        filters.append(Voucher.status == status)
+
+    q = select(Voucher).where(*filters).order_by(Voucher.voucher_date.desc())
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    rows = [{
+        "date": str(v.voucher_date),
+        "voucher_id": v.id,
+        "type": v.voucher_type,
+        "ref": v.voucher_number or v.bill_ref or "—",
+        "party": v.party_name or "—",
+        "narration": (v.narration or "")[:80],
+        "amount": round(float(v.amount or 0), 2),
+        "tax": round(float(v.tax_amount or 0), 2),
+        "currency": v.currency or "AED",
+        "status": v.status,
+        "approved_by": v.approved_by or "—",
+    } for v in vouchers]
+
+    by_type: dict[str, dict] = {}
+    for r in rows:
+        t = r["type"]
+        if t not in by_type:
+            by_type[t] = {"count": 0, "amount": 0.0}
+        by_type[t]["count"] += 1
+        by_type[t]["amount"] = round(by_type[t]["amount"] + r["amount"], 2)
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "rows": rows,
+        "summary": {
+            "total_vouchers": len(rows),
+            "total_amount": round(sum(r["amount"] for r in rows), 2),
+            "by_type": [{"type": k, **v} for k, v in sorted(by_type.items())],
+        },
+    }
+
+
+# ── Cash Flow Statement ────────────────────────────────────────────────────────
+
+@router.get("/cash-flow")
+async def get_cash_flow(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Approximate cash flow from voucher activity."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    ).order_by(Voucher.voucher_date)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    OPERATING_IN = {"receipt", "Receipt", "our_receipt_voucher", "bank_interest_received_voucher"}
+    OPERATING_OUT = {"payment", "Payment", "our_payment_voucher", "cash_payment_voucher", "bank_charges_voucher"}
+    SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
+    PURCHASE_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase"}
+
+    operating_inflows, operating_outflows = [], []
+    financing_inflows, financing_outflows = [], []
+
+    for v in vouchers:
+        amt = round(float(v.amount or 0), 2)
+        label = v.party_name or v.narration or v.voucher_type or "—"
+        label = label[:60]
+        row = {"date": str(v.voucher_date), "ref": v.voucher_number or "—", "description": label, "amount": amt}
+        vt = v.voucher_type or ""
+        if vt in OPERATING_IN or vt in SALES_TYPES:
+            operating_inflows.append(row)
+        elif vt in OPERATING_OUT or vt in PURCHASE_TYPES:
+            operating_outflows.append(row)
+
+    total_op_in = round(sum(r["amount"] for r in operating_inflows), 2)
+    total_op_out = round(sum(r["amount"] for r in operating_outflows), 2)
+    net_operating = round(total_op_in - total_op_out, 2)
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "operating": {
+            "inflows": operating_inflows,
+            "outflows": operating_outflows,
+            "total_inflows": total_op_in,
+            "total_outflows": total_op_out,
+            "net": net_operating,
+        },
+        "investing": {"inflows": [], "outflows": [], "total_inflows": 0.0, "total_outflows": 0.0, "net": 0.0},
+        "financing": {"inflows": financing_inflows, "outflows": financing_outflows, "total_inflows": 0.0, "total_outflows": 0.0, "net": 0.0},
+        "net_change": net_operating,
+        "source": "clearbook_vouchers",
+        "note": "Approximate — based on voucher types; investing activities require manual journal classification",
+    }
+
+
+# ── Expense Analysis ───────────────────────────────────────────────────────────
+
+@router.get("/expense-analysis")
+async def get_expense_analysis(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Expenses grouped by ledger name and by month."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    EXPENSE_KEYWORDS = ["expense", "cost", "salary", "salaries", "rent", "utility", "utilities", "depreciation", "maintenance", "insurance", "marketing", "advertising", "bank charges", "interest", "postage", "travel", "transport", "printing"]
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    )
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    by_category: dict[str, float] = {}
+    by_month: dict[str, float] = {}
+    total = 0.0
+
+    for v in vouchers:
+        entries = v.approved_entries or v.ledger_entries or []
+        if not isinstance(entries, list):
+            continue
+        month_key = v.voucher_date.strftime("%b %Y")
+        for e in entries:
+            name = (e.get("ledger_name") or "").strip()
+            amt = float(e.get("amount") or 0)
+            if not name or amt <= 0:
+                continue
+            if any(k in name.lower() for k in EXPENSE_KEYWORDS):
+                by_category[name] = round(by_category.get(name, 0) + amt, 2)
+                by_month[month_key] = round(by_month.get(month_key, 0) + amt, 2)
+                total += amt
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "total_expenses": round(total, 2),
+        "by_category": sorted([{"category": k, "amount": v} for k, v in by_category.items()], key=lambda x: -x["amount"]),
+        "by_month": [{"month": k, "amount": v} for k, v in by_month.items()],
+    }
+
+
+# ── Outstanding Invoices ───────────────────────────────────────────────────────
+
+@router.get("/outstanding")
+async def get_outstanding_invoices(
+    client_id: str = Query(...),
+    as_of_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unpaid sales invoices with days overdue."""
+    today = date.fromisoformat(as_of_date) if as_of_date else date.today()
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date <= today,
+    ).order_by(Voucher.voucher_date)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
+    RECEIPT_TYPES = {"receipt", "Receipt", "our_receipt_voucher"}
+    CREDIT_TYPES = {"credit_note", "Credit Note"}
+
+    party_outstanding: dict[str, dict] = {}
+
+    for v in vouchers:
+        party = (v.party_name or "Unknown").strip()
+        amt = float(v.amount or 0)
+        vt = v.voucher_type or ""
+
+        if vt in SALES_TYPES:
+            if party not in party_outstanding:
+                party_outstanding[party] = {"balance": 0.0, "oldest_date": v.voucher_date, "invoices": []}
+            party_outstanding[party]["balance"] += amt
+            party_outstanding[party]["invoices"].append({
+                "date": str(v.voucher_date),
+                "ref": v.voucher_number or v.bill_ref or "—",
+                "amount": round(amt, 2),
+            })
+            if v.voucher_date < party_outstanding[party]["oldest_date"]:
+                party_outstanding[party]["oldest_date"] = v.voucher_date
+        elif vt in RECEIPT_TYPES and party in party_outstanding:
+            party_outstanding[party]["balance"] -= amt
+        elif vt in CREDIT_TYPES and party in party_outstanding:
+            party_outstanding[party]["balance"] -= amt
+
+    rows = []
+    for party, data in party_outstanding.items():
+        bal = round(data["balance"], 2)
+        if bal < 0.01:
+            continue
+        days = (today - data["oldest_date"]).days
+        rows.append({
+            "party": party,
+            "outstanding": bal,
+            "days_overdue": days,
+            "oldest_invoice_date": str(data["oldest_date"]),
+            "invoice_count": len(data["invoices"]),
+        })
+
+    rows.sort(key=lambda r: -r["days_overdue"])
+
+    return {
+        "client_id": client_id,
+        "as_of_date": str(today),
+        "rows": rows,
+        "total_outstanding": round(sum(r["outstanding"] for r in rows), 2),
+        "count": len(rows),
+    }
     }

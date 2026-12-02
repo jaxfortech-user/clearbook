@@ -30,10 +30,18 @@ const nav = [
 ];
 
 const reportsNav = [
-  { href: "/reports", label: "Reports", icon: TrendingUp },
   { href: "/reports/vat", label: "VAT Workings", icon: TrendingUp },
   { href: "/reports/vat201", label: "VAT Form 201", icon: TrendingUp },
   { href: "/reports/ageing", label: "AR/AP Ageing", icon: TrendingUp },
+  { href: "/reports/balance-sheet", label: "Balance Sheet", icon: Landmark },
+  { href: "/reports/tax-invoice-register", label: "Tax Invoice Register", icon: TrendingUp },
+  { href: "/reports/purchase-register", label: "Purchase Register", icon: TrendingUp },
+  { href: "/reports/party-ledger", label: "Party Ledger", icon: TrendingUp },
+  { href: "/reports/sales-analysis", label: "Sales Analysis", icon: TrendingUp },
+  { href: "/reports/voucher-register", label: "Voucher Register", icon: TrendingUp },
+  { href: "/reports/cash-flow", label: "Cash Flow", icon: TrendingUp },
+  { href: "/reports/expense-analysis", label: "Expense Analysis", icon: TrendingUp },
+  { href: "/reports/outstanding", label: "Outstanding Invoices", icon: TrendingUp },
   { href: "/bank-rec", label: "Bank Reconciliation", icon: Landmark },
   { href: "/checklist", label: "Month-end Checklist", icon: ClipboardCheck },
 ];
