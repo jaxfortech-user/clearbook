@@ -28,6 +28,9 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "invoice_date": "same as document_date for compatibility",
     "due_date": "YYYY-MM-DD or null",
     "delivery_note_number": "string or null",
+    "settles_invoice_number": "for receipts and payments: the invoice or bill number this payment settles, as written (e.g. from 'Received on account of ...', 'Full settlement of ...', 'per invoice ...'), else null",
+    "reference_invoice_number": "string or null (for credit or debit notes: the invoice number this note reverses)",
+    "delivery_notes": "array of objects with keys delivery_note_no, date, dispatch_doc_no, dispatched_through, destination, carrier_name, bill_of_lading_no, motor_vehicle_no (null when absent), one per delivery note; [] if none",
     "delivery_notes": [{"number": "string or null", "date": "YYYY-MM-DD or null"}],
     "dispatch_details": "string or null",
     "subtotal": numeric or null,
@@ -48,6 +51,7 @@ Extract structured data from this document. Return a JSON object with ALL of the
         }
     ],
     "cost_centre": "default cost centre for the whole invoice if shown, or null",
+    "expense_type": "service if the invoice is for services only with no physical goods, goods otherwise, or null",
     "payment_method": "cash|bank_transfer|cheque|card or null",
     "bank_account": "bank name or account reference if mentioned or null",
     "notes": "any other relevant information or null",
@@ -258,6 +262,18 @@ def _pdf_to_image(pdf_path: str) -> tuple[bytes, str]:
 
 # -- Voucher suggestion (called by POST /documents/{id}/create-voucher) -------
 
+PHYSICAL_UNITS = {
+    "kg", "kgs", "g", "gm", "l", "ltr", "ltrs", "ml", "pc", "pcs", "piece", "pieces", "nos", "no",
+    "unit", "units", "box", "boxes", "bag", "bags", "ctn", "carton", "cartons", "roll", "rolls",
+    "sheet", "sheets", "drum", "drums", "can", "cans", "m", "mtr", "meter", "meters", "sqft", "ton", "tonne",
+}
+
+
+def _is_physical_unit(unit) -> bool:
+    """True only for units that describe physical goods. Service, bill, month and hour lines are not goods."""
+    return str(unit or "").strip().lower() in PHYSICAL_UNITS
+
+
 def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None) -> dict:
     """
     Build complete voucher suggestion from extracted document data.
@@ -275,6 +291,26 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     vendor = extracted_data.get("vendor_name") or "Supplier"
     buyer = extracted_data.get("buyer_name") or "Customer"
     own = (own_company or "").strip().lower()
+    # Direction is decided from which side our company is on, not from the model's
+    # document-type label. The model often gets sales and purchase backwards.
+    # Only a named counterparty counts: the "Customer"/"Supplier" placeholders mean missing.
+    if own and doc_type in ("sales_invoice", "purchase_invoice"):
+        vendor_is_us = vendor.strip().lower() == own
+        buyer_is_us = buyer.strip().lower() == own
+        if vendor_is_us and not buyer_is_us and buyer != "Customer":
+            doc_type = "sales_invoice"        # we issued it -> sale
+        elif buyer_is_us and not vendor_is_us and vendor != "Supplier":
+            doc_type = "purchase_invoice"     # we received it -> purchase
+        else:
+            # Never guess a direction: posting a wrong side would reverse the books.
+            return {
+                "needs_review": True,
+                "review_reason": "Cannot tell if this invoice is a sale or a purchase: our company is not clearly one side, or the counterparty name is missing. Check the parties and re-extract.",
+                "voucher_type": None,
+                "entries": [],
+                "stock_items": [],
+                "total_amount": total,
+            }
     if own:
         if doc_type == "sales_invoice" and buyer.strip().lower() == own and vendor.strip().lower() != own:
             vendor, buyer = buyer, vendor
@@ -299,15 +335,11 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     # Build stock_items (for item invoices with physical goods)
     has_stock_items = (
         invoice_subtype == "item_invoice"
-        and any(li.get("quantity") for li in line_items)
+        and any(li.get("quantity") and _is_physical_unit(li.get("unit")) for li in line_items)
     )
     stock_items = []
     # Default cost centre for the invoice (fallback for each line)
     invoice_cost_centre = extracted_data.get("cost_centre") or None
-    # Service purchases (accounting invoices) need a cost centre for Tally cost reports.
-    # Default when the extraction didn't find one; override per invoice if needed.
-    if doc_type == "purchase_invoice" and not has_stock_items and not invoice_cost_centre:
-        invoice_cost_centre = "General & Administration"
 
     if has_stock_items:
         for li in line_items:
@@ -330,7 +362,19 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     vat_label_out = f"Output VAT {vat_rate}%" if vat_rate else "Output VAT"
 
     # Bank/cash account for payment and receipt vouchers
-    bank_account = extracted_data.get("bank_account") or "Emirates NBD Current Account"
+    _src = str(extracted_data.get("source_text") or "")
+    _is_cash = bool(re.search(r"\bmode\s*:?\s*cash\b", _src, re.I)) or "cash" in str(extracted_data.get("payment_method") or "").lower()
+    bank_account = "Cash" if _is_cash else (extracted_data.get("bank_account") or "Sample National Bank (TEST)")
+    settles = str(extracted_data.get("settles_invoice_number") or "").strip()
+    if not settles and doc_type in ("receipt", "payment_voucher"):
+        # Fallback: the model sometimes misses the settled bill. Read it from the document text.
+        _settles_m = re.search(
+            r"\b(?:per invoice|against invoice|full settlement of|received on account of|on account of)\s*[:#]?\s*"
+            r"([A-Z]{2,}[A-Z0-9]*[-/][A-Z0-9][A-Z0-9\-/]*)",
+            _src, re.I,
+        )
+        if _settles_m:
+            settles = _settles_m.group(1).strip()
 
     if doc_type == "receipt":
         # Money received FROM a customer INTO our bank account
@@ -338,7 +382,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         customer = extracted_data.get("buyer_name") or "Customer"
         entries = [
             {"ledger_name": bank_account, "is_debit": True, "amount": round(total, 2), "notes": "Cash/bank received"},
-            {"ledger_name": customer, "is_debit": False, "amount": round(total, 2), "notes": "Customer receipt"},
+            {"ledger_name": customer, "is_debit": False, "amount": round(total, 2), "notes": "Customer receipt", "bill_ref": settles},
         ]
         return {
             "voucher_type": "Receipt",
@@ -354,7 +398,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         # Money PAID OUT to a supplier/payee FROM our bank account
         # Dr Supplier/Payee (reduces payable), Cr Bank Account (asset decreases)
         entries = [
-            {"ledger_name": vendor, "is_debit": True, "amount": round(total, 2), "notes": "Payment to payee"},
+            {"ledger_name": extracted_data.get("buyer_name") or vendor, "is_debit": True, "amount": round(total, 2), "notes": "Payment to payee", "bill_ref": settles},
             {"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Bank payment"},
         ]
         return {
@@ -429,12 +473,16 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                     "ledger_name": "Purchase Account",
                     "is_debit": True,
                     "amount": round(item["amount"], 2),
-                    "notes": f"{item['name']} Ã¢â‚¬â€œ {item['quantity']} {item['per']} @ {item['unit_price']}",
+                    "notes": f"{item['name']} - {item['quantity']} {item['per']} @ {item['unit_price']}",
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
+            # Services go to Service Charges; goods without stock items stay on Purchase Account
+            is_service = extracted_data.get("expense_type") == "service" or (
+                bool(line_items) and all("service" in str(li.get("description") or "").lower() for li in line_items))
             entries.append({
-                "ledger_name": "Purchase Account",
+                "ledger_name": extracted_data.get("default_expense_ledger")
+                    or ("Service Charges" if is_service else "Purchase Account"),
                 "is_debit": True,
                 "amount": round(subtotal, 2),
                 "notes": "Purchase/expense (excl VAT)",
@@ -471,7 +519,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                     "ledger_name": "Sales Account",
                     "is_debit": False,
                     "amount": round(item["amount"], 2),
-                    "notes": f"{item['name']} Ã¢â‚¬â€œ {item['quantity']} {item['per']} @ {item['unit_price']}",
+                    "notes": f"{item['name']} - {item['quantity']} {item['per']} @ {item['unit_price']}",
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
@@ -510,6 +558,22 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         }
 
     elif doc_type == "credit_note":
+        # We issued it (we are the vendor) -> customer returned goods/services: reverse our sales.
+        # Otherwise a supplier issued it -> reverse our purchase.
+        if own and vendor.strip().lower() == own:
+            return {
+                "voucher_type": "Credit Note",
+                "invoice_subtype": "accounting_invoice",
+                "narration": narration,
+                "currency": currency,
+                "total_amount": total,
+                "stock_items": [],
+                "entries": [
+                    {"ledger_name": buyer, "is_debit": False, "amount": round(total, 2), "notes": "Reduce customer receivable"},
+                    {"ledger_name": "Sales Return", "is_debit": True, "amount": round(subtotal, 2), "notes": "Sales return"},
+                    {"ledger_name": vat_label_out, "is_debit": True, "amount": round(vat_amount, 2), "notes": "Reverse output VAT"},
+                ],
+            }
         return {
             "voucher_type": "Credit Note",
             "invoice_subtype": invoice_subtype,
@@ -540,18 +604,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         }
 
     else:
-        return {
-            "voucher_type": "Journal",
-            "invoice_subtype": "accounting_invoice",
-            "narration": narration,
-            "currency": currency,
-            "total_amount": total,
-            "stock_items": [],
-            "entries": [
-                {"ledger_name": "Suspense Account", "is_debit": True, "amount": round(total, 2), "notes": "Requires manual classification"},
-                {"ledger_name": "Suspense Account", "is_debit": False, "amount": round(total, 2), "notes": "Requires manual classification"},
-            ],
-        }
+        raise ValueError("Document type is not recognised. Set the correct document type before creating a voucher.")
 
 
 def extract_bank_statement(file_path: str) -> dict:

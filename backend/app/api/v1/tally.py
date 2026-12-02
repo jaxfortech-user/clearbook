@@ -274,21 +274,27 @@ def _post_tally_xml(host: str, port: int, xml_body: str) -> str:
 
 
 def _build_voucher_xml(company, voucher_type, date, narration, entries,
-                       stock_items=None, invoice_subtype=None, reference="", master_id="") -> str:
+                       stock_items=None, invoice_subtype=None, reference="", master_id="", dispatch=None) -> str:
     """
     Build Tally Import XML for a voucher.
     - stock_items present + invoice_subtype == 'item_invoice' → Item Invoice view with inventory lines
     - Otherwise → standard Accounting Voucher view
     """
     tally_date = date.strftime("%Y%m%d")
+    narration, dispatch_tags = _apply_dispatch(narration, dispatch)
     vch_type_map = {
         "payment": "Payment", "receipt": "Receipt", "journal": "Journal",
         "contra": "Contra", "sales": "Sales", "purchase": "Purchase",
         "credit note": "Credit Note", "debit note": "Debit Note",
     }
     tally_vch_type = vch_type_map.get((voucher_type or "journal").lower(), "Journal")
-    bill_types = {"payment", "receipt"}
+    bill_types = {"payment", "receipt", "sales", "purchase", "credit note", "debit note"}
     use_bill = tally_vch_type.lower() in bill_types
+    # Payments/receipts settle open bills; invoices open a New Ref;
+    # credit/debit notes settle the invoice they reverse (Agst Ref).
+    _vt_low = tally_vch_type.lower()
+    _bill_type = ("Against Ref" if _vt_low in ("payment", "receipt")
+                  else "Agst Ref" if _vt_low in ("credit note", "debit note") else "New Ref")
     is_item_invoice = (
         invoice_subtype == "item_invoice"
         and stock_items
@@ -308,16 +314,20 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             bill_xml = f"""
             <BILLALLOCATIONS.LIST>
               <NAME>{_xml_escape(bill_ref)}</NAME>
-              <BILLTYPE>Against Ref</BILLTYPE>
+              <BILLTYPE>{_bill_type}</BILLTYPE>
               <AMOUNT>{tally_amount:.2f}</AMOUNT>
             </BILLALLOCATIONS.LIST>"""
         cost_centre_xml = ""
         if cost_centre:
             cost_centre_xml = f"""
-            <COSTCENTREALLOCATION.LIST>
-              <NAME>{_xml_escape(cost_centre)}</NAME>
-              <AMOUNT>{tally_amount:.2f}</AMOUNT>
-            </COSTCENTREALLOCATION.LIST>"""
+            <CATEGORYALLOCATIONS.LIST>
+              <CATEGORY>Primary Cost Category</CATEGORY>
+              <ISDEEMEDPOSITIVE>{is_deemed_positive}</ISDEEMEDPOSITIVE>
+              <COSTCENTREALLOCATIONS.LIST>
+                <NAME>{_xml_escape(cost_centre)}</NAME>
+                <AMOUNT>{tally_amount:.2f}</AMOUNT>
+              </COSTCENTREALLOCATIONS.LIST>
+            </CATEGORYALLOCATIONS.LIST>"""
         ledger_xml += f"""
           <ALLLEDGERENTRIES.LIST>
             <LEDGERNAME>{_xml_escape(ledger_name)}</LEDGERNAME>
@@ -357,20 +367,27 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             _bxml = f"""
             <BILLALLOCATIONS.LIST>
               <NAME>{_xml_escape(_br)}</NAME>
-              <BILLTYPE>Against Ref</BILLTYPE>
+              <BILLTYPE>{_bill_type}</BILLTYPE>
               <AMOUNT>{_ta:.2f}</AMOUNT>
             </BILLALLOCATIONS.LIST>""" if use_bill and _br else ""
             _cxml = f"""
-            <COSTCENTREALLOCATION.LIST>
-              <NAME>{_xml_escape(_cc)}</NAME>
-              <AMOUNT>{_ta:.2f}</AMOUNT>
-            </COSTCENTREALLOCATION.LIST>""" if _cc else ""
+            <CATEGORYALLOCATIONS.LIST>
+              <CATEGORY>Primary Cost Category</CATEGORY>
+              <ISDEEMEDPOSITIVE>{_idp}</ISDEEMEDPOSITIVE>
+              <COSTCENTREALLOCATIONS.LIST>
+                <NAME>{_xml_escape(_cc)}</NAME>
+                <AMOUNT>{_ta:.2f}</AMOUNT>
+              </COSTCENTREALLOCATIONS.LIST>
+            </CATEGORYALLOCATIONS.LIST>""" if _cc else ""
             ledger_xml += f"""
           <ALLLEDGERENTRIES.LIST>
             <LEDGERNAME>{_xml_escape(_ln)}</LEDGERNAME>
             <ISDEEMEDPOSITIVE>{_idp}</ISDEEMEDPOSITIVE>
             <AMOUNT>{_ta:.2f}</AMOUNT>{_bxml}{_cxml}
           </ALLLEDGERENTRIES.LIST>"""
+            # The ledger carrying a bill reference is the party (correct for every note type)
+            if _br and not party_name:
+                party_name = _ln
             # Party: CR side for Purchase/Debit Note; DR side for Sales/Credit Note
             if not party_name:
                 if _purchase_type and not _is_dr:
@@ -430,9 +447,9 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         bill_ref = entry.get("bill_ref", "")
         cost_centre = entry.get("cost_centre") or ""
         bill_name = bill_ref or reference
-        bill_type = "New Ref" if (is_item_invoice and not bill_ref) else "Against Ref"
+        bill_type = _bill_type
         bill_xml = ""
-        if use_bill and (bill_ref or (is_item_invoice and _is_party_line)):
+        if use_bill and (bill_ref or (is_item_invoice and _is_party_line and _vt_low in ("sales", "purchase"))):
             bill_xml = f"""
             <BILLALLOCATIONS.LIST>
               <NAME>{_xml_escape(bill_name)}</NAME>
@@ -442,10 +459,14 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         cost_centre_xml = ""
         if cost_centre:
             cost_centre_xml = f"""
-            <COSTCENTREALLOCATION.LIST>
-              <NAME>{_xml_escape(cost_centre)}</NAME>
-              <AMOUNT>{tally_amount:.2f}</AMOUNT>
-            </COSTCENTREALLOCATION.LIST>"""
+            <CATEGORYALLOCATIONS.LIST>
+              <CATEGORY>Primary Cost Category</CATEGORY>
+              <ISDEEMEDPOSITIVE>{is_deemed_positive}</ISDEEMEDPOSITIVE>
+              <COSTCENTREALLOCATIONS.LIST>
+                <NAME>{_xml_escape(cost_centre)}</NAME>
+                <AMOUNT>{tally_amount:.2f}</AMOUNT>
+              </COSTCENTREALLOCATIONS.LIST>
+            </CATEGORYALLOCATIONS.LIST>"""
         _ltag = "LEDGERENTRIES.LIST" if is_item_invoice else "ALLLEDGERENTRIES.LIST"
         _rate_xml = ""
         if is_item_invoice and "%" in ledger_name:
@@ -524,7 +545,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
           <ISINVOICE>Yes</ISINVOICE>
           <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>{party_xml}
           <VOUCHERNUMBER></VOUCHERNUMBER>
-          <REFERENCE>{_xml_escape(reference)}</REFERENCE>{ledger_xml}{inventory_xml}
+          <REFERENCE>{_xml_escape(reference)}</REFERENCE>{dispatch_tags}{ledger_xml}{inventory_xml}
         </VOUCHER>
       </TALLYMESSAGE>
     </REQUESTDATA>
@@ -692,6 +713,9 @@ async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tu
         try:
             response = await route_tally_xml(client_obj, xml)
             pass
+            if "already exists" in response.lower():
+                created.append(item_name)
+                continue
             if "LINEERROR" in response or "IMPORTERROR" in response:
                 # Could mean item already exists (Tally returns ALTERED) or group missing
                 # Check if ALTERED > 0 (item exists, that's fine)
@@ -854,4 +878,53 @@ async def push_ledgers_to_tally(
             f"{len(created)} created, {len(already_exists)} already existed"
             + (f", {len(errors)} errors" if errors else "")
         ),
+    }
+
+
+def _apply_dispatch(narration, dispatch):
+    """Shipping/delivery tags for a voucher. Carrier, B/L and vehicle go into the narration."""
+    if not dispatch:
+        return narration, ""
+    tags = ""
+    notes = [n for n in (dispatch.get("delivery_note_nos") or []) if n]
+    if notes:
+        tags += f"\n          <BASICSHIPDELIVERYNOTE>{_xml_escape(', '.join(notes))}</BASICSHIPDELIVERYNOTE>"
+    if dispatch.get("dispatch_doc_no"):
+        tags += f"\n          <BASICSHIPDOCUMENTNO>{_xml_escape(dispatch['dispatch_doc_no'])}</BASICSHIPDOCUMENTNO>"
+    if dispatch.get("dispatched_through"):
+        tags += f"\n          <BASICSHIPPEDBY>{_xml_escape(dispatch['dispatched_through'])}</BASICSHIPPEDBY>"
+    if dispatch.get("destination"):
+        tags += f"\n          <BASICFINALDESTINATION>{_xml_escape(dispatch['destination'])}</BASICFINALDESTINATION>"
+    lines = [l for l in (dispatch.get("narration_lines") or []) if l]
+    if lines:
+        narration = "\n".join(([narration] if narration else []) + lines)
+    return narration, tags
+
+
+def _dispatch_payload(delivery_notes=None, legacy_text=None):
+    """Turn stored delivery notes (or the legacy free-text dispatch field) into voucher XML inputs."""
+    notes = [d for d in (delivery_notes or []) if isinstance(d, dict)]
+    if not notes:
+        if legacy_text:
+            return {"delivery_note_nos": [], "narration_lines": [f"Dispatch: {legacy_text}"]}
+        return None
+    lines = []
+    for d in notes:
+        # DN token only when a number exists (was "DN -" before). Fields with no value are skipped.
+        number = d.get("delivery_note_no")
+        parts = [f"DN {number}"] if number else []
+        for label, key in (("date", "date"), ("dispatch doc", "dispatch_doc_no"), ("via", "dispatched_through"),
+                           ("destination", "destination"), ("carrier", "carrier_name"),
+                           ("B/L", "bill_of_lading_no"), ("vehicle", "motor_vehicle_no")):
+            if d.get(key):
+                parts.append(f"{label} {d[key]}")
+        if parts:
+            lines.append(" | ".join(parts))
+    first = notes[0]
+    return {
+        "delivery_note_nos": [d.get("delivery_note_no") for d in notes if d.get("delivery_note_no")],
+        "dispatch_doc_no": first.get("dispatch_doc_no"),
+        "dispatched_through": first.get("dispatched_through"),
+        "destination": first.get("destination"),
+        "narration_lines": lines,
     }

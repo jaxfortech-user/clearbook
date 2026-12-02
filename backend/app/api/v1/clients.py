@@ -35,6 +35,7 @@ def _client_to_dict(c: Client) -> dict:
         "tally_edu_mode": c.tally_edu_mode,
         "tally_last_sync": c.tally_last_sync.isoformat() if c.tally_last_sync else None,
         "tally_connected": bool(c.tally_company),
+        "opening_balances_posted_at": c.opening_balances_posted_at.isoformat() if c.opening_balances_posted_at else None,
         "is_active": c.is_active,
         "status": "active" if c.is_active else "inactive",
         "docs": 0,
@@ -124,7 +125,12 @@ async def update_client(
 
 
 @router.put("/{client_id}/tally-mapping")
-async def update_tally_mapping(client_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
+async def update_tally_mapping(
+    client_id: str,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     result = await db.execute(select(Client).where(Client.id == client_id))
     client = result.scalar_one_or_none()
     if not client:
@@ -136,7 +142,16 @@ async def update_tally_mapping(client_id: str, payload: dict, db: AsyncSession =
     client.updated_at = datetime.utcnow()
     await db.flush()
     await db.refresh(client)
-    return _client_to_dict(client)
+    data = _client_to_dict(client)
+    # Onboarding: push the standard masters to this company as soon as it is mapped.
+    # A sync failure is reported in the response; it does not undo the mapping.
+    if client.tally_company:
+        from app.api.v1.tally_masters import push_standard_masters
+        try:
+            data["masters"] = await push_standard_masters(client_id=client.id, db=db, current_user=user)
+        except Exception as exc:
+            data["masters"] = {"error": str(exc)}
+    return data
 
 
 @router.delete("/{client_id}")

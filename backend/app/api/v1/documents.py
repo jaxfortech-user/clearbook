@@ -21,6 +21,9 @@ from app.models.voucher import Voucher
 from app.models.ledger import Ledger
 from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
+from app.services.party_resolution import extract_text, resolve_side
+from app.models.vendor_default import VendorDefault, vendor_key
+from pydantic import BaseModel
 
 router = APIRouter()
 
@@ -86,6 +89,7 @@ async def _run_extraction(doc_id: str):
             tmp_path = _download_from_s3_to_temp(doc.s3_key, suffix)
 
             result_data = extract_document(tmp_path)
+            result_data["source_text"] = extract_text(tmp_path)
 
             confidence = float(result_data.get("overall_confidence") or 0)
             is_handwritten = bool(result_data.get("is_handwritten", False))
@@ -93,6 +97,10 @@ async def _run_extraction(doc_id: str):
 
             result_data = _with_corrections(result_data, doc.corrections)
             doc.extracted_data = result_data
+            if doc.declared_side:
+                _client = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
+                _write_back_resolution(doc, _client)
+                result_data = doc.extracted_data
             doc.confidence_score = confidence
             doc.is_handwritten = is_handwritten
             doc.document_type = result_data.get("document_type")
@@ -334,6 +342,9 @@ DECLARED_SIDES = {
     "supplier_invoice": ("purchase_invoice", "buyer"),
     "our_credit_note": ("credit_note", "issuer"),
     "supplier_credit_note": ("credit_note", "buyer"),
+    # Receipts and payments we issue (our letterhead); the counterparty is in the Party block.
+    "our_receipt_voucher": ("receipt", "issuer"),
+    "our_payment_voucher": ("payment_voucher", "issuer"),
 }
 
 
@@ -342,9 +353,9 @@ def _digits(value) -> str:
 
 
 def _apply_declared_side(doc, client_row) -> dict:
-    """Return the extracted data with the side the user declared, after checking the TRNs.
-    The model's sales/purchase label is never used: the user's choice decides, and the
-    issuer or buyer TRN on the document must match our company's TRN."""
+    """Return the extracted data with the side the user declared.
+    The side and the counterparty come from the document's own text layer (party_resolution),
+    checked against our TRN. The model's vendor/buyer labels are only a cross-check."""
     side = doc.declared_side
     if side not in DECLARED_SIDES:
         raise HTTPException(400, "Choose what this document is (our sales invoice, supplier invoice or credit note) before creating a voucher.")
@@ -352,24 +363,62 @@ def _apply_declared_side(doc, client_row) -> dict:
         raise HTTPException(400, "Set the client's TRN before creating a voucher.")
     doc_type, role = DECLARED_SIDES[side]
     data = dict(doc.extracted_data or {})
-    our_trn = _digits(client_row.trn)
+    data["document_type"] = doc_type  # the declared side decides the voucher branch
     own_name = client_row.tally_company or client_row.name
+    resolved = resolve_side(data.get("source_text") or "", client_row.trn)
+    if not resolved.get("role"):
+        raise HTTPException(422, f"Could not read our side from this document's text ({resolved.get('reason')}). Correct the TRNs below and try again.")
+    if resolved["role"] != role:
+        actual = "our sales document (we issued it)" if resolved["role"] == "issuer" else "a supplier document (we are the buyer)"
+        raise HTTPException(422, f"Declared as {side.replace('_', ' ')}, but this document shows {actual} for TRN {client_row.trn}.")
+    counterparty = (resolved.get("counterparty_name") or "").strip()
+    if not counterparty:
+        raise HTTPException(422, "The counterparty name is missing on this document.")
     if role == "issuer":
-        if _digits(data.get("vendor_trn")) != our_trn:
-            raise HTTPException(422, f"Declared as our document, but the issuer TRN on it is '{data.get('vendor_trn') or 'missing'}' and our TRN is '{client_row.trn}'.")
-        counterparty = (data.get("buyer_name") or "").strip()
-        if not counterparty:
-            raise HTTPException(422, "The customer name is missing on this document.")
         data["vendor_name"], data["buyer_name"] = own_name, counterparty
+        data["vendor_trn"], data["buyer_trn"] = client_row.trn, resolved["counterparty_trn"]
     else:
-        if _digits(data.get("buyer_trn")) != our_trn:
-            raise HTTPException(422, f"Declared as a supplier document, but the buyer TRN on it is '{data.get('buyer_trn') or 'missing'}' and our TRN is '{client_row.trn}'.")
-        counterparty = (data.get("vendor_name") or "").strip()
-        if not counterparty:
-            raise HTTPException(422, "The supplier name is missing on this document.")
         data["vendor_name"], data["buyer_name"] = counterparty, own_name
+        data["vendor_trn"], data["buyer_trn"] = resolved["counterparty_trn"], client_row.trn
+    data["party_resolution"] = resolved
     data["document_type"] = doc_type
     return data
+
+
+def _write_back_resolution(doc, client_row) -> bool:
+    """Replace the model's party fields with the values read from the PDF text layer.
+    Only when the text layer agrees with the declared side. Fields a reviewer corrected are never
+    overwritten. The model's original values are kept under model_values. Returns True when written."""
+    if not doc.declared_side or doc.declared_side not in DECLARED_SIDES:
+        return False
+    if not client_row or not client_row.trn or not doc.extracted_data:
+        return False
+    _, role = DECLARED_SIDES[doc.declared_side]
+    resolved = resolve_side(doc.extracted_data.get("source_text") or "", client_row.trn)
+    if resolved.get("role") != role or not resolved.get("counterparty_name"):
+        return False
+    own_name = client_row.tally_company or client_row.name
+    counter_name = resolved["counterparty_name"].strip()
+    counter_trn = resolved["counterparty_trn"]
+    if role == "issuer":
+        verified = {"vendor_name": own_name, "vendor_trn": client_row.trn,
+                    "buyer_name": counter_name, "buyer_trn": counter_trn}
+    else:
+        verified = {"vendor_name": counter_name, "vendor_trn": counter_trn,
+                    "buyer_name": own_name, "buyer_trn": client_row.trn}
+    corrected = set((doc.corrections or {}).keys())
+    data = dict(doc.extracted_data)
+    model_values = dict(data.get("model_values") or {})
+    for field, value in verified.items():
+        if field in corrected:
+            continue
+        model_values.setdefault(field, data.get(field))
+        data[field] = value
+    data["model_values"] = model_values
+    data["party_resolution"] = resolved
+    data["trn_review"] = _trn_problems(data)
+    doc.extracted_data = data
+    return True
 
 
 CORRECTABLE_FIELDS = {"vendor_name", "vendor_trn", "buyer_name", "buyer_trn", "invoice_number",
@@ -473,8 +522,25 @@ async def set_declared_side(
     if doc.status == "voucher_created":
         raise HTTPException(409, "A voucher already exists for this document")
     doc.declared_side = side
+    client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
+    written = _write_back_resolution(doc, client_row)
     await db.commit()
-    return {"id": doc.id, "declared_side": side}
+    return {"id": doc.id, "declared_side": side, "verified_from_text": written}
+
+
+async def _vendor_default_for(db: AsyncSession, tenant_id: str, client_id: str, data: dict):
+    """Saved default expense ledger for this supplier, or None."""
+    key = vendor_key(data.get("vendor_name"), data.get("vendor_trn"))
+    if key == "name:":
+        return None
+    row = (await db.execute(
+        select(VendorDefault).filter(
+            VendorDefault.tenant_id == tenant_id,
+            VendorDefault.client_id == client_id,
+            VendorDefault.vendor_key == key,
+        )
+    )).scalar_one_or_none()
+    return row
 
 
 @router.post("/{doc_id}/create-voucher")
@@ -489,6 +555,10 @@ async def create_voucher_from_document(
         raise HTTPException(404, "Document not found")
     if not doc.extracted_data:
         raise HTTPException(400, "No extracted data. Run extraction first.")
+    if doc.extracted_data.get("document_type") == "bank_statement":
+        raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
+    client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
+    _write_back_resolution(doc, client_row)
     trn_flags = doc.extracted_data.get("trn_review") or []
     if trn_flags:
         details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
@@ -512,7 +582,17 @@ async def create_voucher_from_document(
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     own_name = (client_row.tally_company or client_row.name) if client_row else None
     data = _apply_declared_side(doc, client_row)
-    suggestion = suggest_voucher_entries(data, own_company=own_name)
+    vd = await _vendor_default_for(db, tenant_filter(user) or "system", doc.client_id, data)
+    if vd:
+        data["default_expense_ledger"] = vd.expense_ledger
+        if vd.cost_centre and not data.get("cost_centre"):
+            data["cost_centre"] = vd.cost_centre
+    try:
+        suggestion = suggest_voucher_entries(data, own_company=own_name)
+        if suggestion.get("needs_review"):
+            raise HTTPException(status_code=422, detail=suggestion.get("review_reason", "Needs review"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
     # Auto-create any missing ledgers in the tenant's master
     tid = tenant_filter(user) or "system"
@@ -534,8 +614,11 @@ async def create_voucher_from_document(
         stock_items=suggestion.get("stock_items") or [],
         party_name=extracted.get("vendor_name") or extracted.get("buyer_name"),
         party_address=extracted.get("vendor_address") or extracted.get("buyer_address"),
-        bill_ref=invoice_number or None,
+        bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
+                  if suggestion.get("voucher_type") in ("Receipt", "Payment") else invoice_number) or None,
         dispatch_details=extracted.get("dispatch_details"),
+        reference_invoice=extracted.get("reference_invoice_number") or None,
+        delivery_notes=_delivery_notes_from_extracted(extracted),
         voucher_date=datetime.strptime(extracted["document_date"], "%Y-%m-%d").date()
             if extracted.get("document_date") else date.today(),
         status="draft",
@@ -684,3 +767,61 @@ async def assign_client(
     doc.updated_at = datetime.utcnow()
     await db.commit()
     return {"id": doc.id, "client_id": doc.client_id, "message": "Client assigned"}
+
+
+def _delivery_notes_from_extracted(extracted):
+    """Delivery notes for a voucher: the extracted list, or the single delivery note number."""
+    notes = extracted.get("delivery_notes")
+    if isinstance(notes, list) and notes:
+        return [n for n in notes if isinstance(n, dict)] or None
+    if extracted.get("delivery_note_number"):
+        return [{"delivery_note_no": extracted["delivery_note_number"]}]
+    return None
+
+
+class VendorDefaultIn(BaseModel):
+    vendor_name: str
+    vendor_trn: str | None = None
+    expense_ledger: str
+    cost_centre: str | None = None
+
+
+@router.get("/documents/vendor-defaults/{client_id}")
+async def list_vendor_defaults(client_id: str, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
+    tid = tenant_filter(user) or "system"
+    rows = (await db.execute(
+        select(VendorDefault).filter(VendorDefault.tenant_id == tid, VendorDefault.client_id == client_id)
+        .order_by(VendorDefault.vendor_name)
+    )).scalars().all()
+    return [
+        {"vendor_name": r.vendor_name, "vendor_key": r.vendor_key,
+         "expense_ledger": r.expense_ledger, "cost_centre": r.cost_centre}
+        for r in rows
+    ]
+
+
+@router.put("/documents/vendor-defaults/{client_id}")
+async def save_vendor_default(client_id: str, body: VendorDefaultIn, db: AsyncSession = Depends(get_db),
+                              user=Depends(get_current_user)):
+    """Reviewer chooses the expense ledger once for a supplier; later invoices from that supplier use it."""
+    tid = tenant_filter(user) or "system"
+    if not body.expense_ledger.strip():
+        raise HTTPException(400, "expense_ledger is required")
+    key = vendor_key(body.vendor_name, body.vendor_trn)
+    if key == "name:":
+        raise HTTPException(400, "vendor_name is required")
+    row = (await db.execute(
+        select(VendorDefault).filter(VendorDefault.tenant_id == tid, VendorDefault.client_id == client_id,
+                                     VendorDefault.vendor_key == key)
+    )).scalar_one_or_none()
+    if row is None:
+        row = VendorDefault(tenant_id=tid, client_id=client_id, vendor_key=key, vendor_name=body.vendor_name.strip(),
+                            expense_ledger=body.expense_ledger.strip(),
+                            cost_centre=(body.cost_centre or None))
+        db.add(row)
+    else:
+        row.vendor_name = body.vendor_name.strip()
+        row.expense_ledger = body.expense_ledger.strip()
+        row.cost_centre = body.cost_centre or None
+    await db.commit()
+    return {"vendor_key": key, "expense_ledger": row.expense_ledger, "cost_centre": row.cost_centre}

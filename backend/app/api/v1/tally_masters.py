@@ -3,6 +3,7 @@ Push standard Tally masters (ledgers, groups) needed by Clearbook vouchers.
 """
 import logging
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as _xml_esc
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -46,6 +47,8 @@ STANDARD_LEDGERS = [
 
 # Groups whose ledgers take cost-centre allocations (sales, purchases, indirect expenses).
 CC_ENABLED_GROUPS = ("Sales Accounts", "Purchase Accounts", "Indirect Expenses")
+# Groups whose ledgers also need stock-item cost allocation ("Allow cost allocation (stock item)").
+COST_TRACKING_GROUPS = ("Sales Accounts", "Purchase Accounts")
 STANDARD_COST_CENTRES = ["Operations", "General & Administration"]
 
 
@@ -80,12 +83,15 @@ def _make_cost_centre_xml(company: str, name: str) -> str:
           </COSTCENTRE>""")
 
 
-def _make_cost_centre_flag_xml(company: str, name: str) -> str:
+def _make_cost_centre_flag_xml(company: str, name: str, parent: str) -> str:
     # Turns cost centres on for an existing ledger without changing its other settings.
+    # Stock-item cost allocation is only sent for ledger groups that need it.
+    track = ("            <ISCOSTTRACKINGON>Yes</ISCOSTTRACKINGON>\n"
+             if parent in COST_TRACKING_GROUPS else "")
     return _import_envelope(company, f"""          <LEDGER NAME="{name}" ACTION="Alter">
             <NAME>{name}</NAME>
             <ISCOSTCENTRESON>Yes</ISCOSTCENTRESON>
-          </LEDGER>""")
+{track}          </LEDGER>""")
 
 
 def _make_ledger_xml(company: str, name: str, parent: str) -> str:
@@ -103,11 +109,12 @@ def _make_ledger_xml(company: str, name: str, parent: str) -> str:
       </REQUESTDESC>
       <REQUESTDATA>
         <TALLYMESSAGE xmlns:UDF="TallyUDF">
-          <LEDGER NAME="{name}" RESERVEDNAME="" ACTION="Create" OBJVIEW="Ledger Voucher View">
-            <NAME>{name}</NAME>
-            <PARENT>{parent}</PARENT>
+          <LEDGER NAME="{_xml_esc(name, {chr(34): '&quot;'})}" RESERVEDNAME="" ACTION="Create" OBJVIEW="Ledger Voucher View">
+            <NAME>{_xml_esc(name)}</NAME>
+            <PARENT>{_xml_esc(parent)}</PARENT>
             <ISBILLWISEON>No</ISBILLWISEON>
             <ISCOSTCENTRESON>{'Yes' if parent in CC_ENABLED_GROUPS else 'No'}</ISCOSTCENTRESON>
+            <ISCOSTTRACKINGON>{'Yes' if parent in COST_TRACKING_GROUPS else 'No'}</ISCOSTTRACKINGON>
           </LEDGER>
         </TALLYMESSAGE>
       </REQUESTDATA>
@@ -137,7 +144,11 @@ def _parse_tally_response(xml_text: str) -> tuple[bool, str]:
         altered = int(altered_el.text) if altered_el is not None and altered_el.text else 0
         if created > 0 or altered > 0:
             return True, "created"
-        return True, "exists"
+        ignored_el = root.find(".//IGNORED")
+        if ignored_el is not None and (ignored_el.text or "0").strip() not in ("", "0"):
+            return True, "exists"
+        # Tally answered without creating, altering or ignoring anything: not confirmed
+        return False, "Tally did not confirm the import"
     except ET.ParseError:
         return False, "Invalid XML response from Tally"
 
@@ -207,7 +218,7 @@ async def push_standard_masters(
     for name, parent in STANDARD_LEDGERS:
         if parent in CC_ENABLED_GROUPS and tally_connected:
             try:
-                await route_tally_xml(client, _make_cost_centre_flag_xml(client.tally_company, name))
+                await route_tally_xml(client, _make_cost_centre_flag_xml(client.tally_company, name, parent))
             except Exception as exc:
                 errors.append(f"{name} cost centre flag: {exc}")
 
