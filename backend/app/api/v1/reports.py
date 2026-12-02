@@ -1204,4 +1204,3 @@ async def get_outstanding_invoices(
         "total_outstanding": round(sum(r["outstanding"] for r in rows), 2),
         "count": len(rows),
     }
-    }
