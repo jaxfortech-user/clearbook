@@ -611,6 +611,7 @@ async def get_ageing(
             "totals": _bucket_totals(ap_rows),
             "grand_total": round(sum(r["outstanding"] for r in ap_rows), 2),
         },
+    }
 
 
 # ── Balance Sheet ─────────────────────────────────────────────────────────────
