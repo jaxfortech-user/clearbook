@@ -77,7 +77,6 @@ class TallySettingsUpdate(BaseModel):
     tally_host: Optional[str] = None
     tally_port: Optional[int] = None
     tally_company: Optional[str] = None
-    tally_edu_mode: Optional[bool] = None
     connector_id: Optional[str] = None  # "" unassigns
 
 
@@ -98,7 +97,6 @@ async def get_tally_settings(client_id: str, db: AsyncSession = Depends(get_db))
         "tally_host": client.tally_host or "localhost",
         "tally_port": client.tally_port or 9000,
         "tally_company": client.tally_company or "",
-        "tally_edu_mode": client.tally_edu_mode or False,
         "tally_connector_status": client.tally_connector_status or "not_installed",
         "connector_id": client.connector_id,
         "connector_name": connector.name if connector else None,
@@ -124,8 +122,6 @@ async def update_tally_settings(
         client.tally_port = payload.tally_port
     if payload.tally_company is not None:
         client.tally_company = payload.tally_company
-    if payload.tally_edu_mode is not None:
-        client.tally_edu_mode = payload.tally_edu_mode
     if payload.connector_id is not None:
         if payload.connector_id == "":
             client.connector_id = None

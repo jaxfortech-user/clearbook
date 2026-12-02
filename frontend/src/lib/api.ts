@@ -70,7 +70,6 @@ export interface Client {
   tally_port?: number;
   tally_company?: string;
   tally_connected?: boolean;
-  tally_edu_mode?: boolean;
   tally_last_sync?: string;
   tally_connector_status?: string;
   // Onboarding
@@ -99,7 +98,6 @@ export interface TallyMappingPayload {
   tally_host: string;
   tally_port: number;
   tally_company: string;
-  tally_edu_mode: boolean;
   [key: string]: unknown;
 }
 
@@ -173,7 +171,6 @@ export interface TallySettings {
   tally_host?: string;
   tally_port?: number;
   tally_company?: string;
-  tally_edu_mode?: boolean;
   tally_connector_status?: string;
 }
 

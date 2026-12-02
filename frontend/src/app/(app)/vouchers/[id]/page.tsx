@@ -238,8 +238,7 @@ function VoucherDetailPage() {
         tally_company: tallyConfig.company,
         tally_host: tallyConfig.host,
         tally_port: String(tallyConfig.port),
-        ...(clientRecord?.tally_edu_mode ? { tally_edu_mode: "true" } : {}),
-        ...(repost ? { repost: "true" } : {}),
+...(repost ? { repost: "true" } : {}),
       });
       const res = await fetch(
         `${API}/api/v1/vouchers/${voucher.id}/post-to-tally?${qp}`,

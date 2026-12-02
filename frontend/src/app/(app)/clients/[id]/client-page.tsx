@@ -104,7 +104,6 @@ function ClientDetailInner() {
   const [tallyHost, setTallyHost] = useState("localhost");
   const [tallyPort, setTallyPort] = useState("9000");
   const [tallyCompany, setTallyCompany] = useState("");
-  const [tallyEduMode, setTallyEduMode] = useState(false);
   const [tallySaving, setTallySaving] = useState(false);
   const [tallySaved, setTallySaved] = useState(false);
   const [tallyTesting, setTallyTesting] = useState(false);
@@ -132,7 +131,6 @@ function ClientDetailInner() {
         if (c.tally_host) setTallyHost(c.tally_host);
         if (c.tally_port) setTallyPort(String(c.tally_port));
         if (c.tally_company) setTallyCompany(c.tally_company);
-        if (c.tally_edu_mode) setTallyEduMode(c.tally_edu_mode);
       })
       .catch(e => setClientError(e.message || "Failed to load client"))
       .finally(() => setLoading(false));
@@ -158,7 +156,6 @@ function ClientDetailInner() {
         tally_host: tallyHost.trim() || "localhost",
         tally_port: parseInt(tallyPort) || 9000,
         tally_company: tallyCompany.trim(),
-        tally_edu_mode: tallyEduMode,
       });
       setClient(updated);
       // Masters sync runs on save; show what it did
@@ -774,12 +771,7 @@ function ClientDetailInner() {
                   </div>
                 </div>
 
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
-                  <input type="checkbox" checked={tallyEduMode} onChange={e => setTallyEduMode(e.target.checked)} style={{ width: "14px", height: "14px", cursor: "pointer" }} />
-                  <span style={{ fontSize: "12.5px", color: "#525252" }}>EDU mode (posts vouchers on last day of previous month)</span>
-                </label>
-
-                {tallyError && (
+{tallyError && (
                   <p style={{ fontSize: "12px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fca5a5", padding: "8px 12px", borderRadius: "7px", display: "flex", alignItems: "center", gap: "6px" }}>
                     <AlertCircle size={12} /> {tallyError}
                   </p>

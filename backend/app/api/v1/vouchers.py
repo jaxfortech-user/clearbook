@@ -322,7 +322,6 @@ async def post_voucher_to_tally(
     tally_company: str = Query(...),
     tally_host: str = Query("localhost"),
     tally_port: int = Query(9000),
-    tally_edu_mode: bool = Query(False),
     repost: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
@@ -341,7 +340,7 @@ async def post_voucher_to_tally(
 
     client_result = await db.execute(select(Client).filter(Client.id == v.client_id))
     tally_client_obj = client_result.scalar_one_or_none()
-    tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port, tally_edu_mode, client_obj=tally_client_obj)
+    tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port, client_obj=tally_client_obj)
     if tally_result.get("offline"):
         if repost:
             raise HTTPException(503, "Tally PC is offline. Re-post when it is back online.")
@@ -452,7 +451,7 @@ def _normalize_entries(raw_entries) -> list:
     return normalized
 
 
-async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, edu_mode: bool = False, client_obj=None) -> dict:
+async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, client_obj=None) -> dict:
     try:
         from app.api.v1.tally import _build_voucher_xml, _extract_voucher_number, _ensure_ledgers_via_tunnel, _ensure_stock_items_via_tunnel, _dispatch_payload
         from app.core.tally_routing import route_tally_xml
@@ -463,21 +462,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, ed
 
         stock_items = _normalize_entries(v.stock_items) if getattr(v, "stock_items", None) else []
         invoice_subtype = getattr(v, "invoice_subtype", None) or "accounting_invoice"
-        if edu_mode:
-            import calendar as _cal
-            from datetime import date as _date
-            # EDU mode only accepts 1st or last day of month.
-            # Use last day of PREVIOUS month so it's never a future date
-            # and always safely after the company's Books Beginning From.
-            yr, mo = v.voucher_date.year, v.voucher_date.month
-            if mo == 1:
-                prev_yr, prev_mo = yr - 1, 12
-            else:
-                prev_yr, prev_mo = yr, mo - 1
-            last_day_prev = _cal.monthrange(prev_yr, prev_mo)[1]
-            voucher_date = _date(prev_yr, prev_mo, last_day_prev)
-        else:
-            voucher_date = v.voucher_date
+        voucher_date = v.voucher_date
 
         # Party line carries the bill reference: sales/purchase invoices open a New Ref;
         # credit/debit notes settle the invoice they reverse (Agst Ref).
