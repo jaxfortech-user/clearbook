@@ -2,10 +2,11 @@
 Push standard Tally masters (ledgers, groups) needed by Clearbook vouchers.
 """
 import logging
+import re
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as _xml_esc
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -97,7 +98,10 @@ def _make_cost_centre_flag_xml(company: str, name: str, parent: str) -> str:
 {track}          </LEDGER>""")
 
 
-def _make_ledger_xml(company: str, name: str, parent: str) -> str:
+def _make_ledger_xml(company: str, name: str, parent: str,
+                     trn: str = "", country: str = "") -> str:
+    trn_xml = f"\n            <VATREGISTRATIONNUMBER>{_xml_esc(trn)}</VATREGISTRATIONNUMBER>" if trn else ""
+    country_xml = f"\n            <COUNTRYOFRESIDENCE>{_xml_esc(country)}</COUNTRYOFRESIDENCE>" if country else ""
     return f"""<ENVELOPE>
   <HEADER>
     <TALLYREQUEST>Import Data</TALLYREQUEST>
@@ -117,7 +121,7 @@ def _make_ledger_xml(company: str, name: str, parent: str) -> str:
             <PARENT>{_xml_esc(parent)}</PARENT>
             <ISBILLWISEON>No</ISBILLWISEON>
             <ISCOSTCENTRESON>{'Yes' if parent in CC_ENABLED_GROUPS else 'No'}</ISCOSTCENTRESON>
-            <ISCOSTTRACKINGON>{'Yes' if parent in COST_TRACKING_GROUPS else 'No'}</ISCOSTTRACKINGON>
+            <ISCOSTTRACKINGON>{'Yes' if parent in COST_TRACKING_GROUPS else 'No'}</ISCOSTTRACKINGON>{trn_xml}{country_xml}
           </LEDGER>
         </TALLYMESSAGE>
       </REQUESTDATA>
@@ -257,3 +261,62 @@ async def push_standard_masters(
         "already_exists": already_exists,
         "errors": errors,
     }
+
+
+def _normalise_name(name: str) -> str:
+    """Lowercase, collapse whitespace, strip common suffixes for fuzzy dedup."""
+    n = name.lower().strip()
+    n = re.sub(r"\s+", " ", n)
+    # Strip common legal suffixes
+    for suffix in (" llc", " ltd", " l.l.c", " l.l.c.", " fzco", " fzc", " llc.", " co.", " co"):
+        if n.endswith(suffix):
+            n = n[: -len(suffix)].strip()
+    return n
+
+
+@router.get("/party-dedup")
+async def find_party_duplicates(
+    client_id: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Scan approved vouchers for near-duplicate party ledger names and return candidate groups."""
+    from app.models.voucher import Voucher
+    from app.core.deps import tenant_filter
+
+    tid = tenant_filter(current_user)
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+    )
+    if tid:
+        q = q.where(Voucher.tenant_id == tid)
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    # Collect all unique party names across ledger entries
+    all_names: set[str] = set()
+    for v in vouchers:
+        entries = v.approved_entries or v.ledger_entries or []
+        for e in entries:
+            name = (e.get("ledger_name") or "").strip()
+            if name:
+                all_names.add(name)
+
+    # Group by normalised key
+    groups: dict[str, list[str]] = {}
+    for name in sorted(all_names):
+        key = _normalise_name(name)
+        if key not in groups:
+            groups[key] = []
+        if name not in groups[key]:
+            groups[key].append(name)
+
+    # Return only groups with more than one variant
+    duplicates = [
+        {"canonical": variants[0], "variants": variants, "count": len(variants)}
+        for variants in groups.values()
+        if len(variants) > 1
+    ]
+    duplicates.sort(key=lambda x: -x["count"])
+    return {"client_id": client_id, "duplicate_groups": duplicates, "total": len(duplicates)}

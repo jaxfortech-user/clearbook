@@ -80,6 +80,11 @@ function VoucherDetailPage() {
   const [refSuccess, setRefSuccess] = useState(false);
   const [refError, setRefError] = useState("");
 
+  // Delivery notes / GRN linking
+  const [dnNotes, setDnNotes] = useState<{ delivery_note_no: string; date?: string; notes?: string }[]>([]);
+  const [savingDN, setSavingDN] = useState(false);
+  const [dnError, setDnError] = useState("");
+
   useEffect(() => {
     if (!id) return;
     setLoading(true);
@@ -111,6 +116,14 @@ function VoucherDetailPage() {
           setEntries([emptyEntry(), { ...emptyEntry(), is_debit: false }]);
         }
 
+        // Populate delivery notes
+        if (Array.isArray(voucherData?.delivery_notes) && voucherData.delivery_notes.length) {
+          setDnNotes(voucherData.delivery_notes.map((d: any) => ({
+            delivery_note_no: d.delivery_note_no || "",
+            date: d.date || "",
+            notes: d.notes || "",
+          })));
+        }
         setLoading(false);
       })
       .catch(e => { setError(e.message || "Failed to load voucher"); setLoading(false); });
@@ -270,6 +283,20 @@ function VoucherDetailPage() {
     } finally {
       setPosting(false);
     }
+  }
+
+  async function handleSaveDN() {
+    if (!voucher) return;
+    setSavingDN(true); setDnError("");
+    try {
+      const res = await fetch(`${API}/api/v1/vouchers/${voucher.id}/delivery-notes`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...authH() },
+        body: JSON.stringify({ delivery_notes: dnNotes.filter(d => d.delivery_note_no.trim()) }),
+      });
+      if (!res.ok) { const e = await res.json().catch(() => ({})); setDnError(e?.detail || "Failed to save"); }
+    } catch (e: any) { setDnError(e?.message || "Network error"); }
+    finally { setSavingDN(false); }
   }
 
   // Entry row helpers
@@ -710,6 +737,46 @@ function VoucherDetailPage() {
                 )}
               </div>
             </div>
+
+            {/* Delivery Notes / GRN */}
+            {["sales", "purchase", "Sales", "Purchase"].some(t => (voucher.voucher_type || "").toLowerCase().startsWith(t.toLowerCase())) && (
+              <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "16px 24px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
+                  <div>
+                    <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Delivery Notes / GRN</span>
+                    <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "2px" }}>Link delivery notes or GRN numbers to this invoice</p>
+                  </div>
+                  <button onClick={() => setDnNotes(p => [...p, { delivery_note_no: "", date: "", notes: "" }])}
+                    style={{ height: "30px", padding: "0 12px", background: "#eef0fd", color: "#5266eb", border: "none", borderRadius: "7px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "5px" }}>
+                    <Plus size={12} /> Add
+                  </button>
+                </div>
+                {dnNotes.length === 0 && <p style={{ fontSize: "12px", color: "#a3a3a3" }}>No delivery notes linked yet.</p>}
+                {dnNotes.map((dn, i) => (
+                  <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 130px 1fr 32px", gap: "6px", marginBottom: "6px", alignItems: "center" }}>
+                    <input value={dn.delivery_note_no} onChange={e => setDnNotes(p => p.map((d, j) => j === i ? { ...d, delivery_note_no: e.target.value } : d))}
+                      placeholder="DN / GRN number" style={{ height: "32px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", outline: "none" }} />
+                    <input type="date" value={dn.date || ""} onChange={e => setDnNotes(p => p.map((d, j) => j === i ? { ...d, date: e.target.value } : d))}
+                      style={{ height: "32px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", outline: "none" }} />
+                    <input value={dn.notes || ""} onChange={e => setDnNotes(p => p.map((d, j) => j === i ? { ...d, notes: e.target.value } : d))}
+                      placeholder="Notes (optional)" style={{ height: "32px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", outline: "none" }} />
+                    <button onClick={() => setDnNotes(p => p.filter((_, j) => j !== i))}
+                      style={{ width: "32px", height: "32px", display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", cursor: "pointer", color: "#a3a3a3" }}>
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+                {dnNotes.length > 0 && (
+                  <div style={{ marginTop: "8px", display: "flex", gap: "8px", alignItems: "center" }}>
+                    <button onClick={handleSaveDN} disabled={savingDN}
+                      style={{ height: "30px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)", opacity: savingDN ? 0.6 : 1 }}>
+                      {savingDN ? "Saving…" : "Save"}
+                    </button>
+                    {dnError && <span style={{ fontSize: "12px", color: "#dc2626" }}>{dnError}</span>}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Source document link */}
             {(voucher.document_id || voucher.source_document_id) && (

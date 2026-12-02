@@ -770,18 +770,27 @@ def _ensure_ledgers_exist_async_wrapper(company, client, entries, voucher_type):
             raise RuntimeError(f"Error creating ledger '{ledger_name}': {str(e)}")
     return created
 
-async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type):
-    """Create any ledger the voucher uses that Tally doesn't have yet. Raises if one can't be created."""
+async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type, party_data: dict | None = None):
+    """Create any ledger the voucher uses that Tally doesn't have yet. Raises if one can't be created.
+    party_data: optional dict with vendor_name/vendor_trn/buyer_name/buyer_trn for TRN passthrough."""
     from app.core.tally_routing import route_tally_xml
     created = []
     failed = []
+    # Build TRN lookup: ledger_name -> trn
+    _trn_map: dict[str, str] = {}
+    if party_data:
+        if party_data.get("vendor_name") and party_data.get("vendor_trn"):
+            _trn_map[party_data["vendor_name"].strip().lower()] = party_data["vendor_trn"]
+        if party_data.get("buyer_name") and party_data.get("buyer_trn"):
+            _trn_map[party_data["buyer_name"].strip().lower()] = party_data["buyer_trn"]
     for entry in entries:
         ledger_name = entry.get("ledger_name", "").strip()
         if not ledger_name:
             continue
         is_debit = entry.get("is_debit", True)
         under_group = _guess_ledger_group(ledger_name, is_debit, voucher_type)
-        xml = _create_ledger_xml(company, ledger_name, under_group)
+        trn = _trn_map.get(ledger_name.lower(), "")
+        xml = _create_ledger_xml(company, ledger_name, under_group, trn=trn)
         try:
             response = await route_tally_xml(client_obj, xml)
         except ConnectionError:

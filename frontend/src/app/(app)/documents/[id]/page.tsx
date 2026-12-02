@@ -474,7 +474,8 @@ function DocumentDetailPage() {
                   <option value="our_credit_note">Our credit note (to customer)</option>
                   <option value="supplier_credit_note">Supplier credit note</option>
                   <option value="our_receipt_voucher">Receipt (customer paid us)</option>
-                  <option value="our_payment_voucher">Payment or cash voucher (we paid)</option>
+                  <option value="our_payment_voucher">Payment voucher (we paid, via bank)</option>
+                  <option value="cash_payment_voucher">Cash payment voucher (we paid, cash)</option>
                 </select>
                 <Button
                   size="sm"

@@ -507,7 +507,8 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, cl
             )
         pass
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
-        await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment")
+        _party_data = (v.extracted_data or {}) if hasattr(v, "extracted_data") and v.extracted_data else None
+        await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment", party_data=_party_data)
         if stock_items:
             _, failed_items = await _ensure_stock_items_via_tunnel(company, _effective_client, stock_items)
             if failed_items:
