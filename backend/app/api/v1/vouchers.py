@@ -383,7 +383,7 @@ async def check_duplicate_invoice(db: AsyncSession, client_id: str, invoice_numb
         .filter(
             Voucher.client_id == client_id,
             Voucher.narration.ilike(f"%{invoice_number}%"),
-            Voucher.status != "rejected",
+            Voucher.status.notin_(["rejected", "cancelled_in_tally"]),
         )
         .limit(1)
     )
@@ -1127,3 +1127,29 @@ async def delete_draft_voucher(voucher_id: str, db: AsyncSession = Depends(get_d
     await db.delete(v)
     await db.commit()
     return {"deleted": voucher_id}
+
+
+@router.post("/{voucher_id}/mark-cancelled-in-tally")
+async def mark_cancelled_in_tally(
+    voucher_id: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Use after cancelling the voucher in Tally. The document can then be posted again."""
+    tid = tenant_filter(user)
+    v = (await db.execute(select(Voucher).filter(Voucher.id == voucher_id))).scalar_one_or_none()
+    if not v or (tid and v.tenant_id != tid):
+        raise HTTPException(404, "Voucher not found")
+    if v.status not in ("synced_to_tally", "posted_to_tally"):
+        raise HTTPException(400, "Only a voucher posted to Tally can be marked cancelled in Tally")
+    old_status = v.status
+    v.status = "cancelled_in_tally"
+    if v.document_id:
+        doc = (await db.execute(select(Document).filter(Document.id == v.document_id))).scalar_one_or_none()
+        if doc and doc.status == "voucher_created":
+            doc.status = "extracted"
+    await audit_log(db, "voucher", v.id, "cancelled_in_tally", client_id=v.client_id,
+                    actor=getattr(user, "email", None),
+                    details={"previous_status": old_status, "reference": v.bill_ref or ""})
+    await db.commit()
+    return {"id": v.id, "status": v.status}

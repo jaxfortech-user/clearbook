@@ -564,7 +564,7 @@ async def create_voucher_from_document(
         details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
         raise HTTPException(400, f"TRN needs review before creating a voucher: {details}")
 
-    if "credit" in str(suggestion.get("voucher_type", "")).lower() and not (doc.extracted_data or {}).get("reference_invoice_number"):
+    if doc.declared_side in ("our_credit_note", "supplier_credit_note") and not (doc.extracted_data or {}).get("reference_invoice_number"):
         raise HTTPException(422, "This credit note has no referenced invoice. Correct the invoice number it refers to before creating the voucher.")
 
     # Duplicate detection: check if a voucher for this invoice number already exists

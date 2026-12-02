@@ -364,7 +364,10 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     # Bank/cash account for payment and receipt vouchers
     _src = str(extracted_data.get("source_text") or "")
     _is_cash = bool(re.search(r"\bmode\s*:?\s*cash\b", _src, re.I)) or "cash" in str(extracted_data.get("payment_method") or "").lower()
-    bank_account = "Cash" if _is_cash else (extracted_data.get("bank_account") or "Sample National Bank (TEST)")
+    _ba = str(extracted_data.get("bank_account") or "").strip()
+    if _BANK_REF_RE.fullmatch(_ba):  # a transaction reference, not a bank ledger
+        _ba = ""
+    bank_account = "Cash" if _is_cash else (_ba or "Sample National Bank (TEST)")
     settles = str(extracted_data.get("settles_invoice_number") or "").strip()
     if not settles and doc_type in ("receipt", "payment_voucher"):
         # Fallback: the model sometimes misses the settled bill. Read it from the document text.
@@ -775,3 +778,7 @@ def _courier_ledger(data) -> str | None:
     if "courier" in text.lower():
         return COURIER_LEDGER
     return None
+
+
+# Statement transaction IDs such as IBT-88577 are references, never bank ledger names.
+_BANK_REF_RE = re.compile(r"[A-Z]{2,5}-?\d{3,}")
