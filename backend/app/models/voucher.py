@@ -27,6 +27,7 @@ class Voucher(Base):
     approved_entries: Mapped[dict] = mapped_column(JSON, nullable=True)
     approved_by: Mapped[str] = mapped_column(String(255), nullable=True)
     approved_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
     rejection_reason: Mapped[str] = mapped_column(Text, nullable=True)
     tally_voucher_id: Mapped[str] = mapped_column(String(100), nullable=True)
     tally_company: Mapped[str] = mapped_column(String(255), nullable=True)

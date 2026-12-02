@@ -38,6 +38,8 @@ STANDARD_LEDGERS = [
     ("Discount Received",         "Indirect Incomes"),
     ("Other Income",              "Indirect Incomes"),
     ("Other Expenses",            "Indirect Expenses"),
+    ("Bank Charges",              "Indirect Expenses"),
+    ("Bank Interest Received",    "Indirect Incomes"),
     # Bank / cash (generic — clients may rename)
     ("Cash",                      "Cash-in-Hand"),
     ("Bank Account",              "Bank Accounts"),

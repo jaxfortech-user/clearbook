@@ -36,7 +36,10 @@ _STANDARD_LEDGER_SEEDS = [
     ("Discount Received",              "Discount Received",              "Indirect Incomes"),
     ("Other Income",                   "Other Income",                   "Indirect Incomes"),
     ("Other Expenses",                 "Other Expenses",                 "Indirect Expenses"),
+    ("Bank Charges",                   "Bank Charges",                   "Indirect Expenses"),
+    ("Bank Interest Received",         "Bank Interest Received",         "Indirect Incomes"),
     ("Cash",                           "Cash",                           "Cash-in-Hand"),
+    ("Bank Account",                   "Bank Account",                   "Bank Accounts"),
 ]
 
 
@@ -606,7 +609,10 @@ def _guess_ledger_group(ledger_name: str, is_debit: bool, voucher_type: str) -> 
     return "Sundry Debtors" if is_debit else "Sundry Creditors"
 
 
-def _create_ledger_xml(company: str, ledger_name: str, under_group: str) -> str:
+def _create_ledger_xml(company: str, ledger_name: str, under_group: str,
+                        trn: str = "", country: str = "") -> str:
+    trn_xml = f"\n          <VATREGISTRATIONNUMBER>{_xml_escape(trn)}</VATREGISTRATIONNUMBER>" if trn else ""
+    country_xml = f"\n          <COUNTRYOFRESIDENCE>{_xml_escape(country)}</COUNTRYOFRESIDENCE>" if country else ""
     return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
   <BODY><IMPORTDATA>
@@ -618,7 +624,7 @@ def _create_ledger_xml(company: str, ledger_name: str, under_group: str) -> str:
       <TALLYMESSAGE xmlns:UDF="TallyUDF">
         <LEDGER NAME="{_xml_escape(ledger_name)}" ACTION="Create" RESERVED="No">
           <NAME>{_xml_escape(ledger_name)}</NAME>
-          <PARENT>{_xml_escape(under_group)}</PARENT>
+          <PARENT>{_xml_escape(under_group)}</PARENT>{trn_xml}{country_xml}
         </LEDGER>
       </TALLYMESSAGE>
     </REQUESTDATA>

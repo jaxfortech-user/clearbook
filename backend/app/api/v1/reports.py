@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.core.database import get_db
 from app.core.tally_routing import route_tally_xml
 from app.models.client import Client
+from app.models.voucher import Voucher
 
 router = APIRouter()
 
@@ -260,3 +261,102 @@ async def get_tally_report(
         demo = DEMO_PL if report_type == "profit_loss" else DEMO_TRIAL_BALANCE
         return {**demo, "client_id": client_id, "client_name": client.name,
                 "source": "demo", "tally_error": str(e)}
+
+
+@router.get("/vat")
+async def get_vat_workings(
+    client_id: str = Query(...),
+    from_date: str = Query(None),
+    to_date: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """VAT workings: sum Output VAT 5% and Input VAT 5% ledger lines from approved/synced vouchers."""
+    today = date.today()
+    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
+    _to = date.fromisoformat(to_date or today.isoformat())
+
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.voucher_date >= _from,
+        Voucher.voucher_date <= _to,
+    )
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    output_vat = 0.0
+    input_vat = 0.0
+    output_entries: list = []
+    input_entries: list = []
+
+    for v in vouchers:
+        entries = v.approved_entries or v.ledger_entries or []
+        for e in entries:
+            name_lower = (e.get("ledger_name") or "").lower()
+            amount = float(e.get("amount") or 0)
+            row = {
+                "voucher_id": v.id,
+                "voucher_type": v.voucher_type,
+                "voucher_date": str(v.voucher_date),
+                "narration": v.narration,
+                "ledger": e.get("ledger_name"),
+                "amount": round(amount, 2),
+            }
+            if "output vat" in name_lower:
+                output_vat += amount
+                output_entries.append(row)
+            elif "input vat" in name_lower:
+                input_vat += amount
+                input_entries.append(row)
+
+    return {
+        "client_id": client_id,
+        "from_date": str(_from),
+        "to_date": str(_to),
+        "output_vat": round(output_vat, 2),
+        "input_vat": round(input_vat, 2),
+        "net_vat_payable": round(output_vat - input_vat, 2),
+        "output_entries": output_entries,
+        "input_entries": input_entries,
+        "voucher_count": len(vouchers),
+    }
+
+
+@router.get("/stock")
+async def get_stock_on_hand(
+    client_id: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Aggregate stock items from approved purchase vouchers to show approximate stock on hand."""
+    q = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.voucher_type.in_(["purchase_invoice", "Purchase"]),
+        Voucher.status.in_(["approved", "synced_to_tally"]),
+    )
+    result = await db.execute(q)
+    vouchers = result.scalars().all()
+
+    stock: dict[str, dict] = {}
+    for v in vouchers:
+        items = v.stock_items or []
+        for item in items:
+            name = (item.get("item_name") or item.get("description") or "").strip()
+            if not name:
+                continue
+            qty = float(item.get("quantity") or item.get("qty") or 0)
+            unit = (item.get("unit") or item.get("uom") or "Nos").strip()
+            value = float(item.get("total") or item.get("amount") or 0)
+            if name not in stock:
+                stock[name] = {"item_name": name, "unit": unit, "qty": 0, "value": 0.0}
+            stock[name]["qty"] += qty
+            stock[name]["value"] += value
+
+    items_list = sorted(stock.values(), key=lambda x: -x["value"])
+    total_value = sum(i["value"] for i in items_list)
+    return {
+        "client_id": client_id,
+        "items": [{**i, "qty": round(i["qty"], 3), "value": round(i["value"], 2)} for i in items_list],
+        "total_value": round(total_value, 2),
+        "source": "clearbook_vouchers",
+        "note": "Approximate — based on purchase voucher stock items; does not account for sales or adjustments",
+    }

@@ -186,6 +186,7 @@ async def create_voucher(
         amount=req.amount,
         tax_amount=req.tax_amount,
         ledger_entries=auto_entries or None,
+        created_by=getattr(user, "email", None) or getattr(user, "username", None),
         status="draft",
     )
     db.add(v)
@@ -209,6 +210,17 @@ async def approve_voucher(
         raise HTTPException(404, "Voucher not found")
     if v.status not in ("pending_approval", "draft"):
         raise HTTPException(400, f"Cannot approve a voucher with status '{v.status}'")
+
+    # Maker-checker: the approver must differ from the creator
+    approver = (req.approved_by or "").strip()
+    if approver and v.created_by and approver == v.created_by:
+        raise HTTPException(400, "The approver must be different from the person who created this voucher (maker-checker rule).")
+
+    # Period lock: block approvals for vouchers in a locked period
+    _cl_check = (await db.execute(select(Client).filter(Client.id == v.client_id))).scalar_one_or_none()
+    if _cl_check and _cl_check.period_locked_until and v.voucher_date <= _cl_check.period_locked_until:
+        raise HTTPException(400, f"The period up to {_cl_check.period_locked_until} is locked. No new approvals are allowed for that period.")
+
     _bank_msg = await _check_bank_statement_match(db, v)
     if _bank_msg:
         raise HTTPException(400, _bank_msg)

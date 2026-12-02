@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
-from typing import List
+from typing import List, Optional
 import uuid
-from datetime import datetime
+from datetime import datetime, date
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, tenant_filter
@@ -36,6 +36,7 @@ def _client_to_dict(c: Client) -> dict:
         "tally_last_sync": c.tally_last_sync.isoformat() if c.tally_last_sync else None,
         "tally_connected": bool(c.tally_company),
         "opening_balances_posted_at": c.opening_balances_posted_at.isoformat() if c.opening_balances_posted_at else None,
+        "period_locked_until": c.period_locked_until.isoformat() if getattr(c, "period_locked_until", None) else None,
         "is_active": c.is_active,
         "status": "active" if c.is_active else "inactive",
         "docs": 0,
@@ -199,6 +200,35 @@ async def delete_client(
             pass  # S3 cleanup failure doesn't roll back the already-committed deletion
 
     return {"message": "Client and all related data deleted", "id": client_id, "files_deleted": len(s3_keys)}
+
+
+@router.post("/{client_id}/period-lock")
+async def set_period_lock(
+    client_id: str,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Lock or unlock the accounting period. locked_until=null removes the lock."""
+    result = await db.execute(select(Client).where(Client.id == client_id))
+    client = result.scalar_one_or_none()
+    if not client:
+        raise HTTPException(404, "Client not found")
+    locked_until_raw = payload.get("locked_until")
+    if locked_until_raw:
+        try:
+            client.period_locked_until = date.fromisoformat(locked_until_raw)
+        except ValueError:
+            raise HTTPException(400, "locked_until must be YYYY-MM-DD")
+    else:
+        client.period_locked_until = None
+    client.updated_at = datetime.utcnow()
+    await db.commit()
+    return {
+        "client_id": client_id,
+        "period_locked_until": client.period_locked_until.isoformat() if client.period_locked_until else None,
+        "message": f"Period locked until {client.period_locked_until}" if client.period_locked_until else "Period lock removed",
+    }
 
 
 @router.post("/{client_id}/test-tally-connection")

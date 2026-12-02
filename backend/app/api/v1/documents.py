@@ -354,17 +354,41 @@ def _digits(value) -> str:
 
 def _apply_declared_side(doc, client_row) -> dict:
     """Return the extracted data with the side the user declared.
-    The side and the counterparty come from the document's own text layer (party_resolution),
-    checked against our TRN. The model's vendor/buyer labels are only a cross-check."""
+    For invoices/credit notes, the side and counterparty are verified from the PDF text layer
+    (party_resolution) against our TRN.
+    For receipts/payments, TRNs are not required — the AI-extracted party name is used directly."""
     side = doc.declared_side
     if side not in DECLARED_SIDES:
         raise HTTPException(400, "Choose what this document is (our sales invoice, supplier invoice or credit note) before creating a voucher.")
-    if not client_row or not client_row.trn:
-        raise HTTPException(400, "Set the client's TRN before creating a voucher.")
     doc_type, role = DECLARED_SIDES[side]
     data = dict(doc.extracted_data or {})
-    data["document_type"] = doc_type  # the declared side decides the voucher branch
-    own_name = client_row.tally_company or client_row.name
+    data["document_type"] = doc_type
+    own_name = (client_row.tally_company or client_row.name) if client_row else None
+
+    # Receipts and payments often carry no TRNs — skip TRN resolution and use AI-extracted names
+    if side in ("our_receipt_voucher", "our_payment_voucher"):
+        if side == "our_receipt_voucher":
+            # We receive payment from a customer: counterparty is the buyer
+            counterparty = (data.get("buyer_name") or data.get("vendor_name") or "").strip()
+            if counterparty and own_name and counterparty.lower() == own_name.lower():
+                # AI labelled us as buyer; try vendor slot
+                counterparty = (data.get("vendor_name") or "").strip()
+            if not counterparty:
+                raise HTTPException(422, "Could not determine the customer name from this receipt. Set the buyer name in the extracted data and try again.")
+            data["vendor_name"], data["buyer_name"] = own_name, counterparty
+        else:
+            # We pay a supplier: counterparty is the vendor
+            counterparty = (data.get("vendor_name") or data.get("buyer_name") or "").strip()
+            if counterparty and own_name and counterparty.lower() == own_name.lower():
+                counterparty = (data.get("buyer_name") or "").strip()
+            if not counterparty:
+                raise HTTPException(422, "Could not determine the supplier name from this payment. Set the vendor name in the extracted data and try again.")
+            data["vendor_name"], data["buyer_name"] = counterparty, own_name
+        return data
+
+    # Invoices and credit notes require TRN validation
+    if not client_row or not client_row.trn:
+        raise HTTPException(400, "Set the client's TRN before creating a voucher.")
     resolved = resolve_side(data.get("source_text") or "", client_row.trn)
     if not resolved.get("role"):
         raise HTTPException(422, f"Could not read our side from this document's text ({resolved.get('reason')}). Correct the TRNs below and try again.")
@@ -381,7 +405,6 @@ def _apply_declared_side(doc, client_row) -> dict:
         data["vendor_name"], data["buyer_name"] = counterparty, own_name
         data["vendor_trn"], data["buyer_trn"] = resolved["counterparty_trn"], client_row.trn
     data["party_resolution"] = resolved
-    data["document_type"] = doc_type
     return data
 
 
@@ -390,6 +413,9 @@ def _write_back_resolution(doc, client_row) -> bool:
     Only when the text layer agrees with the declared side. Fields a reviewer corrected are never
     overwritten. The model's original values are kept under model_values. Returns True when written."""
     if not doc.declared_side or doc.declared_side not in DECLARED_SIDES:
+        return False
+    # Receipts and payments don't use TRN resolution — their party names come from AI extraction
+    if doc.declared_side in ("our_receipt_voucher", "our_payment_voucher"):
         return False
     if not client_row or not client_row.trn or not doc.extracted_data:
         return False
@@ -617,6 +643,7 @@ async def create_voucher_from_document(
         stock_items=suggestion.get("stock_items") or [],
         party_name=extracted.get("vendor_name") or extracted.get("buyer_name"),
         party_address=extracted.get("vendor_address") or extracted.get("buyer_address"),
+        created_by=getattr(user, "email", None) or getattr(user, "username", None),
         bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
                   if suggestion.get("voucher_type") in ("Receipt", "Payment") else ((doc.extracted_data or {}).get("reference_invoice_number") if "credit" in str(suggestion.get("voucher_type", "")).lower() else invoice_number)) or None,
         dispatch_details=extracted.get("dispatch_details"),
@@ -690,6 +717,9 @@ _LEDGER_GROUP_MAP: dict[str, str] = {
     # Expenses / depreciation
     "Depreciation":          "Indirect Expenses",
     "Accumulated Depreciation": "Fixed Assets",
+    "Bank Charges":          "Indirect Expenses",
+    "Bank Interest Received":"Indirect Incomes",
+    "Bank Interest":         "Indirect Incomes",
     # Liabilities / assets
     "Suspense Account":      "Suspense A/c",
 }
@@ -700,6 +730,8 @@ def _guess_group(name: str, is_debit: bool) -> str:
     # Bank keywords check first (before map lookup)
     if any(k in name_lower for k in ("nbd", "enbd", "fab", "adcb", "mashreq", "hsbc", "emirates nbd", "current account", "savings account")):
         return "Bank Accounts"
+    if "bank charges" in name_lower or "bank interest" in name_lower:
+        return "Indirect Expenses" if "charge" in name_lower else "Indirect Incomes"
     if "bank" in name_lower:
         return "Bank Accounts"
     for key, grp in _LEDGER_GROUP_MAP.items():
