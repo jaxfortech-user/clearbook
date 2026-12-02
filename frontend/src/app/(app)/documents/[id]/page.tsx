@@ -186,6 +186,10 @@ function DocumentDetailPage() {
   const [showClientPicker, setShowClientPicker] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reextracting, setReextracting] = useState(false);
+  const [expenseLedger, setExpenseLedger] = useState("");
+  const [savingLedger, setSavingLedger] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
+  const [ledgerSaved, setLedgerSaved] = useState(false);
 
   useEffect(() => {
     fetchJson<{ id: string; name: string }[]>(`${API}/api/v1/clients/`)
@@ -279,6 +283,53 @@ function DocumentDetailPage() {
   const confidence = doc?.confidence_score ?? doc?.confidence ?? 0;
   const extracted = doc?.extracted_data;
   const transactions = extracted?.transactions ?? extracted?.line_items ?? [];
+
+  // Supplier key used by the backend: TRN digits when known, otherwise the normalised name.
+  const supplierKey = (name: string, trn: string) => {
+    const digits = trn.replace(/\D/g, "");
+    return digits ? `trn:${digits}` : `name:${name.toLowerCase().split(/\s+/).filter(Boolean).join(" ")}`;
+  };
+  const supplierName = String(doc?.extracted_data?.vendor_name ?? "");
+  const supplierTrn = String(doc?.extracted_data?.vendor_trn ?? "");
+
+  // Pre-fill the saved ledger for this supplier, if one was chosen before.
+  useEffect(() => {
+    if (!doc?.client_id || !supplierName) return;
+    fetchJson<{ vendor_key: string; expense_ledger: string }[]>(
+      `${API}/api/v1/documents/vendor-defaults/${doc.client_id}`
+    )
+      .then(rows => {
+        const key = supplierKey(supplierName, supplierTrn);
+        const match = rows.find(r => r.vendor_key === key);
+        setExpenseLedger(match?.expense_ledger ?? "");
+      })
+      .catch(() => setExpenseLedger(""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc?.client_id, supplierName, supplierTrn]);
+
+  const handleSaveLedger = async () => {
+    if (!doc?.client_id || !expenseLedger.trim()) return;
+    setSavingLedger(true);
+    setLedgerError(null);
+    setLedgerSaved(false);
+    try {
+      await fetchJson(`${API}/api/v1/documents/vendor-defaults/${doc.client_id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          vendor_name: supplierName,
+          vendor_trn: supplierTrn || null,
+          expense_ledger: expenseLedger.trim(),
+          cost_centre: null,
+        }),
+      });
+      setLedgerSaved(true);
+    } catch (e: unknown) {
+      setLedgerError(e instanceof Error ? e.message : "Could not save");
+    } finally {
+      setSavingLedger(false);
+    }
+  };
 
   const handleSaveSide = async () => {
     if (!doc || !declaredSide) return;
@@ -422,6 +473,8 @@ function DocumentDetailPage() {
                   <option value="supplier_invoice">Supplier invoice</option>
                   <option value="our_credit_note">Our credit note (to customer)</option>
                   <option value="supplier_credit_note">Supplier credit note</option>
+                  <option value="our_receipt_voucher">Receipt (customer paid us)</option>
+                  <option value="our_payment_voucher">Payment or cash voucher (we paid)</option>
                 </select>
                 <Button
                   size="sm"
@@ -432,6 +485,26 @@ function DocumentDetailPage() {
                   {savingSide ? "Saving…" : "Save"}
                 </Button>
                 {sideError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{sideError}</span>}
+              </div>
+            )}
+            {canCreateVoucher && doc?.declared_side === "supplier_invoice" && supplierName && (
+              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <input
+                  value={expenseLedger}
+                  onChange={e => { setExpenseLedger(e.target.value); setLedgerSaved(false); }}
+                  placeholder="Expense ledger for this supplier"
+                  title="Tally expense ledger used for this supplier's invoices. Saved once, reused next time."
+                  style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", width: "240px", background: "#ffffff" }}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={savingLedger || !expenseLedger.trim()}
+                  onClick={handleSaveLedger}
+                >
+                  {savingLedger ? "Saving…" : ledgerSaved ? "Saved" : "Save ledger"}
+                </Button>
+                {ledgerError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{ledgerError}</span>}
               </div>
             )}
             {canCreateVoucher && (
