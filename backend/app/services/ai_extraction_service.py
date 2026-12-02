@@ -400,8 +400,10 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     if doc_type == "payment_voucher":
         # Money PAID OUT to a supplier/payee FROM our bank account
         # Dr Supplier/Payee (reduces payable), Cr Bank Account (asset decreases)
+        # vendor_name holds the payee; buyer_name is us (the payer)
+        payee = extracted_data.get("vendor_name") or vendor
         entries = [
-            {"ledger_name": extracted_data.get("buyer_name") or vendor, "is_debit": True, "amount": round(total, 2), "notes": "Payment to payee", "bill_ref": settles},
+            {"ledger_name": payee, "is_debit": True, "amount": round(total, 2), "notes": "Payment to payee", "bill_ref": settles},
             {"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Bank payment"},
         ]
         return {

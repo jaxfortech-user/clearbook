@@ -585,10 +585,12 @@ async def create_voucher_from_document(
         raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     _write_back_resolution(doc, client_row)
-    trn_flags = doc.extracted_data.get("trn_review") or []
-    if trn_flags:
-        details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
-        raise HTTPException(400, f"TRN needs review before creating a voucher: {details}")
+    # Receipts and payments don't carry TRNs — skip the TRN flag gate for those types
+    if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher"):
+        trn_flags = doc.extracted_data.get("trn_review") or []
+        if trn_flags:
+            details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
+            raise HTTPException(400, f"TRN needs review before creating a voucher: {details}")
 
     if doc.declared_side in ("our_credit_note", "supplier_credit_note") and not (doc.extracted_data or {}).get("reference_invoice_number"):
         raise HTTPException(422, "This credit note has no referenced invoice. Correct the invoice number it refers to before creating the voucher.")
