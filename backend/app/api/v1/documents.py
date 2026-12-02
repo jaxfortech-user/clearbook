@@ -351,6 +351,8 @@ DECLARED_SIDES = {
     "bank_charges_voucher": ("bank_charges_voucher", "buyer"),
     # Bank interest credited to the account (no VAT)
     "bank_interest_received_voucher": ("bank_interest_received_voucher", "issuer"),
+    # Manual journal: opening balances, VAT payable settlement, depreciation, stock adjustments
+    "journal_voucher": ("journal_voucher", "issuer"),
 }
 
 
@@ -371,9 +373,9 @@ def _apply_declared_side(doc, client_row) -> dict:
     data["document_type"] = doc_type
     own_name = (client_row.tally_company or client_row.name) if client_row else None
 
-    # Receipts, payments, cash payments and bank transactions carry no TRNs — skip TRN resolution
+    # Receipts, payments, cash payments, bank transactions and journal vouchers carry no TRNs
     if side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
-                "bank_charges_voucher", "bank_interest_received_voucher"):
+                "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher"):
         if side in ("our_receipt_voucher", "bank_interest_received_voucher"):
             # We receive payment from a customer or interest from the bank: counterparty is the payer
             counterparty = (data.get("buyer_name") or data.get("vendor_name") or "").strip()
@@ -394,6 +396,10 @@ def _apply_declared_side(doc, client_row) -> dict:
             if not counterparty:
                 counterparty = "Sample National Bank (TEST)"
             data["vendor_name"], data["buyer_name"] = counterparty, own_name
+        elif side == "journal_voucher":
+            # Internal journal: no counterparty; entries are built from line items by the AI service
+            data["vendor_name"] = own_name
+            data["buyer_name"] = own_name
         else:
             # We pay a supplier (bank or cash): counterparty is the vendor
             counterparty = (data.get("vendor_name") or data.get("buyer_name") or "").strip()
@@ -435,9 +441,9 @@ def _write_back_resolution(doc, client_row) -> bool:
     overwritten. The model's original values are kept under model_values. Returns True when written."""
     if not doc.declared_side or doc.declared_side not in DECLARED_SIDES:
         return False
-    # Receipts, payments, cash payments and bank transactions don't use TRN resolution
+    # Receipts, payments, bank transactions and journal vouchers don't use TRN resolution
     if doc.declared_side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
-                             "bank_charges_voucher", "bank_interest_received_voucher"):
+                             "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher"):
         return False
     if not client_row or not client_row.trn or not doc.extracted_data:
         return False
@@ -607,9 +613,9 @@ async def create_voucher_from_document(
         raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     _write_back_resolution(doc, client_row)
-    # Receipts, payments and bank transactions don't carry TRNs — skip the TRN flag gate for those types
+    # Receipts, payments, bank transactions and journal vouchers don't carry TRNs
     if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
-                                 "bank_charges_voucher", "bank_interest_received_voucher"):
+                                 "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher"):
         trn_flags = doc.extracted_data.get("trn_review") or []
         if trn_flags:
             details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)

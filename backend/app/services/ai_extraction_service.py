@@ -480,22 +480,46 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         }
 
     if doc_type == "journal_voucher":
-        # Internal journal Ã¢â‚¬â€ try to build meaningful entries from line items
+        # Internal journal -- detect common types from narration, then fall back to line items
+        narration_lower = narration.lower()
         entries = []
-        if line_items:
-            for li in line_items:
+
+        if any(k in narration_lower for k in ("vat payable", "vat payment", "fta payment", "tax payable")):
+            entries = [
+                {"ledger_name": "VAT Payable", "is_debit": True, "amount": round(total, 2), "notes": "VAT payable settled"},
+                {"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Payment to FTA"},
+            ]
+        elif any(k in narration_lower for k in ("closing stock", "stock adjustment", "inventory adjustment")):
+            entries = [
+                {"ledger_name": "Closing Stock", "is_debit": True, "amount": round(total, 2), "notes": "Closing stock value"},
+                {"ledger_name": "Trading Account", "is_debit": False, "amount": round(total, 2), "notes": "Closing stock credit"},
+            ]
+        elif any(k in narration_lower for k in ("depreciation", "amortisation", "amortization")):
+            entries = [
+                {"ledger_name": "Depreciation", "is_debit": True, "amount": round(total, 2), "notes": "Depreciation expense"},
+                {"ledger_name": "Accumulated Depreciation", "is_debit": False, "amount": round(total, 2), "notes": "Accumulated depreciation"},
+            ]
+        elif any(k in narration_lower for k in ("opening balance", "opening entry", "trial balance")):
+            if line_items:
+                for li in line_items:
+                    desc = li.get("description") or "Account"
+                    amt = float(li.get("amount") or 0)
+                    if amt == 0:
+                        continue
+                    entries.append({"ledger_name": desc, "is_debit": amt >= 0, "amount": round(abs(amt), 2)})
+
+        if not entries and line_items:
+            for i, li in enumerate(line_items):
                 desc = li.get("description") or "Account"
                 amt = float(li.get("amount") or 0)
                 if amt == 0:
                     continue
-                # Simple heuristic: first entry debit, rest credit
-                is_dr = len(entries) == 0
-                entries.append({"ledger_name": desc, "is_debit": is_dr, "amount": round(amt, 2)})
+                entries.append({"ledger_name": desc, "is_debit": i % 2 == 0, "amount": round(abs(amt), 2)})
+
         if not entries:
-            # Depreciation fallback
             entries = [
-                {"ledger_name": "Depreciation", "is_debit": True, "amount": round(total, 2), "notes": "Depreciation expense"},
-                {"ledger_name": "Accumulated Depreciation", "is_debit": False, "amount": round(total, 2), "notes": "Accumulated depreciation"},
+                {"ledger_name": "Journal Debit Account", "is_debit": True, "amount": round(total, 2), "notes": "Edit ledger name"},
+                {"ledger_name": "Journal Credit Account", "is_debit": False, "amount": round(total, 2), "notes": "Edit ledger name"},
             ]
         return {
             "voucher_type": "Journal",

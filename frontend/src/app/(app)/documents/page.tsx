@@ -18,7 +18,7 @@ function docName(doc: import("@/lib/api").Document) {
   return doc.file_name ?? doc.name ?? "—";
 }
 function docType(doc: import("@/lib/api").Document) {
-  const DECLARED_LABEL: Record<string, string> = { our_sales_invoice: "Sales invoice", supplier_invoice: "Purchase invoice", our_credit_note: "Sales credit note", supplier_credit_note: "Purchase credit note", our_receipt_voucher: "Receipt", our_payment_voucher: "Payment", cash_payment_voucher: "Cash payment", bank_charges_voucher: "Bank charges", bank_interest_received_voucher: "Bank interest" };
+  const DECLARED_LABEL: Record<string, string> = { our_sales_invoice: "Sales invoice", supplier_invoice: "Purchase invoice", our_credit_note: "Sales credit note", supplier_credit_note: "Purchase credit note", our_receipt_voucher: "Receipt", our_payment_voucher: "Payment", cash_payment_voucher: "Cash payment", bank_charges_voucher: "Bank charges", bank_interest_received_voucher: "Bank interest", journal_voucher: "Journal" };
   if (doc.declared_side && DECLARED_LABEL[doc.declared_side]) return DECLARED_LABEL[doc.declared_side];
   return doc.document_type ?? doc.type ?? "Processing…";
 }

@@ -478,6 +478,7 @@ function DocumentDetailPage() {
                   <option value="cash_payment_voucher">Cash payment voucher (we paid, cash)</option>
                   <option value="bank_charges_voucher">Bank charges from statement</option>
                   <option value="bank_interest_received_voucher">Bank interest received</option>
+                  <option value="journal_voucher">Journal voucher (opening balance / VAT settlement / depreciation / stock)</option>
                 </select>
                 <Button
                   size="sm"
