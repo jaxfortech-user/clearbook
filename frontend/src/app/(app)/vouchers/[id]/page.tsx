@@ -65,6 +65,8 @@ function VoucherDetailPage() {
   const [postSuccess, setPostSuccess] = useState(false);
   const [postError, setPostError] = useState("");
   const [queuedMsg, setQueuedMsg] = useState("");
+  const [marking, setMarking] = useState(false);
+  const [markError, setMarkError] = useState("");
 
   // Ledger entries editor state
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
@@ -188,6 +190,25 @@ function VoucherDetailPage() {
       setSaveEntriesError(e?.message || "Network error saving entries.");
     } finally {
       setSavingEntries(false);
+    }
+  }
+
+  async function markCancelledInTally() {
+    if (!window.confirm("Only continue after you have cancelled this voucher in Tally with X. Mark it cancelled in Clearbook?")) return;
+    setMarking(true);
+    setMarkError("");
+    try {
+      const res = await fetch(`${API}/api/v1/vouchers/${voucher?.id}/mark-cancelled-in-tally`, {
+        method: "POST",
+        headers: authH(),
+      });
+      if (!res.ok) throw new Error(`Could not mark as cancelled (HTTP ${res.status})`);
+      const data = await res.json();
+      setVoucher((v: any) => ({ ...v, status: data.status }));
+    } catch (e: any) {
+      setMarkError(e?.message || "Could not mark as cancelled");
+    } finally {
+      setMarking(false);
     }
   }
 
@@ -403,6 +424,15 @@ function VoucherDetailPage() {
                   </button>
                 )}
 
+                {isPosted && (
+                  <button onClick={markCancelledInTally} disabled={marking}
+                    title="Use after cancelling this voucher in Tally with X"
+                    style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: marking ? "#a3a3a3" : "#dc2626", border: "1px solid #dc2626", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: marking ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}
+                  >
+                    {marking ? "Marking…" : "Mark cancelled in Tally"}
+                  </button>
+                )}
+                {markError && <span style={{ fontSize: "13px", color: "#dc2626" }}>{markError}</span>}
                 {isPosted && (
                   <button onClick={() => handlePostToTally(true)} disabled={posting}
                     title="Update the voucher already in Tally with the current entries"
