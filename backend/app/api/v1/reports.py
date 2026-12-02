@@ -284,12 +284,32 @@ async def get_vat_workings(
     result = await db.execute(q)
     vouchers = result.scalars().all()
 
+    # Only invoice/credit-note types generate new VAT. Payment and receipt vouchers settle
+    # existing bills — their VAT was already counted on the original invoice.
+    # bank_charges_voucher is an exception: it's a direct bank debit that creates genuine input VAT.
+    VAT_ELIGIBLE_SIDES = {
+        "our_sales_invoice", "supplier_invoice",
+        "our_credit_note", "supplier_credit_note",
+        "bank_charges_voucher",
+    }
+    VAT_ELIGIBLE_TYPES = {
+        "sales_invoice", "purchase_invoice", "credit_note",
+        "Sales Invoice", "Purchase Invoice", "Credit Note",
+        "Sales", "Purchase",
+    }
+
     output_vat = 0.0
     input_vat = 0.0
     output_entries: list = []
     input_entries: list = []
 
     for v in vouchers:
+        # Skip payment/receipt vouchers to prevent double-counting VAT already on invoices
+        if v.declared_side:
+            if v.declared_side not in VAT_ELIGIBLE_SIDES:
+                continue
+        elif v.voucher_type not in VAT_ELIGIBLE_TYPES:
+            continue
         entries = v.approved_entries or v.ledger_entries or []
         for e in entries:
             name_lower = (e.get("ledger_name") or "").lower()

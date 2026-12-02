@@ -476,6 +476,8 @@ function DocumentDetailPage() {
                   <option value="our_receipt_voucher">Receipt (customer paid us)</option>
                   <option value="our_payment_voucher">Payment voucher (we paid, via bank)</option>
                   <option value="cash_payment_voucher">Cash payment voucher (we paid, cash)</option>
+                  <option value="bank_charges_voucher">Bank charges from statement</option>
+                  <option value="bank_interest_received_voucher">Bank interest received</option>
                 </select>
                 <Button
                   size="sm"

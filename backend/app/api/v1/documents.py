@@ -347,6 +347,10 @@ DECLARED_SIDES = {
     "our_payment_voucher": ("payment_voucher", "issuer"),
     # Cash payment to a supplier/individual (no bank; debit supplier, credit Cash ledger)
     "cash_payment_voucher": ("payment_voucher", "issuer"),
+    # Bank charges directly debited from the account (with optional input VAT)
+    "bank_charges_voucher": ("bank_charges_voucher", "buyer"),
+    # Bank interest credited to the account (no VAT)
+    "bank_interest_received_voucher": ("bank_interest_received_voucher", "issuer"),
 }
 
 
@@ -367,17 +371,29 @@ def _apply_declared_side(doc, client_row) -> dict:
     data["document_type"] = doc_type
     own_name = (client_row.tally_company or client_row.name) if client_row else None
 
-    # Receipts, payments and cash payments carry no TRNs — skip TRN resolution
-    if side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher"):
-        if side == "our_receipt_voucher":
-            # We receive payment from a customer: counterparty is the buyer
+    # Receipts, payments, cash payments and bank transactions carry no TRNs — skip TRN resolution
+    if side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
+                "bank_charges_voucher", "bank_interest_received_voucher"):
+        if side in ("our_receipt_voucher", "bank_interest_received_voucher"):
+            # We receive payment from a customer or interest from the bank: counterparty is the payer
             counterparty = (data.get("buyer_name") or data.get("vendor_name") or "").strip()
             if counterparty and own_name and counterparty.lower() == own_name.lower():
                 # AI labelled us as buyer; try vendor slot
                 counterparty = (data.get("vendor_name") or "").strip()
             if not counterparty:
-                raise HTTPException(422, "Could not determine the customer name from this receipt. Set the buyer name in the extracted data and try again.")
+                if side == "bank_interest_received_voucher":
+                    counterparty = "Bank Account"
+                else:
+                    raise HTTPException(422, "Could not determine the customer name from this receipt. Set the buyer name in the extracted data and try again.")
             data["vendor_name"], data["buyer_name"] = own_name, counterparty
+        elif side == "bank_charges_voucher":
+            # Bank charges us directly: bank is vendor, we are buyer
+            counterparty = (data.get("vendor_name") or data.get("buyer_name") or "").strip()
+            if counterparty and own_name and counterparty.lower() == own_name.lower():
+                counterparty = (data.get("buyer_name") or "").strip()
+            if not counterparty:
+                counterparty = "Sample National Bank (TEST)"
+            data["vendor_name"], data["buyer_name"] = counterparty, own_name
         else:
             # We pay a supplier (bank or cash): counterparty is the vendor
             counterparty = (data.get("vendor_name") or data.get("buyer_name") or "").strip()
@@ -419,8 +435,9 @@ def _write_back_resolution(doc, client_row) -> bool:
     overwritten. The model's original values are kept under model_values. Returns True when written."""
     if not doc.declared_side or doc.declared_side not in DECLARED_SIDES:
         return False
-    # Receipts, payments and cash payments don't use TRN resolution
-    if doc.declared_side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher"):
+    # Receipts, payments, cash payments and bank transactions don't use TRN resolution
+    if doc.declared_side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
+                             "bank_charges_voucher", "bank_interest_received_voucher"):
         return False
     if not client_row or not client_row.trn or not doc.extracted_data:
         return False
@@ -590,8 +607,9 @@ async def create_voucher_from_document(
         raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     _write_back_resolution(doc, client_row)
-    # Receipts and payments don't carry TRNs — skip the TRN flag gate for those types
-    if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher"):
+    # Receipts, payments and bank transactions don't carry TRNs — skip the TRN flag gate for those types
+    if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
+                                 "bank_charges_voucher", "bank_interest_received_voucher"):
         trn_flags = doc.extracted_data.get("trn_review") or []
         if trn_flags:
             details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)

@@ -416,6 +416,44 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
             "entries": entries,
         }
 
+    if doc_type == "bank_charges_voucher":
+        # Bank charges directly debited from the account (with optional input VAT)
+        # Dr Bank Charges, Dr Input VAT 5% (if any), Cr Bank Account
+        entries = [{"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Bank account debited"}]
+        if vat_amount > 0:
+            entries = [
+                {"ledger_name": "Bank Charges", "is_debit": True, "amount": round(subtotal, 2), "notes": "Bank charges"},
+                {"ledger_name": "Input VAT 5%", "is_debit": True, "amount": round(vat_amount, 2), "notes": "Input VAT on bank charges"},
+            ] + entries
+        else:
+            entries = [{"ledger_name": "Bank Charges", "is_debit": True, "amount": round(total, 2), "notes": "Bank charges"}] + entries
+        return {
+            "voucher_type": "Payment",
+            "invoice_subtype": "accounting_invoice",
+            "narration": narration,
+            "currency": currency,
+            "total_amount": total,
+            "stock_items": [],
+            "entries": entries,
+        }
+
+    if doc_type == "bank_interest_received_voucher":
+        # Bank interest credited to the account (no VAT)
+        # Dr Bank Account, Cr Bank Interest Received
+        entries = [
+            {"ledger_name": bank_account, "is_debit": True, "amount": round(total, 2), "notes": "Bank interest received"},
+            {"ledger_name": "Bank Interest Received", "is_debit": False, "amount": round(total, 2), "notes": "Interest income"},
+        ]
+        return {
+            "voucher_type": "Receipt",
+            "invoice_subtype": "accounting_invoice",
+            "narration": narration,
+            "currency": currency,
+            "total_amount": total,
+            "stock_items": [],
+            "entries": entries,
+        }
+
     if doc_type == "contra_voucher":
         # Cash Ã¢â€ â€ Bank transfer within same entity
         # Typically: Dr Cash, Cr Bank (withdrawal) or Dr Bank, Cr Cash (deposit)
