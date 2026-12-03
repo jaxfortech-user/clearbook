@@ -19,6 +19,14 @@ The release script builds the new image, checks for duplicate bank matches, crea
 
 Backup or migration failures stop the release before the API is replaced. Resolve the reported issue before retrying. Migration 021 rejects a voucher matched to more than one bank line; review those records in Clearbook before proceeding.
 
+## Repeated statement uploads
+
+Use `backend/scripts/repair_duplicate_statements.py` only after reviewing the retained statement and extra upload IDs. It can run through the existing API container using `docker exec -i clearbook_api python - --keep UUID --archive UUID UUID < backend/scripts/repair_duplicate_statements.py`. Without `--apply`, it validates and previews the proposed action. Add `--apply` to archive validated duplicate uploads.
+
+The script checks every header, balance and transaction, requires the retained statement to be fully matched, and refuses conflicting voucher identities or completed copies. A successful action saves the original statement and transaction snapshots in the audit trail, clears the copies' matches and archives them in one database transaction. It does not delete transactions, change vouchers or call Tally. If it stops with a conflict, inspect the named vouchers; do not bypass that check to finish deployment.
+
+The updated app excludes archived copies from active reconciliation and month-end totals. Identical/overlapping uploads are rejected, and the existing-statement selector opens the retained reconciliation without uploading it again.
+
 ## Verify the public release
 
 ```bash

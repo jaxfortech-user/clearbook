@@ -1374,7 +1374,7 @@ async def _check_bank_statement_match(db, v):
         return None
     from app.models.bank_reconciliation import BankReconciliation, BankTransaction
     rec_ids = (await db.execute(
-        select(BankReconciliation.id).where(BankReconciliation.client_id == v.client_id)
+        select(BankReconciliation.id).where(BankReconciliation.client_id == v.client_id, BankReconciliation.status != "archived")
     )).scalars().all()
     if not rec_ids:
         return None  # no statement uploaded for this client yet

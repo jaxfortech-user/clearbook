@@ -273,6 +273,7 @@ async def _period_comparison(period: ClientPeriod, db: AsyncSession) -> dict:
     recs = (await db.execute(select(BankReconciliation).where(
         BankReconciliation.client_id == str(period.client_id),
         BankReconciliation.tenant_id == str(period.tenant_id),
+        BankReconciliation.status != "archived",
         BankReconciliation.period_start <= period.period_end,
         BankReconciliation.period_end >= period.period_start,
     ))).scalars().all()

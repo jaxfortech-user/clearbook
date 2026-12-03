@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
-import { getClients, uploadBankStatement, matchTransaction, updateReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
+import { getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
 import { Upload, CheckCircle, AlertCircle, ChevronDown, Link2, Unlink } from "lucide-react";
 
 function fmt(n: number) {
@@ -32,6 +32,14 @@ export default function BankRecPage() {
   const [matchingId, setMatchingId] = useState<string | null>(null);
   const [matchInput, setMatchInput] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
+  const [history, setHistory] = useState<Array<{ id: string; period_start: string; period_end: string; bank_account: string; status: string }>>([]);
+
+  useEffect(() => {
+    let active = true;
+    setRec(null); setHistory([]); setUploadError(null);
+    if (clientId) getReconciliationsByClient(clientId).then(rows => { if (active) setHistory(rows.filter(row => row.status !== "archived")); }).catch(e => { if (active) setUploadError(e.message); });
+    return () => { active = false; };
+  }, [clientId]);
 
   useEffect(() => {
     getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
@@ -44,6 +52,7 @@ export default function BankRecPage() {
     try {
       const result = await uploadBankStatement(clientId, file);
       setRec(result);
+      getReconciliationsByClient(clientId).then(rows => setHistory(rows.filter(row => row.status !== "archived"))).catch(() => {});
     } catch (e: unknown) {
       setUploadError(e instanceof Error ? e.message : "Upload failed");
     } finally {
@@ -82,7 +91,7 @@ export default function BankRecPage() {
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
               <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
-              <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
+              <select disabled={uploading} value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
@@ -105,6 +114,12 @@ export default function BankRecPage() {
             </div>
           </div>
           <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Accepts PDF, CSV, XLSX — AI extracts and auto-matches transactions to Tally ledger entries</p>
+          <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
+            const selected = e.target.value;
+            if (!selected) { setRec(null); return; }
+            setUploading(true); setUploadError(null);
+            try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
+          }} style={inputStyle}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
 
           {uploadError && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px", fontSize: "12.5px", color: "#dc2626" }}>

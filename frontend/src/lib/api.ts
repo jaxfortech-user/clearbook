@@ -531,7 +531,7 @@ export function getReconciliation(id: string) {
 }
 
 export function getReconciliationsByClient(clientId: string) {
-  return api.get<Reconciliation[]>(`/api/v1/bank-reconciliation/client/${clientId}`);
+  return api.get<Array<{ id: string; period_start: string; period_end: string; bank_account: string; status: string }>>(`/api/v1/bank-reconciliation/client/${clientId}`);
 }
 
 export function updateReconciliation(

@@ -8,7 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text, func
 from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
 
@@ -19,6 +19,9 @@ from app.models.bank_reconciliation import BankReconciliation, BankTransaction
 from app.models.voucher import Voucher
 from app.services.ai_extraction_service import extract_bank_statement
 from app.services.audit_service import log as audit_log
+from app.services.bank_statements import transaction_key
+from collections import Counter
+import hashlib
 
 router = APIRouter()
 
@@ -122,6 +125,11 @@ async def _auto_match_and_suggest(
         str(t.suggested_voucher_id) for t in txns
         if t.is_matched and t.suggested_voucher_id
     }
+    already_used.update(str(value) for value in (await db.execute(select(BankTransaction.suggested_voucher_id).join(
+        BankReconciliation, BankReconciliation.id == BankTransaction.reconciliation_id
+    ).where(BankReconciliation.client_id == client_id, BankReconciliation.tenant_id == tenant_id,
+            BankReconciliation.status != "archived", BankTransaction.is_matched == True,
+            BankTransaction.suggested_voucher_id.is_not(None)))).scalars().all())
 
     for txn in txns:
         txn_amount = float(txn.debit or 0) if float(txn.debit or 0) > 0 else float(txn.credit or 0)
@@ -419,6 +427,33 @@ async def upload_bank_statement(
     period_start = min(dates) if dates else date.today().replace(day=1)
     period_end   = max(dates) if dates else date.today()
 
+    normalized_bank = bank_ledger_name.strip().lower()
+    lock_key = int.from_bytes(hashlib.sha256(f"{current_user.tenant_id}:{client_id}:{normalized_bank}".encode()).digest()[:8], "big", signed=True)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+    incoming = []
+    for row in raw_transactions:
+        try:
+            parsed_date = date.fromisoformat(row["date"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        debit, credit = Decimal(str(row.get("debit") or 0)), Decimal(str(row.get("credit") or 0))
+        description = str(row.get("description") or "")
+        if debit == 0 and credit == 0 or re.match(r"^(opening|closing) balance", description.strip().lower()):
+            continue
+        incoming.append(transaction_key({"transaction_date": parsed_date, "description": description, "reference": row.get("reference"), "debit": debit, "credit": credit, "balance": row.get("balance")}))
+    existing = (await db.execute(select(BankReconciliation).where(
+        BankReconciliation.client_id == client_id, BankReconciliation.tenant_id == current_user.tenant_id,
+        func.lower(func.trim(BankReconciliation.bank_account)) == normalized_bank, BankReconciliation.status != "archived",
+        BankReconciliation.period_start <= period_end, BankReconciliation.period_end >= period_start,
+    ))).scalars().all()
+    for previous in existing:
+        previous_rows = (await db.execute(select(BankTransaction).where(BankTransaction.reconciliation_id == previous.id))).scalars().all()
+        signatures = [transaction_key({key: getattr(row, key) for key in ("transaction_date", "description", "reference", "debit", "credit", "balance")}) for row in previous_rows]
+        if incoming and Counter(incoming) == Counter(signatures):
+            raise HTTPException(409, f"This statement is already uploaded as reconciliation {previous.id}. Open the existing reconciliation instead")
+        if set(incoming).intersection(signatures):
+            raise HTTPException(409, f"This statement overlaps reconciliation {previous.id}. Review the existing upload before importing a replacement")
+
     rec = BankReconciliation(
         id=str(uuid.uuid4()),
         tenant_id=current_user.tenant_id,
@@ -537,6 +572,7 @@ async def list_reconciliations(
         select(BankReconciliation).where(
             BankReconciliation.client_id == client_id,
             BankReconciliation.tenant_id == current_user.tenant_id,
+            BankReconciliation.status != "archived",
         ).order_by(BankReconciliation.created_at.desc())
     )
     recs = result.scalars().all()
@@ -578,6 +614,8 @@ async def patch_reconciliation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "Reconciliation not found")
+    if rec.status == "archived":
+        raise HTTPException(409, "Archived duplicate statements are retained as read-only evidence")
     if rec.status == "completed":
         if current_user.role not in ("ca_admin", "super_admin") or payload.status != "in_progress":
             raise HTTPException(409, "A CA admin must reopen this reconciliation before editing")
@@ -643,7 +681,7 @@ async def manual_match(
     ).with_for_update())).scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "Reconciliation not found")
-    if rec.status == "completed":
+    if rec.status in ("completed", "archived"):
         raise HTTPException(409, "Reopen this reconciliation before changing its matches")
     result = await db.execute(
         select(BankTransaction).where(
@@ -706,7 +744,7 @@ async def manual_unmatch(
     rec = (await db.execute(select(BankReconciliation).where(BankReconciliation.id == rec_id, BankReconciliation.tenant_id == current_user.tenant_id).with_for_update())).scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "Reconciliation not found")
-    if rec.status == "completed":
+    if rec.status in ("completed", "archived"):
         raise HTTPException(409, "Reopen this reconciliation before changing its matches")
     result = await db.execute(
         select(BankTransaction).where(
