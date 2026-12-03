@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
 
 from app.core.database import get_db
@@ -17,6 +18,7 @@ from app.models.client import Client
 from app.models.bank_reconciliation import BankReconciliation, BankTransaction
 from app.models.voucher import Voucher
 from app.services.ai_extraction_service import extract_bank_statement
+from app.services.audit_service import log as audit_log
 
 router = APIRouter()
 
@@ -74,6 +76,8 @@ async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
 
     return {
         "id": rec.id,
+        "reconciliation_scope": "clearbook_statement_matching",
+        "tally_bank_reconciliation_verified": False,
         "client_id": rec.client_id,
         "client_name": client_name,
         "bank_name": getattr(rec, "bank_name", None) or "",
@@ -569,12 +573,32 @@ async def patch_reconciliation(
         select(BankReconciliation).where(
             BankReconciliation.id == rec_id,
             BankReconciliation.tenant_id == current_user.tenant_id,
-        )
+        ).with_for_update()
     )
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "Reconciliation not found")
+    if rec.status == "completed":
+        if current_user.role not in ("ca_admin", "super_admin") or payload.status != "in_progress":
+            raise HTTPException(409, "A CA admin must reopen this reconciliation before editing")
+        await audit_log(db, "bank_reconciliation", rec.id, "reconciliation_reopened", client_id=rec.client_id, tenant_id=rec.tenant_id, actor=current_user.email)
     if payload.status:
+        if payload.status not in ("draft", "in_progress", "completed"):
+            raise HTTPException(422, "Invalid reconciliation status")
+        if payload.status == "completed":
+            if current_user.role not in ("ca_admin", "super_admin"):
+                raise HTTPException(403, "A CA admin must complete bank reconciliation")
+            lines = (await db.execute(select(BankTransaction).where(BankTransaction.reconciliation_id == rec.id).with_for_update())).scalars().all()
+            ids = {line.suggested_voucher_id for line in lines if line.suggested_voucher_id}
+            verified = set((await db.execute(select(Voucher.id).where(Voucher.id.in_(ids), Voucher.client_id == rec.client_id, Voucher.tally_verified_at.is_not(None), Voucher.status.in_(["synced_to_tally", "posted_to_tally"])))).scalars().all())
+            if not lines or any(not line.is_matched or line.suggested_voucher_id not in verified for line in lines):
+                raise HTTPException(409, "Resolve every statement line and verify the matched vouchers in Tally before completion")
+            opening = Decimal(str(rec.opening_balance or 0))
+            closing = Decimal(str(payload.statement_balance if payload.statement_balance is not None else rec.statement_balance or 0))
+            calculated = opening + sum(Decimal(str(line.credit or 0)) - Decimal(str(line.debit or 0)) for line in lines)
+            if abs(calculated - closing) > Decimal("0.01"):
+                raise HTTPException(409, "Opening balance plus statement movements does not equal the closing statement balance")
+            await audit_log(db, "bank_reconciliation", rec.id, "clearbook_reconciliation_completed", client_id=rec.client_id, tenant_id=rec.tenant_id, actor=current_user.email, details={"scope": "Clearbook statement matching only", "tally_native_reconciled": False})
         rec.status = payload.status
     if payload.statement_balance is not None:
         rec.statement_balance = Decimal(str(payload.statement_balance))
@@ -613,27 +637,29 @@ async def manual_match(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    rec = (await db.execute(select(BankReconciliation).where(
+        BankReconciliation.id == rec_id,
+        BankReconciliation.tenant_id == current_user.tenant_id,
+    ).with_for_update())).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(404, "Reconciliation not found")
+    if rec.status == "completed":
+        raise HTTPException(409, "Reopen this reconciliation before changing its matches")
     result = await db.execute(
         select(BankTransaction).where(
             BankTransaction.reconciliation_id == rec_id,
             BankTransaction.id == payload.transaction_id,
-        )
+        ).with_for_update()
     )
     txn = result.scalar_one_or_none()
     if not txn:
         raise HTTPException(404, "Transaction not found")
-    rec = (await db.execute(select(BankReconciliation).where(
-        BankReconciliation.id == rec_id,
-        BankReconciliation.tenant_id == current_user.tenant_id,
-    ))).scalar_one_or_none()
-    if not rec:
-        raise HTTPException(404, "Reconciliation not found")
     vresult = await db.execute(select(Voucher).where(
         Voucher.client_id == rec.client_id,
         Voucher.tenant_id == current_user.tenant_id,
         (Voucher.id == payload.tally_ref) | (Voucher.voucher_number == payload.tally_ref) |
         (Voucher.tally_voucher_id == payload.tally_ref),
-    ))
+    ).with_for_update())
     voucher = vresult.scalar_one_or_none()
     if not voucher:
         raise HTTPException(404, "Choose a Clearbook voucher that matches this statement line.")
@@ -656,7 +682,12 @@ async def manual_match(
     txn.tally_ref = payload.tally_ref
     txn.suggested_voucher_id = voucher.id
     txn.suggested_voucher_ref = str(voucher.voucher_number or voucher.id)
-    await db.commit()
+    await audit_log(db, "bank_transaction", txn.id, "bank_line_matched", client_id=rec.client_id, tenant_id=rec.tenant_id, actor=current_user.email, details={"voucher_id": voucher.id, "amount": txn_amount, "scope": "clearbook_only"})
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Another statement line already consumed this voucher. Refresh the reconciliation")
 
     rec_result = await db.execute(
         select(BankReconciliation).where(BankReconciliation.id == rec_id)
@@ -672,6 +703,11 @@ async def manual_unmatch(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    rec = (await db.execute(select(BankReconciliation).where(BankReconciliation.id == rec_id, BankReconciliation.tenant_id == current_user.tenant_id).with_for_update())).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(404, "Reconciliation not found")
+    if rec.status == "completed":
+        raise HTTPException(409, "Reopen this reconciliation before changing its matches")
     result = await db.execute(
         select(BankTransaction).where(
             BankTransaction.reconciliation_id == rec_id,
@@ -683,6 +719,9 @@ async def manual_unmatch(
         raise HTTPException(404, "Transaction not found")
     txn.is_matched = False
     txn.tally_ref = None
+    txn.suggested_voucher_id = None
+    txn.suggested_voucher_ref = None
+    await audit_log(db, "bank_transaction", txn.id, "bank_line_unmatched", client_id=rec.client_id, tenant_id=rec.tenant_id, actor=current_user.email)
     await db.commit()
 
     rec_result = await db.execute(

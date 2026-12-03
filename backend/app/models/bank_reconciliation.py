@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, date
 from decimal import Decimal
-from sqlalchemy import String, DateTime, Date, Numeric, Boolean, ForeignKey, Text
+from sqlalchemy import String, DateTime, Date, Numeric, Boolean, ForeignKey, Text, Index, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -32,6 +32,7 @@ class BankReconciliation(Base):
 
 class BankTransaction(Base):
     __tablename__ = "bank_transactions"
+    __table_args__ = (Index("uq_bank_matched_voucher", "suggested_voucher_id", unique=True, postgresql_where=text("is_matched = true AND suggested_voucher_id IS NOT NULL")),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     reconciliation_id: Mapped[str] = mapped_column(String(36), ForeignKey("bank_reconciliations.id", ondelete="CASCADE"), nullable=False, index=True)

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import { getClients, type Client } from "@/lib/api";
-import { AlertCircle, RefreshCw, Download } from "lucide-react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -16,8 +16,24 @@ interface Vat201Report {
   from_date: string;
   to_date: string;
   period: string;
-  boxes: Record<string, number>;
+  boxes: Record<string, number | null>;
   labels: Record<string, string>;
+  source: string;
+  ready_for_ca_review: boolean;
+  blocking_issues: string[];
+  source_vouchers: Array<{
+    voucher_id: string;
+    tally_voucher_id?: string | null;
+    voucher_type: string;
+    voucher_number?: string | null;
+    date?: string | null;
+    party?: string | null;
+    amount: number;
+    tax_amount: number;
+    document_id?: string | null;
+    document_name?: string | null;
+    tally_verified_at?: string | null;
+  }>;
 }
 
 const BOX_ORDER = [
@@ -63,6 +79,7 @@ export default function Vat201Page() {
     if (!clientId) return;
     setLoading(true);
     setError(null);
+    setReport(null);
     try {
       const token = localStorage.getItem("access_token");
       const res = await fetch(
@@ -72,6 +89,7 @@ export default function Vat201Page() {
       if (!res.ok) throw new Error(await res.text());
       setReport(await res.json());
     } catch (e: unknown) {
+      setReport(null);
       setError(e instanceof Error ? e.message : "Failed to load report");
     } finally {
       setLoading(false);
@@ -142,6 +160,10 @@ export default function Vat201Page() {
 
         {!loading && report && (
           <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
+            <div style={{ padding: "12px 20px", background: "#fffbeb", borderBottom: "1px solid #fde68a", color: "#92400e", fontSize: "12px", lineHeight: 1.5 }}>
+              <strong>Draft only · Not ready for CA approval or filing.</strong> {report.source}. This is not an FTA submission. Reconcile every box to live Tally VAT ledgers and supporting documents before approval.
+              {report.blocking_issues.map(issue => <div key={issue}>Blocked: {issue}</div>)}
+            </div>
             {/* Header */}
             <div style={{ padding: "16px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
@@ -164,7 +186,7 @@ export default function Vat201Page() {
               </thead>
               <tbody>
                 {BOX_ORDER.map(({ box, section, total, highlight }) => {
-                  const val = report.boxes[box] ?? 0;
+                  const val = report.boxes[box];
                   const label = report.labels[box] ?? `Box ${box}`;
                   const color = sectionColor[section];
                   return (
@@ -182,8 +204,8 @@ export default function Vat201Page() {
                       <td style={{ padding: "9px 16px", fontSize: "13px", color: total || highlight ? "#0a0a0a" : "#525252", fontWeight: total || highlight ? 600 : 400 }}>
                         {label}
                       </td>
-                      <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: highlight ? 700 : total ? 600 : 400, color: highlight ? (val >= 0 ? "#b45309" : "#059669") : val === 0 ? "#c0c0c0" : "#0a0a0a" }}>
-                        {val === 0 ? "—" : fmt(val)}
+                      <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: highlight ? 700 : total ? 600 : 400, color: val == null ? "#b45309" : highlight ? (val >= 0 ? "#b45309" : "#059669") : val === 0 ? "#c0c0c0" : "#0a0a0a" }}>
+                        {val == null ? "Not calculated" : val === 0 ? "—" : fmt(val)}
                       </td>
                     </tr>
                   );
@@ -191,13 +213,31 @@ export default function Vat201Page() {
               </tbody>
             </table>
 
+            <div style={{ padding: "14px 20px", borderTop: "1px solid #ebebeb" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "8px" }}>Source vouchers and documents ({report.source_vouchers.length})</div>
+              <div style={{ maxHeight: "260px", overflow: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead><tr style={{ textAlign: "left", color: "#737373", fontSize: "11px" }}><th>Date</th><th>Type / reference</th><th>Party</th><th>Source document</th><th style={{ textAlign: "right" }}>Amount</th><th>Read-back</th></tr></thead>
+                  <tbody>{report.source_vouchers.map(v => <tr key={v.voucher_id} style={{ borderTop: "1px solid #f0f0f0", fontSize: "12px" }}>
+                    <td style={{ padding: "7px 4px" }}>{v.date ?? "—"}</td>
+                    <td style={{ padding: "7px 4px" }}>{v.voucher_type} · {v.voucher_number || v.tally_voucher_id || v.voucher_id.slice(0, 8)}</td>
+                    <td style={{ padding: "7px 4px" }}>{v.party || "—"}</td>
+                    <td style={{ padding: "7px 4px" }}>{v.document_id ? <a href={`/documents/${v.document_id}`} style={{ color: "#5266eb", textDecoration: "underline" }}>{v.document_name || "Open source document"}</a> : "No source document linked"}</td>
+                    <td style={{ padding: "7px 4px", textAlign: "right", fontFamily: "monospace" }}>{fmt(v.amount)}</td>
+                    <td style={{ padding: "7px 4px", color: v.tally_verified_at ? "#047857" : "#b91c1c" }}>{v.tally_verified_at ? "Verified" : "Unverified"}</td>
+                  </tr>)}</tbody>
+                </table>
+                {!report.source_vouchers.length && <div style={{ padding: "10px 0", color: "#737373", fontSize: "12px" }}>No posted vouchers were found for this period.</div>}
+              </div>
+            </div>
+
             {/* Net payable highlight */}
-            <div style={{ padding: "16px 20px", background: (report.boxes["14"] ?? 0) >= 0 ? "#fef9ec" : "#f0fdf4", borderTop: "2px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ padding: "16px 20px", background: report.boxes["14"] == null ? "#fffbeb" : report.boxes["14"] >= 0 ? "#fef9ec" : "#f0fdf4", borderTop: "2px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: "14px", fontWeight: 700, color: "#0a0a0a" }}>
-                Net VAT {(report.boxes["14"] ?? 0) >= 0 ? "Payable" : "Refundable"} to FTA
+                Net VAT {report.boxes["14"] == null ? "position" : report.boxes["14"] >= 0 ? "Payable" : "Refundable"} to FTA
               </span>
               <span style={{ fontSize: "20px", fontWeight: 700, fontFamily: "monospace", color: (report.boxes["14"] ?? 0) >= 0 ? "#b45309" : "#059669" }}>
-                AED {fmt(Math.abs(report.boxes["14"] ?? 0))}
+                {report.boxes["14"] == null ? "Not calculated" : `AED ${fmt(Math.abs(report.boxes["14"]))}`}
               </span>
             </div>
           </div>

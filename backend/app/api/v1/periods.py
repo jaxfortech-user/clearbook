@@ -22,6 +22,8 @@ from app.models.client_period import (
 from app.models.client import Client
 from app.models.voucher import Voucher
 from app.models.bank_reconciliation import BankReconciliation, BankTransaction
+from app.models.user import User
+from app.services.audit_service import log as audit_log
 
 router = APIRouter()
 
@@ -183,6 +185,18 @@ PERIOD_CHECKLIST: list[dict] = [
         "description": "Upload EmaraTax ACK receipt and store reference number. Triggers FILED status.",
         "default_status": ChecklistStatus.PENDING,
     },
+    {
+        "step": 26, "key": "cash_reconciliation", "phase": ChecklistPhase.RECONCILIATION,
+        "title": "Reconcile cash balance",
+        "description": "Count and reconcile petty cash to the cash ledger; retain the count sheet and explain differences.",
+        "default_status": ChecklistStatus.PENDING,
+    },
+    {
+        "step": 27, "key": "stock_reconciliation", "phase": ChecklistPhase.CLOSE_AND_VERIFY,
+        "title": "Reconcile inventory and stock value",
+        "description": "Reconcile physical stock count and valuation to the Tally inventory records; investigate negative stock and adjustments.",
+        "default_status": ChecklistStatus.PENDING,
+    },
 ]
 
 NON_VAT_STEPS = {t["key"] for t in PERIOD_CHECKLIST if t["phase"] == ChecklistPhase.FILING}
@@ -213,6 +227,19 @@ EXPECTED_FIGURE_KEYS = {"sales", "purchases", "output_vat", "input_vat", "net_va
 
 
 async def _period_comparison(period: ClientPeriod, db: AsyncSession) -> dict:
+    """Reconcile period evidence and require a successful live Tally check for sign-off."""
+    all_period_vouchers = (await db.execute(select(Voucher).where(
+        Voucher.client_id == str(period.client_id),
+        Voucher.tenant_id == str(period.tenant_id),
+        Voucher.voucher_date >= period.period_start,
+        Voucher.voucher_date <= period.period_end,
+    ))).scalars().all()
+    unposted = [v for v in all_period_vouchers if v.status in {
+        "draft", "pending", "pending_approval", "approved", "queued_for_tally", "posting_to_tally",
+    }]
+    unverified = [v for v in all_period_vouchers if v.status in {
+        "synced_to_tally", "posted_to_tally", "verification_failed",
+    } and (not v.tally_verified_at or v.status == "verification_failed")]
     result = await db.execute(select(Voucher).where(
         Voucher.client_id == str(period.client_id),
         Voucher.tenant_id == str(period.tenant_id),
@@ -277,14 +304,57 @@ async def _period_comparison(period: ClientPeriod, db: AsyncSession) -> dict:
         bool(recs) and bool(bank_transaction_rows)
         and all(row.is_matched and row.suggested_voucher_id in verified_matched_vouchers for row in bank_transaction_rows)
     )
-    ready = complete and bank_reconciled and all(row["matches"] for row in comparisons.values())
+    required_close_keys = {
+        "post_salary", "match_bank_lines", "confirm_closing_balance", "trial_balance",
+        "ar_ap_check", "vat_computation", "post_depreciation", "post_accruals",
+        "correction_journals", "cash_reconciliation", "stock_reconciliation",
+    }
+    checklist_rows = (await db.execute(select(PeriodChecklistItem).where(
+        PeriodChecklistItem.period_id == str(period.id),
+        PeriodChecklistItem.tenant_id == str(period.tenant_id),
+        PeriodChecklistItem.item_key.in_(required_close_keys),
+    ))).scalars().all()
+    checklist_status = {row.item_key: row.status for row in checklist_rows}
+    incomplete_close_items = sorted(
+        key for key in required_close_keys
+        if checklist_status.get(key) not in (ChecklistStatus.COMPLETE, ChecklistStatus.NOT_APPLICABLE)
+    )
+    client = (await db.execute(select(Client).where(Client.id == str(period.client_id)))).scalar_one_or_none()
+    tally_live = False
+    tally_error = "Tally company or connector is not configured."
+    if client and client.tally_company and (client.connector_id or client.tally_host):
+        try:
+            from app.api.v1.reports import _parse_trial_balance, _trial_balance_xml
+            from app.core.tally_routing import route_tally_xml
+            raw = await route_tally_xml(
+                client,
+                _trial_balance_xml(client.tally_company, period.period_start.isoformat(), period.period_end.isoformat()),
+            )
+            live_report = _parse_trial_balance(raw, f"{period.period_start} – {period.period_end}")
+            if live_report and live_report.get("groups"):
+                totals = live_report.get("totals", {})
+                tally_live = abs(float(totals.get("debit", 0)) - float(totals.get("credit", 0))) <= 0.01
+                tally_error = "" if tally_live else "The live Tally trial balance is out of balance."
+            else:
+                tally_error = "Tally did not return a usable trial balance."
+        except Exception:
+            tally_error = "Live Tally data is unavailable. Reconnect Tally and retry sign-off."
+
+    ready = (
+        complete and bank_reconciled and all(row["matches"] for row in comparisons.values())
+        and tally_live and not unposted and not unverified and not incomplete_close_items
+    )
     return {"period_id": str(period.id), "actual": {k: round(v, 2) for k, v in actual.items()},
             "expected": expected, "comparisons": comparisons, "complete": complete,
             "ready_for_signoff": ready,
+            "live_tally": {"available": tally_live, "checked_at": datetime.now(timezone.utc).isoformat(), "error": tally_error},
+            "unposted_voucher_count": len(unposted),
+            "unverified_posting_count": len(unverified),
+            "incomplete_close_items": incomplete_close_items,
             "bank_reconciliation": {"statements": len(recs), "lines": len(bank_transaction_rows),
                                    "matched_lines": sum(1 for row in bank_transaction_rows if row.is_matched),
                                    "complete": bank_reconciled},
-            "source": "Clearbook vouchers marked posted to Tally; independently verify live Tally before filing"}
+            "source": "Live Tally connectivity check plus Clearbook voucher and reconciliation records"}
 
 
 class VATReturnUpdate(BaseModel):
@@ -381,19 +451,38 @@ async def create_period(
     """Create a new accounting period and auto-generate the checklist."""
     from datetime import date as date_type
     tenant_id = str(current_user.tenant_id)
+    client = (await db.execute(select(Client).where(
+        Client.id == str(body.client_id), Client.tenant_id == tenant_id,
+    ))).scalar_one_or_none()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    try:
+        period_start = date_type.fromisoformat(body.period_start)
+        period_end = date_type.fromisoformat(body.period_end)
+        vat_quarter_end = date_type.fromisoformat(body.vat_quarter_end) if body.vat_quarter_end else None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Period dates must use YYYY-MM-DD format.") from exc
+    if period_start > period_end:
+        raise HTTPException(status_code=422, detail="Period start must be on or before period end.")
+    assigned_to = body.assigned_to or str(current_user.id)
+    assignee = (await db.execute(select(User).where(
+        User.id == assigned_to,
+        User.tenant_id == tenant_id,
+        User.is_active.is_(True),
+        User.role.in_(["ca_admin", "ca_staff"]),
+    ))).scalar_one_or_none()
+    if not assignee:
+        raise HTTPException(status_code=400, detail="Assign the period to an active preparer in this CA firm.")
 
     period = ClientPeriod(
         tenant_id=tenant_id,
         client_id=str(body.client_id),
-        period_start=date_type.fromisoformat(body.period_start),
-        period_end=date_type.fromisoformat(body.period_end),
+        period_start=period_start,
+        period_end=period_end,
         label=body.label,
         is_vat_period=body.is_vat_period,
-        vat_quarter_end=(
-            date_type.fromisoformat(body.vat_quarter_end)
-            if body.vat_quarter_end else None
-        ),
-        assigned_to=body.assigned_to,
+        vat_quarter_end=vat_quarter_end,
+        assigned_to=assigned_to,
     )
     db.add(period)
     await db.flush()  # get period.id
@@ -418,6 +507,10 @@ async def create_period(
             item.completed_at = datetime.now(timezone.utc)
         db.add(item)
 
+    await audit_log(db, "period", str(period.id), "period_opened", client_id=str(period.client_id),
+                    actor=current_user.email, tenant_id=tenant_id,
+                    details={"period_start": str(period.period_start), "period_end": str(period.period_end),
+                             "assigned_to": assigned_to})
     await db.commit()
     await db.refresh(period)
 
@@ -474,7 +567,11 @@ async def update_expected_figures(
         raise HTTPException(status_code=400, detail=f"Unsupported expected figure keys: {', '.join(sorted(unknown))}")
     if any(not isinstance(value, (int, float)) for value in body.figures.values()):
         raise HTTPException(status_code=400, detail="Expected figures must be numeric")
+    previous_figures = period.expected_figures or {}
     period.expected_figures = {key: round(float(value), 2) for key, value in body.figures.items()}
+    await audit_log(db, "period", str(period.id), "expected_figures_updated", client_id=str(period.client_id),
+                    actor=current_user.email, tenant_id=str(current_user.tenant_id),
+                    details={"previous": previous_figures, "current": period.expected_figures})
     await db.commit()
     return await _period_comparison(period, db)
 
@@ -499,13 +596,17 @@ async def update_checklist_item(
 ):
     """Tick off (or revert) any checklist step by its key."""
     period = await _get_period(period_id, current_user.tenant_id, db)
+    if current_user.role not in ("ca_admin", "ca_staff", "super_admin"):
+        raise HTTPException(status_code=403, detail="CA team access required to update the close checklist.")
 
     if period.status in (PeriodStatus.CLOSED, PeriodStatus.FILED) and item_key == "ca_signoff" and body.status != ChecklistStatus.COMPLETE:
         raise HTTPException(status_code=400, detail="A closed period cannot be reopened by changing its sign-off checklist item.")
     if item_key == "ca_signoff" and body.status == ChecklistStatus.COMPLETE:
         if current_user.role not in ("ca_admin", "super_admin"):
             raise HTTPException(status_code=403, detail="Only a CA admin can sign off a period.")
-        if period.assigned_to and str(current_user.id) == str(period.assigned_to):
+        if not period.assigned_to:
+            raise HTTPException(status_code=400, detail="Assign a preparer before CA sign-off.")
+        if str(current_user.id) == str(period.assigned_to):
             raise HTTPException(status_code=400, detail="The assigned preparer cannot sign off the same period.")
 
     item = next((i for i in period.checklist_items if i.item_key == item_key), None)
@@ -523,17 +624,30 @@ async def update_checklist_item(
         item.completed_by = None
         item.completed_at = None
 
+    await audit_log(db, "period_checklist_item", str(item.id), "checklist_item_updated",
+                    client_id=str(period.client_id), actor=current_user.email,
+                    tenant_id=str(current_user.tenant_id),
+                    details={"period_id": str(period.id), "item_key": item_key,
+                             "status": body.status.value, "notes": body.notes})
+
     # Auto-advance: ca_signoff → CLOSED
     if item_key == "ca_signoff" and body.status == ChecklistStatus.COMPLETE:
         comparison = await _period_comparison(period, db)
         if not comparison["ready_for_signoff"]:
-            raise HTTPException(status_code=400, detail="Close comparison is incomplete or has variances. Complete all expected figures and resolve differences before CA sign-off.")
+            raise HTTPException(status_code=409, detail={
+                "message": "Sign-off is blocked. Resolve the listed close exceptions and retry.",
+                "comparison": comparison,
+            })
         period.status = PeriodStatus.CLOSED
         period.closed_at = datetime.now(timezone.utc)
         period.reviewed_by = str(current_user.id)
         client = (await db.execute(select(Client).where(Client.id == str(period.client_id)))).scalar_one_or_none()
         if client and (client.period_locked_until is None or client.period_locked_until < period.period_end):
             client.period_locked_until = period.period_end
+        await audit_log(db, "period", str(period.id), "period_signed_off", client_id=str(period.client_id),
+                        actor=current_user.email, tenant_id=str(current_user.tenant_id),
+                        details={"live_tally": comparison.get("live_tally"),
+                                 "bank_reconciliation": comparison.get("bank_reconciliation")})
 
     await db.commit()
     await db.refresh(item)
@@ -575,8 +689,18 @@ async def update_vat_return(
     """Update VAT box values and recompute derived boxes 8, 13, 14."""
     period = await _get_period(period_id, current_user.tenant_id, db)
 
+    if current_user.role not in ("ca_admin", "ca_staff", "super_admin"):
+        raise HTTPException(status_code=403, detail="CA team access required")
+    if period.status != PeriodStatus.OPEN:
+        raise HTTPException(status_code=409, detail="VAT workpaper is locked because the accounting period is closed.")
+
     if not period.is_vat_period:
         raise HTTPException(status_code=400, detail="Not a VAT period")
+    changed_fields = body.model_dump(exclude_none=True)
+    if not changed_fields:
+        raise HTTPException(status_code=422, detail="Enter at least one VAT workpaper value before saving.")
+    if current_user.role == "ca_staff" and str(period.assigned_to) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Only the assigned preparer or a CA admin may edit this VAT workpaper.")
 
     vat = period.vat_return
     if not vat:
@@ -584,10 +708,21 @@ async def update_vat_return(
         db.add(vat)
         await db.flush()
 
-    for field, val in body.model_dump(exclude_none=True).items():
+    if vat.status == VATReturnStatus.SUBMITTED:
+        raise HTTPException(status_code=409, detail="A submitted VAT return cannot be edited. Use the FTA amendment process and open a controlled adjustment period.")
+
+    for field, val in changed_fields.items():
         setattr(vat, field, val)
 
     vat.recalculate()
+    vat.status = VATReturnStatus.DRAFT
+    vat.prepared_by = str(current_user.id)
+    vat.prepared_at = datetime.now(timezone.utc)
+    vat.approved_by = None
+    vat.approved_at = None
+    await audit_log(db, "vat_return", str(vat.id), "vat_workpaper_updated", client_id=str(period.client_id),
+                    actor=current_user.email, tenant_id=str(current_user.tenant_id),
+                    details={"period_id": str(period.id), "fields": sorted(changed_fields.keys())})
     await db.commit()
     await db.refresh(vat)
     return _serialize_vat(vat)
@@ -606,23 +741,32 @@ async def approve_vat_return(
         raise HTTPException(status_code=404, detail="VAT return not found")
 
     vat = period.vat_return
-    vat.status = VATReturnStatus.APPROVED
-    vat.approved_by = str(current_user.id)
-    vat.approved_at = datetime.now(timezone.utc)
-
-    # Also tick checklist step 23
-    item = next(
-        (i for i in period.checklist_items if i.item_key == "ca_vat_approval"), None
-    )
-    if item:
-        item.status = ChecklistStatus.COMPLETE
-        item.completed_by = str(current_user.id)
-        item.completed_at = datetime.now(timezone.utc)
-
-    await db.commit()
-    return _serialize_vat(vat)
-
-
+    if current_user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only a CA admin can approve a VAT return.")
+    if vat.status != VATReturnStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="Only a draft VAT workpaper can be approved.")
+    if not vat.prepared_by:
+        raise HTTPException(status_code=409, detail="Prepare and save the VAT workpaper before requesting approval.")
+    if vat.prepared_by == str(current_user.id):
+        raise HTTPException(status_code=409, detail="The VAT workpaper approver must differ from its preparer.")
+    if period.status != PeriodStatus.OPEN:
+        raise HTTPException(status_code=409, detail="The VAT return cannot be approved after the period is closed.")
+    close_check = await _period_comparison(period, db)
+    if not close_check.get("live_tally", {}).get("available"):
+        raise HTTPException(status_code=409, detail={
+            "message": "VAT approval is blocked because live Tally data is unavailable.",
+            "live_tally": close_check.get("live_tally"),
+        })
+    if close_check.get("unposted_voucher_count") or close_check.get("unverified_posting_count"):
+        raise HTTPException(status_code=409, detail={
+            "message": "VAT approval is blocked until all period vouchers are posted and read-back verified.",
+            "unposted_voucher_count": close_check.get("unposted_voucher_count"),
+            "unverified_posting_count": close_check.get("unverified_posting_count"),
+        })
+    raise HTTPException(status_code=409, detail={
+        "message": "VAT approval is blocked until Form 201 box mapping, UAE VAT treatments, and live Tally VAT control-account reconciliation are CA-validated.",
+        "blocking_issue": "VAT mapping and control-account reconciliation are not implemented as verified evidence yet.",
+    })
 @router.post("/{period_id}/ack")
 async def upload_ack(
     period_id: UUID,
@@ -637,6 +781,12 @@ async def upload_ack(
         raise HTTPException(status_code=404, detail="VAT return not found")
 
     vat = period.vat_return
+    if current_user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only a CA admin can record a VAT filing acknowledgement.")
+    if vat.status != VATReturnStatus.APPROVED:
+        raise HTTPException(status_code=409, detail="Approve the VAT workpaper before recording its FTA acknowledgement.")
+    if not body.emaratax_ref.strip():
+        raise HTTPException(status_code=422, detail="Enter the EmaraTax submission reference.")
     vat.emaratax_ref = body.emaratax_ref
     vat.ack_file_path = body.ack_file_path
     vat.status = VATReturnStatus.SUBMITTED
@@ -654,6 +804,10 @@ async def upload_ack(
     # Auto-advance period to FILED
     period.status = PeriodStatus.FILED
     period.filed_at = datetime.now(timezone.utc)
+
+    await audit_log(db, "vat_return", str(vat.id), "vat_return_filed", client_id=str(period.client_id),
+                    actor=current_user.email, tenant_id=str(current_user.tenant_id),
+                    details={"period_id": str(period.id), "emaratax_ref": body.emaratax_ref})
 
     await db.commit()
     return {"status": "FILED", "emaratax_ref": body.emaratax_ref}
@@ -685,4 +839,6 @@ def _serialize_vat(v: VATReturn) -> dict:
         "submitted_at": v.submitted_at.isoformat() if v.submitted_at else None,
         "approved_by": v.approved_by,
         "approved_at": v.approved_at.isoformat() if v.approved_at else None,
+        "prepared_by": v.prepared_by,
+        "prepared_at": v.prepared_at.isoformat() if v.prepared_at else None,
     }

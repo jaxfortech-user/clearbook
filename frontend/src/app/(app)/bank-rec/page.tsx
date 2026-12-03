@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
-import { getClients, uploadBankStatement, matchTransaction, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
+import { getClients, uploadBankStatement, matchTransaction, updateReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
 import { Upload, CheckCircle, AlertCircle, ChevronDown, Link2, Unlink } from "lucide-react";
 
 function fmt(n: number) {
@@ -59,7 +59,7 @@ export default function BankRecPage() {
       const updated = await matchTransaction(rec.id, txn.id, ref.trim());
       setRec(updated);
       setMatchingId(null);
-    } catch {}
+    } catch (e) { setUploadError(e instanceof Error ? e.message : "Match could not be saved"); }
   };
 
   const matched = rec?.transactions.filter(t => t.matched) ?? [];
@@ -70,6 +70,10 @@ export default function BankRecPage() {
   return (
     <div style={{ minHeight: "100vh", background: "#fafafa" }}>
       <Topbar title="Bank Reconciliation" subtitle="Upload statement · match transactions" />
+      <div role="note" style={{ margin: "16px 28px", padding: 14, background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8 }}>
+        Matching here reconciles the statement in Clearbook. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
+      </div>
+      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} <button disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</button></div>}
 
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
 

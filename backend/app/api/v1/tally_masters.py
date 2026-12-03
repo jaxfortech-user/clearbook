@@ -66,7 +66,7 @@ def _import_envelope(company: str, message: str) -> str:
       <REQUESTDESC>
         <REPORTNAME>All Masters</REPORTNAME>
         <STATICVARIABLES>
-          <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+          <SVCURRENTCOMPANY>{_xml_esc(company)}</SVCURRENTCOMPANY>
         </STATICVARIABLES>
       </REQUESTDESC>
       <REQUESTDATA>
@@ -80,7 +80,7 @@ def _import_envelope(company: str, message: str) -> str:
 
 
 def _make_cost_centre_xml(company: str, name: str) -> str:
-    esc = name.replace("&", "&amp;")
+    esc = _xml_esc(name, {'"': '&quot;'})
     return _import_envelope(company, f"""          <COSTCENTRE NAME="{esc}" ACTION="Create">
             <NAME.LIST><NAME>{esc}</NAME></NAME.LIST>
             <PARENT></PARENT>

@@ -14,10 +14,11 @@ function fmt(n: number) {
   return n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function AmountCell({ value, dim }: { value: number; dim?: boolean }) {
+function AmountCell({ value, dim }: { value: number | null | undefined; dim?: boolean }) {
+  const unavailable = value == null;
   return (
-    <td style={{ padding: "9px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: value === 0 ? "#c0c0c0" : dim ? "#525252" : "#0a0a0a" }}>
-      {value === 0 ? "—" : fmt(value)}
+    <td title={unavailable ? "This movement was not returned by the current Tally report." : undefined} style={{ padding: "9px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: unavailable || value === 0 ? "#c0c0c0" : dim ? "#525252" : "#0a0a0a" }}>
+      {unavailable ? "N/A" : value === 0 ? "—" : fmt(value)}
     </td>
   );
 }
@@ -28,22 +29,12 @@ function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
   );
   return (
     <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
-      {report.demo_mode && (
-        <div style={{ padding: "10px 20px", background: "#fef3c7", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#b45309" }}>
-          Demo data — connect TallyPrime via Client → Tally tab to see live figures
-        </div>
-      )}
-      {report.tally_error && (
-        <div style={{ padding: "10px 20px", background: "#fef2f2", borderBottom: "1px solid #fca5a5", fontSize: "12px", color: "#dc2626" }}>
-          Tally error: {report.tally_error} — showing demo data
-        </div>
-      )}
       <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <div>
           <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Trial Balance</span>
           <span style={{ marginLeft: "10px", fontSize: "12px", color: "#a3a3a3" }}>{report.period}</span>
         </div>
-        <span style={{ fontSize: "12px", color: "#a3a3a3" }}>Amounts in AED</span>
+        <span style={{ fontSize: "12px", color: "#059669", fontWeight: 600 }}>Live from Tally · AED</span>
       </div>
       <table style={{ width: "100%", borderCollapse: "collapse" }}>
         <thead>
@@ -72,10 +63,10 @@ function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
                   onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
                   onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
                   <td style={{ padding: "9px 20px 9px 36px", fontSize: "13px", color: "#0a0a0a" }}>{entry.ledger}</td>
-                  <AmountCell value={entry.opening_dr ?? 0} dim />
-                  <AmountCell value={entry.opening_cr ?? 0} dim />
-                  <AmountCell value={entry.transactions_dr ?? 0} />
-                  <AmountCell value={entry.transactions_cr ?? 0} />
+                  <AmountCell value={entry.opening_dr} dim />
+                  <AmountCell value={entry.opening_cr} dim />
+                  <AmountCell value={entry.transactions_dr} />
+                  <AmountCell value={entry.transactions_cr} />
                   <AmountCell value={entry.closing_dr ?? 0} />
                   <AmountCell value={entry.closing_cr ?? 0} />
                 </tr>
@@ -99,12 +90,6 @@ function PLView({ report }: { report: PLReport }) {
   const profit = report.net_profit >= 0;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      {report.demo_mode && (
-        <div style={{ padding: "10px 16px", background: "#fef3c7", border: "1px solid #fde68a", borderRadius: "8px", fontSize: "12px", color: "#b45309" }}>
-          Demo data — connect TallyPrime via Client → Tally tab to see live figures
-        </div>
-      )}
-
       {/* Summary cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "12px" }}>
         {[
@@ -191,12 +176,18 @@ export default function ReportsPage() {
     setError(null);
     try {
       if (reportType === "profit_loss") {
-        setReport(await getPLReport(clientId));
+        const nextReport = await getPLReport(clientId);
+        if (nextReport.source !== "tally_live") throw new Error("Live data unavailable. This report was not confirmed as coming from Tally.");
+        setReport(nextReport);
       } else {
-        setReport(await getTrialBalance(clientId));
+        const nextReport = await getTrialBalance(clientId);
+        if (nextReport.source !== "tally_live") throw new Error("Live data unavailable. This report was not confirmed as coming from Tally.");
+        setReport(nextReport);
       }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Failed to load report");
+      setReport(null);
+      const reason = e instanceof Error ? e.message : "The Tally report could not be loaded.";
+      setError(reason.includes("Live data unavailable") ? reason : `Live data unavailable. ${reason}`);
     } finally {
       setLoading(false);
     }

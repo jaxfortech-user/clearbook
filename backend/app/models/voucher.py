@@ -25,6 +25,8 @@ class Voucher(Base):
     ledger_entries: Mapped[dict] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="draft")
     tally_sync_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    tally_post_started_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    tally_post_attempt_id: Mapped[str] = mapped_column(String(36), nullable=True)
     tally_verified_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     tally_verification: Mapped[dict] = mapped_column(JSON, nullable=True)
     currency: Mapped[str] = mapped_column(String(10), default="AED", nullable=True)

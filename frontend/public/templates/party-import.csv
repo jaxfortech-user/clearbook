@@ -1,0 +1,2 @@
+name,kind,address,city,country,trn,email,phone,maintain_billwise,credit_days
+Example Customer LLC,customer,Office 100 Example Building,Dubai,United Arab Emirates,,,,true,30

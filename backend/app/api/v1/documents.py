@@ -7,9 +7,9 @@ import re
 import uuid
 import tempfile
 import boto3
-from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Depends, Query
+from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select
 from datetime import datetime, date
 
 from app.core.database import get_db, AsyncSessionLocal
@@ -23,9 +23,40 @@ from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
 from app.services.party_resolution import extract_text, resolve_side
 from app.models.vendor_default import VendorDefault, vendor_key
+from app.services.audit_service import log as audit_log
 from pydantic import BaseModel
 
-router = APIRouter()
+
+class DocumentRetentionUpdate(BaseModel):
+    retention_until: date | None = None
+    legal_hold: bool
+    legal_hold_reason: str | None = None
+
+async def _require_document_tenant(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Authorize a document/client path target before any document route runs."""
+    tid = tenant_filter(user)
+    doc_id = request.path_params.get("doc_id")
+    if doc_id:
+        q = select(Document).where(Document.id == doc_id)
+        if tid:
+            q = q.where(Document.tenant_id == tid)
+        if not (await db.execute(q)).scalar_one_or_none():
+            raise HTTPException(404, "Document not found")
+
+    client_id = request.path_params.get("client_id") or request.query_params.get("client_id")
+    if client_id:
+        q = select(Client).where(Client.id == client_id)
+        if tid:
+            q = q.where(Client.tenant_id == tid)
+        if not (await db.execute(q)).scalar_one_or_none():
+            raise HTTPException(404, "Client not found")
+
+
+router = APIRouter(dependencies=[Depends(_require_document_tenant)])
 
 REVIEW_THRESHOLD = 0.85
 HANDWRITTEN_THRESHOLD = 0.75
@@ -37,18 +68,22 @@ ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf", ".webp", ".xlsx", ".xls",
 def _s3_client():
     return boto3.client(
         "s3",
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+        aws_access_key_id=settings.AWS_ACCESS_KEY_ID or None,
+        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY or None,
         region_name=getattr(settings, "AWS_REGION", "us-east-1"),
     )
 
 def _upload_to_s3(file_bytes: bytes, s3_key: str, content_type: str) -> str:
     s3 = _s3_client()
+    encryption = {"ServerSideEncryption": settings.S3_SERVER_SIDE_ENCRYPTION}
+    if settings.S3_SERVER_SIDE_ENCRYPTION == "aws:kms" and settings.S3_KMS_KEY_ID:
+        encryption["SSEKMSKeyId"] = settings.S3_KMS_KEY_ID
     s3.put_object(
         Bucket=settings.S3_BUCKET_NAME,
         Key=s3_key,
         Body=file_bytes,
         ContentType=content_type,
+        **encryption,
     )
     return s3_key
 
@@ -145,6 +180,13 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    tid = tenant_filter(user)
+    if not tid:
+        raise HTTPException(403, "A tenant-scoped account is required to upload documents.")
+    if client_id:
+        client = (await db.execute(select(Client).where(Client.id == client_id, Client.tenant_id == tid))).scalar_one_or_none()
+        if not client:
+            raise HTTPException(404, "Client not found")
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"File type not allowed. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
@@ -162,7 +204,6 @@ async def upload_document(
     content_type = content_type_map.get(file_type, "application/octet-stream")
     _upload_to_s3(file_bytes, s3_key, content_type)
 
-    tid = tenant_filter(user) or "system"
     doc = Document(
         id=doc_id,
         tenant_id=tid,
@@ -171,9 +212,12 @@ async def upload_document(
         file_type=file_type,
         s3_key=s3_key,
         status="uploaded",
-        uploaded_by=uploaded_by,
+        uploaded_by=user.email,
     )
     db.add(doc)
+    await audit_log(db, "document", doc.id, "document_uploaded", client_id=client_id,
+                    actor=user.email, tenant_id=tid,
+                    details={"file_name": doc.file_name, "file_type": doc.file_type})
     await db.commit()
     await db.refresh(doc)
 
@@ -192,9 +236,13 @@ async def list_documents_by_client(
     client_id: str,
     status: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """Frontend calls GET /documents/client/{clientId} â€” this route handles it."""
     q = select(Document).filter(Document.client_id == client_id)
+    tid = tenant_filter(user)
+    if tid:
+        q = q.filter(Document.tenant_id == tid)
     if status:
         q = q.filter(Document.status == status)
     q = q.order_by(Document.created_at.desc()).limit(100)
@@ -225,19 +273,22 @@ async def list_documents(
 
 
 @router.get("/review-queue")
-async def review_queue(db: AsyncSession = Depends(get_db)):
+async def review_queue(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     q = (
         select(Document)
         .filter(Document.status.in_(["needs_review", "failed"]))
         .order_by(Document.created_at.desc())
     )
+    tid = tenant_filter(user)
+    if tid:
+        q = q.filter(Document.tenant_id == tid)
     result = await db.execute(q)
     docs = result.scalars().all()
     return [_doc_to_dict(d) for d in docs]
 
 
 @router.get("/{doc_id}/file-url")
-async def get_document_file_url(doc_id: str, db: AsyncSession = Depends(get_db)):
+async def get_document_file_url(doc_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """Returns a short-lived S3 presigned URL for browser preview."""
     result = await db.execute(select(Document).filter(Document.id == doc_id))
     doc = result.scalar_one_or_none()
@@ -248,7 +299,7 @@ async def get_document_file_url(doc_id: str, db: AsyncSession = Depends(get_db))
 
 
 @router.get("/{doc_id}")
-async def get_document(doc_id: str, db: AsyncSession = Depends(get_db)):
+async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     result = await db.execute(select(Document).filter(Document.id == doc_id))
     doc = result.scalar_one_or_none()
     if not doc:
@@ -266,10 +317,61 @@ async def delete_document(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-    await db.execute(delete(Voucher).where(Voucher.document_id == doc_id))
-    await db.execute(delete(Document).where(Document.id == doc_id))
+    if doc.status == "archived":
+        return {"message": "Document is already archived", "id": doc_id, "retained": True}
+    previous_status = doc.status
+    doc.status = "archived"
+    doc.updated_at = datetime.utcnow()
+    await audit_log(db, "document", doc.id, "document_archived", client_id=doc.client_id,
+                    actor=user.email, tenant_id=doc.tenant_id,
+                    details={"previous_status": previous_status, "s3_key_retained": bool(doc.s3_key)})
     await db.commit()
-    return {"message": "Document deleted", "id": doc_id}
+    return {"message": "Document archived; source file and linked accounting records retained", "id": doc_id, "retained": True}
+
+
+@router.patch("/{doc_id}/retention")
+async def update_document_retention(
+    doc_id: str,
+    body: DocumentRetentionUpdate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Set a minimum retention date and/or legal hold; never physically delete evidence here."""
+    if user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "Only a CA admin can change evidence retention or legal holds")
+    doc = (await db.execute(select(Document).where(Document.id == doc_id))).scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    if body.legal_hold and not (body.legal_hold_reason or "").strip():
+        raise HTTPException(422, "Enter a reason when placing a document on legal hold")
+    if body.retention_until and doc.retention_until and body.retention_until < doc.retention_until:
+        raise HTTPException(422, "Retention dates can only be extended, not shortened")
+
+    old_values = {
+        "retention_until": doc.retention_until.isoformat() if doc.retention_until else None,
+        "legal_hold": bool(doc.legal_hold),
+        "legal_hold_reason": doc.legal_hold_reason,
+    }
+    if body.retention_until:
+        doc.retention_until = body.retention_until
+    doc.legal_hold = body.legal_hold
+    doc.legal_hold_reason = (body.legal_hold_reason or "").strip() if body.legal_hold else None
+    doc.updated_at = datetime.utcnow()
+    await audit_log(db, "document", doc.id, "document_retention_updated", client_id=doc.client_id,
+                    actor=user.email, tenant_id=doc.tenant_id,
+                    details={"before": old_values, "after": {
+                        "retention_until": doc.retention_until.isoformat() if doc.retention_until else None,
+                        "legal_hold": doc.legal_hold,
+                        "legal_hold_reason": doc.legal_hold_reason,
+                    }})
+    await db.commit()
+    return {
+        "id": doc.id,
+        "retention_until": doc.retention_until.isoformat() if doc.retention_until else None,
+        "legal_hold": doc.legal_hold,
+        "legal_hold_reason": doc.legal_hold_reason,
+        "purge_allowed": False,
+    }
 
 
 @router.post("/{doc_id}/extract")
@@ -834,6 +936,9 @@ def _doc_to_dict_base(doc: Document) -> dict:
         "is_handwritten": doc.is_handwritten,
         "extracted_data": None if doc.status == "processing" else doc.extracted_data,
         "notes": doc.notes,
+        "retention_until": doc.retention_until.isoformat() if doc.retention_until else None,
+        "legal_hold": bool(doc.legal_hold),
+        "legal_hold_reason": doc.legal_hold_reason,
         "uploaded_by": doc.uploaded_by,
         "created_at": doc.created_at.isoformat() if doc.created_at else None,
         "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
@@ -851,8 +956,20 @@ async def assign_client(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-    doc.client_id = payload.get("client_id")
+    new_client_id = payload.get("client_id")
+    if new_client_id:
+        client = (await db.execute(select(Client).where(
+            Client.id == new_client_id,
+            Client.tenant_id == doc.tenant_id,
+        ))).scalar_one_or_none()
+        if not client:
+            raise HTTPException(404, "Client not found")
+    previous_client_id = doc.client_id
+    doc.client_id = new_client_id
     doc.updated_at = datetime.utcnow()
+    await audit_log(db, "document", doc.id, "document_client_assigned", client_id=new_client_id,
+                    actor=user.email, tenant_id=doc.tenant_id,
+                    details={"previous_client_id": previous_client_id, "current_client_id": new_client_id})
     await db.commit()
     return {"id": doc.id, "client_id": doc.client_id, "message": "Client assigned"}
 
@@ -861,7 +978,8 @@ def _delivery_notes_from_extracted(extracted):
     """Delivery notes for a voucher: the extracted list, or the single delivery note number."""
     notes = extracted.get("delivery_notes")
     if isinstance(notes, list) and notes:
-        return [n for n in notes if isinstance(n, dict)] or None
+        from app.services.trading_details import normalize_delivery_notes
+        return normalize_delivery_notes(notes) or None
     if extracted.get("delivery_note_number"):
         return [{"delivery_note_no": extracted["delivery_note_number"]}]
     return None

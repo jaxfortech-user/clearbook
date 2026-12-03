@@ -133,11 +133,17 @@ ACCESS_TOKEN_EXPIRE_MINUTES=1440
 
 # ── Environment ───────────────────────────────────────────────────────────────
 ENV=production
-CORS_ORIGINS=["https://YOUR_VERCEL_APP.vercel.app"]
+ALLOWED_ORIGINS=["https://YOUR_VERCEL_APP.vercel.app"]
 
 # ── AWS ───────────────────────────────────────────────────────────────────────
 AWS_REGION=ap-south-1
-S3_BUCKET=clearbook-documents
+S3_BUCKET_NAME=clearbook-documents
+S3_SERVER_SIDE_ENCRYPTION=aws:kms
+# Optional; leave unset to use the AWS-managed S3 KMS key.
+# S3_KMS_KEY_ID=arn:aws:kms:ap-south-1:YOUR_ACCOUNT_ID:key/YOUR_KEY_ID
+SQS_QUEUE_URL=https://sqs.ap-south-1.amazonaws.com/YOUR_ACCOUNT_ID/clearbook-documents
+# Prefer the EC2 instance role for S3, SQS, and Textract access. Only set static
+# AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY when there is no role-based option.
 
 # ── OpenAI ────────────────────────────────────────────────────────────────────
 OPENAI_API_KEY=sk-...

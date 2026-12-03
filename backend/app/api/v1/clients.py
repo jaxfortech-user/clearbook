@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select
 from typing import List, Optional
 import uuid
 from datetime import datetime, date
@@ -169,37 +169,16 @@ async def delete_client(
     if tid and client.tenant_id != tid:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    from app.models.voucher import Voucher
-    from app.models.document import Document
-
-    # Collect S3 keys before deleting DB rows
-    docs_result = await db.execute(
-        select(Document.s3_key).where(Document.client_id == client_id)
-    )
-    s3_keys = [row[0] for row in docs_result.fetchall() if row[0]]
-
-    # Delete DB records in FK order
-    await db.execute(delete(Voucher).where(Voucher.client_id == client_id))
-    await db.execute(delete(Document).where(Document.client_id == client_id))
-    await db.execute(delete(Client).where(Client.id == client_id))
+    if not client.is_active:
+        return {"message": "Client is already archived", "id": client_id, "retained": True}
+    client.is_active = False
+    client.updated_at = datetime.utcnow()
+    from app.services.audit_service import log as audit_log
+    await audit_log(db, "client", client.id, "client_archived", client_id=client.id,
+                    actor=user.email, tenant_id=client.tenant_id,
+                    details={"name": client.name, "records_retained": True})
     await db.commit()
-
-    # Delete S3 files (best-effort — DB already committed)
-    if s3_keys:
-        try:
-            from app.services.s3_service import s3_client
-            from app.core.config import settings
-            # S3 delete_objects accepts up to 1000 keys per call
-            for i in range(0, len(s3_keys), 1000):
-                batch = [{"Key": k} for k in s3_keys[i:i + 1000]]
-                s3_client.delete_objects(
-                    Bucket=settings.S3_BUCKET_NAME,
-                    Delete={"Objects": batch, "Quiet": True},
-                )
-        except Exception:
-            pass  # S3 cleanup failure doesn't roll back the already-committed deletion
-
-    return {"message": "Client and all related data deleted", "id": client_id, "files_deleted": len(s3_keys)}
+    return {"message": "Client archived; accounting records and evidence retained", "id": client_id, "retained": True}
 
 
 @router.post("/{client_id}/period-lock")

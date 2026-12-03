@@ -47,6 +47,7 @@ const reportsNav = [
 ];
 
 const settingsNav = [
+  { href: "/settings/parties", label: "Customers & Suppliers", icon: Users },
   { href: "/settings/ledgers", label: "Ledger Master", icon: BookMarked },
   { href: "/settings/connectors", label: "Tally PCs", icon: Monitor },
 ];

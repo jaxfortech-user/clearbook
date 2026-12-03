@@ -293,7 +293,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     # Payments/receipts settle open bills; invoices open a New Ref;
     # credit/debit notes settle the invoice they reverse (Agst Ref).
     _vt_low = tally_vch_type.lower()
-    _bill_type = ("Against Ref" if _vt_low in ("payment", "receipt")
+    _bill_type = ("Agst Ref" if _vt_low in ("payment", "receipt")
                   else "Agst Ref" if _vt_low in ("credit note", "debit note") else "New Ref")
     is_item_invoice = (
         invoice_subtype == "item_invoice"
@@ -335,12 +335,9 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <AMOUNT>{tally_amount:.2f}</AMOUNT>{bill_xml}{cost_centre_xml}
           </ALLLEDGERENTRIES.LIST>"""
 
-    # Accounting invoices post as plain accounting vouchers; invoice view applies only to item invoices.
-    is_invoice_type = is_item_invoice and tally_vch_type.lower() in ("sales", "purchase", "credit note", "debit note")
+    is_invoice_type = invoice_subtype != "as_voucher" and tally_vch_type.lower() in ("sales", "purchase", "credit note", "debit note")
     if not is_invoice_type:
         obj_view = "Accounting Voucher View"
-    elif tally_vch_type.lower() in ("purchase", "debit note"):
-        obj_view = "Purchase Invoice View"
     else:
         obj_view = "Invoice Voucher View"
     if not is_item_invoice:
@@ -349,7 +346,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         _consolidated: dict[tuple, float] = _dd(float)
         _entry_meta: dict[tuple, dict] = {}
         for _e in entries:
-            _k = (_e.get("ledger_name", ""), bool(_e.get("is_debit", True)))
+            _k = (_e.get("ledger_name", ""), bool(_e.get("is_debit", True)), _e.get("bill_ref") or "", _e.get("cost_centre") or "")
             _amt = float(_e.get("amount", 0))
             _consolidated[_k] += -_amt if _k[1] else _amt
             if _k not in _entry_meta:
@@ -359,9 +356,9 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         # For Purchase/Debit Note: party is the CR side (supplier payable)
         # For Sales/Credit Note: party is the DR side (customer receivable)
         _purchase_type = tally_vch_type.lower() in ("purchase", "debit note")
-        for (_ln, _is_dr), _ta in _consolidated.items():
+        for (_ln, _is_dr, _ref_key, _cc_key), _ta in _consolidated.items():
             _idp = "Yes" if _is_dr else "No"
-            _e = _entry_meta[(_ln, _is_dr)]
+            _e = _entry_meta[(_ln, _is_dr, _ref_key, _cc_key)]
             _br = _e.get("bill_ref", "")
             _cc = _e.get("cost_centre") or ""
             _bxml = f"""
@@ -413,7 +410,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
           <NARRATION>{_xml_escape(narration)}</NARRATION>
           <VOUCHERTYPENAME>{tally_vch_type}</VOUCHERTYPENAME>{isinvoice_xml}{persistedview_xml}{party_xml}
           <VOUCHERNUMBER></VOUCHERNUMBER>
-          <REFERENCE>{_xml_escape(reference)}</REFERENCE>{ledger_xml}
+          <REFERENCE>{_xml_escape(reference)}</REFERENCE>{dispatch_tags}{ledger_xml}
         </VOUCHER>
       </TALLYMESSAGE>
     </REQUESTDATA>
@@ -429,7 +426,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         is_debit = entry.get("is_debit", True)
         amount = float(entry.get("amount", 0))
         tally_amount = amount if not is_debit else -amount
-        key = (ledger_name, is_debit)
+        key = (ledger_name, is_debit, entry.get("bill_ref") or "", entry.get("cost_centre") or "")
         consolidated[key] += tally_amount
         if key not in entry_meta:
             entry_meta[key] = entry
@@ -437,13 +434,14 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     party_ledger_name = ""
     _is_purchase_inv = tally_vch_type.lower() == "purchase"
     _stock_ledger = "Purchase Account" if _is_purchase_inv else "Sales Account"
-    for (ledger_name, is_debit), tally_amount in consolidated.items():
+    allocated_stock_ledgers = {str(item.get("ledger_name") or _stock_ledger).casefold() for item in stock_items or []}
+    for (ledger_name, is_debit, ref_key, cc_key), tally_amount in consolidated.items():
         # Item invoices post the stock ledger through the stock-item allocation, so skip the voucher-level line.
-        if is_item_invoice and ledger_name == _stock_ledger and is_debit == _is_purchase_inv:
+        if is_item_invoice and ledger_name.casefold() in allocated_stock_ledgers and is_debit == _is_purchase_inv:
             continue
         _is_party_line = is_debit != _is_purchase_inv
         is_deemed_positive = "Yes" if is_debit else "No"
-        entry = entry_meta[(ledger_name, is_debit)]
+        entry = entry_meta[(ledger_name, is_debit, ref_key, cc_key)]
         bill_ref = entry.get("bill_ref", "")
         cost_centre = entry.get("cost_centre") or ""
         bill_name = bill_ref or reference
@@ -498,8 +496,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         per = _xml_escape(item.get("per") or item.get("unit") or "Nos")
         rate = float(item.get("unit_price") or 0)
         amount = float(item.get("amount") or (qty * rate))
-        # Goods purchases default to the Operations cost centre when none is given.
-        item_cc = item.get("cost_centre") or ("Operations" if (is_item_invoice and _is_purchase_inv) else "")
+        item_cc = item.get("cost_centre") or ""
         item_cc_xml = ""
         if item_cc:
             item_cc_xml = f"""
@@ -515,12 +512,12 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
           <ALLINVENTORYENTRIES.LIST>
             <STOCKITEMNAME>{name}</STOCKITEMNAME>
             <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>
-            <RATE>{rate:.2f}/{per}</RATE>
+            <RATE>{rate:.6f}/{per}</RATE>
             <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
-            <ACTUALQTY>{qty:.2f} {per}</ACTUALQTY>
-            <BILLEDQTY>{qty:.2f} {per}</BILLEDQTY>
+            <ACTUALQTY>{qty:.6f} {per}</ACTUALQTY>
+            <BILLEDQTY>{qty:.6f} {per}</BILLEDQTY>
             <ACCOUNTINGALLOCATIONS.LIST>
-              <LEDGERNAME>{_stock_ledger}</LEDGERNAME>
+              <LEDGERNAME>{_xml_escape(item.get('ledger_name') or _stock_ledger)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>
               <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>{item_cc_xml}
             </ACCOUNTINGALLOCATIONS.LIST>
@@ -902,13 +899,22 @@ def _apply_dispatch(narration, dispatch):
     tags = ""
     notes = [n for n in (dispatch.get("delivery_note_nos") or []) if n]
     if notes:
-        tags += f"\n          <BASICSHIPDELIVERYNOTE>{_xml_escape(', '.join(notes))}</BASICSHIPDELIVERYNOTE>"
+        for note in dispatch.get("delivery_notes") or []:
+            number = _xml_escape(str(note.get("delivery_note_no") or ""))
+            shipping_date = str(note.get("date") or "").replace("-", "")
+            tags += f"<BASICSHIPDELIVERYNOTE.LIST><BASICSHIPDELIVERYNOTE>{number}</BASICSHIPDELIVERYNOTE><BASICSHIPPINGDATE>{shipping_date}</BASICSHIPPINGDATE></BASICSHIPDELIVERYNOTE.LIST>"
     if dispatch.get("dispatch_doc_no"):
         tags += f"\n          <BASICSHIPDOCUMENTNO>{_xml_escape(dispatch['dispatch_doc_no'])}</BASICSHIPDOCUMENTNO>"
     if dispatch.get("dispatched_through"):
         tags += f"\n          <BASICSHIPPEDBY>{_xml_escape(dispatch['dispatched_through'])}</BASICSHIPPEDBY>"
     if dispatch.get("destination"):
         tags += f"\n          <BASICFINALDESTINATION>{_xml_escape(dispatch['destination'])}</BASICFINALDESTINATION>"
+    first = (dispatch.get("delivery_notes") or [{}])[0]
+    for key, tag in (("bill_of_lading_no", "BASICBILLOFLADINGNO"), ("motor_vehicle_no", "BASICMOTORVEHICLENO"), ("consignee_name", "BASICBUYERNAME")):
+        if first.get(key):
+            tags += f"<{tag}>{_xml_escape(str(first[key]))}</{tag}>"
+    if first.get("consignee_address"):
+        tags += '<BASICBUYERADDRESS.LIST TYPE="String">' + ''.join(f"<BASICBUYERADDRESS>{_xml_escape(line)}</BASICBUYERADDRESS>" for line in first["consignee_address"].splitlines()) + '</BASICBUYERADDRESS.LIST>'
     lines = [l for l in (dispatch.get("narration_lines") or []) if l]
     if lines:
         narration = "\n".join(([narration] if narration else []) + lines)
@@ -917,7 +923,8 @@ def _apply_dispatch(narration, dispatch):
 
 def _dispatch_payload(delivery_notes=None, legacy_text=None):
     """Turn stored delivery notes (or the legacy free-text dispatch field) into voucher XML inputs."""
-    notes = [d for d in (delivery_notes or []) if isinstance(d, dict)]
+    from app.services.trading_details import normalize_delivery_notes
+    notes = normalize_delivery_notes(delivery_notes)
     if not notes:
         if legacy_text:
             return {"delivery_note_nos": [], "narration_lines": [f"Dispatch: {legacy_text}"]}
@@ -931,13 +938,15 @@ def _dispatch_payload(delivery_notes=None, legacy_text=None):
         parts = [f"DN {number}"] if number else []
         for label, key in (("date", "date"), ("dispatch doc", "dispatch_doc_no"), ("via", "dispatched_through"),
                            ("destination", "destination"), ("carrier", "carrier_name"),
-                           ("B/L", "bill_of_lading_no"), ("vehicle", "motor_vehicle_no")):
+                           ("B/L", "bill_of_lading_no"), ("vehicle", "motor_vehicle_no"),
+                           ("consignee", "consignee_name"), ("address", "consignee_address"), ("notes", "notes")):
             if d.get(key):
                 parts.append(f"{label} {d[key]}")
         if parts:
             lines.append(" | ".join(parts))
     first = notes[0]
     return {
+        "delivery_notes": notes,
         "delivery_note_nos": [d.get("delivery_note_no") for d in notes if d.get("delivery_note_no")],
         "dispatch_doc_no": first.get("dispatch_doc_no"),
         "dispatched_through": first.get("dispatched_through"),

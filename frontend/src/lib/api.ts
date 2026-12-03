@@ -327,8 +327,8 @@ export function submitVoucher(id: string) {
   return api.put<Voucher>(`/api/v1/vouchers/${id}/submit`, {});
 }
 
-export function updateVoucherEntries(id: string, entries: LedgerEntry[]) {
-  return api.post<Voucher>(`/api/v1/vouchers/${id}/update-entries`, { entries });
+export function updateVoucherEntries(id: string, entries: LedgerEntry[], expectedUpdatedAt: string) {
+  return api.post<Voucher>(`/api/v1/vouchers/${id}/update-entries`, { entries, expected_updated_at: expectedUpdatedAt });
 }
 
 export function postVoucherToTally(id: string) {
@@ -423,10 +423,10 @@ export function sendChatMessage(messages: ChatMessage[]) {
 // ── Financial Reports ──────────────────────────────────────────────────────────
 export interface ReportEntry {
   ledger: string;
-  opening_dr?: number;
-  opening_cr?: number;
-  transactions_dr?: number;
-  transactions_cr?: number;
+  opening_dr?: number | null;
+  opening_cr?: number | null;
+  transactions_dr?: number | null;
+  transactions_cr?: number | null;
   closing_dr?: number;
   closing_cr?: number;
   amount?: number;
@@ -442,19 +442,18 @@ export interface TrialBalanceReport {
   report_type: "trial_balance";
   period: string;
   generated_at: string;
-  demo_mode?: boolean;
+  source: "tally_live";
   client_id: string;
   client_name: string;
   groups: TrialBalanceGroup[];
   totals: { debit: number; credit: number };
-  tally_error?: string;
 }
 
 export interface PLReport {
   report_type: "profit_loss";
   period: string;
   generated_at: string;
-  demo_mode?: boolean;
+  source: "tally_live";
   client_id: string;
   client_name: string;
   income: { name: string; amount: number }[];
@@ -463,7 +462,6 @@ export interface PLReport {
   total_expenses: number;
   gross_profit: number;
   net_profit: number;
-  tally_error?: string;
 }
 
 export function getTrialBalance(clientId: string, fromDate?: string, toDate?: string) {

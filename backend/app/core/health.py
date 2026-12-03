@@ -10,6 +10,10 @@ Used by:
 from fastapi import APIRouter
 
 from app.core.tally_tunnel import tunnel_manager
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
+from sqlalchemy import text
+from fastapi import HTTPException
 
 router = APIRouter()
 
@@ -18,5 +22,19 @@ router = APIRouter()
 async def health():
     return {
         "status": "ok",
-        "connected_tally_clients": len(tunnel_manager.connected_clients()),
+        "release": settings.RELEASE_SHA,
+        "connected_tally_clients": tunnel_manager.connection_count(),
     }
+
+
+@router.get("/health/ready", tags=["health"])
+async def readiness():
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SELECT 1"))
+            revision = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+        if revision != "021_bank_match_uniqueness":
+            raise ValueError("Database schema is not current")
+        return {"status": "ready", "release": settings.RELEASE_SHA, "database_revision": revision}
+    except Exception:
+        raise HTTPException(503, "Database readiness check failed")

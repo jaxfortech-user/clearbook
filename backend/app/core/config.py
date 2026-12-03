@@ -5,16 +5,20 @@ from typing import List
 class Settings(BaseSettings):
     APP_NAME: str = "Clearbook"
     APP_VERSION: str = "0.1.0"
+    RELEASE_SHA: str = "local"
     DEBUG: bool = False
     SECRET_KEY: str
 
     DATABASE_URL: str
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    AWS_ACCESS_KEY_ID: str
-    AWS_SECRET_ACCESS_KEY: str
+    # Leave unset in production when using an EC2/ECS IAM role.
+    AWS_ACCESS_KEY_ID: str | None = None
+    AWS_SECRET_ACCESS_KEY: str | None = None
     AWS_REGION: str = "ap-south-1"
     S3_BUCKET_NAME: str
+    S3_SERVER_SIDE_ENCRYPTION: str = "AES256"
+    S3_KMS_KEY_ID: str | None = None
     SQS_QUEUE_URL: str
 
     OPENAI_API_KEY: str = ""

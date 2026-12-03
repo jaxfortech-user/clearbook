@@ -17,8 +17,10 @@ from app.api.v1.periods import router as periods_router
 from app.api.v1.tally_masters import router as tally_masters_router
 from app.api.v1.opening_balances import router as opening_balances_router
 from app.api.v1.logistics import router as logistics_router
+from app.api.v1.parties import router as parties_router
 
 api_router = APIRouter(prefix="/api/v1")
+api_router.include_router(parties_router, prefix="/parties", tags=["parties"])
 api_router.include_router(auth_router)
 api_router.include_router(clients_router)
 api_router.include_router(documents_router,     prefix="/documents",           tags=["documents"])

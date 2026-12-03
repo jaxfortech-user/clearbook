@@ -1,10 +1,14 @@
 ﻿name: Deploy Backend
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'backend/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clearbook-ec2-production
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -20,12 +24,5 @@ jobs:
           script: |
             set -e
             cd ~/clearbook
-            git pull
-            cd backend
-            docker build -t clearbook-api:latest .
-            docker stop clearbook_api || true
-            docker rm clearbook_api || true
-            docker compose up -d
-            sleep 8
-            curl -sf http://localhost:8000/health || exit 1
-            echo "Deploy successful"
+            git pull --ff-only
+            bash backend/scripts/deploy_backend.sh '${{ github.sha }}'

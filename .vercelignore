@@ -1,0 +1,13 @@
+backend
+tally_connector
+infra
+tmp
+output
+**/node_modules
+**/.next
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+.git
+.github

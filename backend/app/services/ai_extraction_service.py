@@ -31,7 +31,6 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "settles_invoice_number": "for receipts and payments: the invoice or bill number this payment settles, as written (e.g. from 'Received on account of ...', 'Full settlement of ...', 'per invoice ...'), else null",
     "reference_invoice_number": "string or null (for credit or debit notes: the invoice number this note reverses)",
     "delivery_notes": "array of objects with keys delivery_note_no, date, dispatch_doc_no, dispatched_through, destination, carrier_name, bill_of_lading_no, motor_vehicle_no (null when absent), one per delivery note; [] if none",
-    "delivery_notes": [{"number": "string or null", "date": "YYYY-MM-DD or null"}],
     "dispatch_details": "string or null",
     "subtotal": numeric or null,
     "vat_amount": numeric or null,

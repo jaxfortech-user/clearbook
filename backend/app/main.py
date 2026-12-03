@@ -8,6 +8,7 @@ import asyncio
 
 from app.core.tally_tunnel import tunnel_manager
 from app.api.v1 import api_router
+from app.core.health import router as health_router
 from app.services.tally_queue import run_alert_loop
 
 
@@ -42,6 +43,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+app.include_router(health_router)
 
 
 @app.get("/")
@@ -50,12 +52,4 @@ async def root():
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "status": "running",
-    }
-
-
-@app.get("/health")
-async def health():
-    return {
-        "status": "ok",
-        "connected_tally_clients": tunnel_manager.connection_count(),
     }

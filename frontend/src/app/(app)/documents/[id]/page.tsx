@@ -63,6 +63,9 @@ interface DocumentDetail {
   confidence?: number;
   client_id?: string;
   created_at?: string;
+  retention_until?: string;
+  legal_hold?: boolean;
+  legal_hold_reason?: string | null;
   uploaded?: string;
   extracted_data?: ExtractedData;
   file_url?: string;
@@ -704,6 +707,8 @@ function DocumentDetailPage() {
           <FieldRow label="Status" value={doc.status.replace(/_/g, " ")} />
           <FieldRow label="AI Confidence" value={confidence > 0 ? `${(confidence * 100).toFixed(0)}%` : "Processing…"} />
           <FieldRow label="Uploaded" value={doc.created_at ?? doc.uploaded ? new Date((doc.created_at ?? doc.uploaded)!).toLocaleString("en-AE") : "—"} />
+          <FieldRow label="Retain through" value={doc.retention_until ?? "Not set"} />
+          <FieldRow label="Legal hold" value={doc.legal_hold ? `Yes${doc.legal_hold_reason ? ` — ${doc.legal_hold_reason}` : ""}` : "No"} />
         </Section>
 
         {doc && extracted && doc.status !== "voucher_created" && (

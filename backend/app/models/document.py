@@ -1,6 +1,6 @@
 import uuid
-from datetime import datetime
-from sqlalchemy import Column, String, Float, Boolean, JSON, Text, DateTime, ForeignKey
+from datetime import datetime, date, timedelta
+from sqlalchemy import Column, String, Float, Boolean, JSON, Text, DateTime, Date, ForeignKey
 from app.core.database import Base
 
 
@@ -21,6 +21,9 @@ class Document(Base):
     declared_side = Column(String(32), nullable=True)
     corrections = Column(JSON, nullable=True)
     notes = Column(Text)
+    retention_until = Column(Date, nullable=False, default=lambda: date.today() + timedelta(days=8 * 366))
+    legal_hold = Column(Boolean, nullable=False, default=False)
+    legal_hold_reason = Column(Text, nullable=True)
     uploaded_by = Column(String(255))
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

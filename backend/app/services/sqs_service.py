@@ -5,8 +5,8 @@ from app.core.config import settings
 
 sqs_client = boto3.client(
     "sqs",
-    aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-    aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+    aws_access_key_id=settings.AWS_ACCESS_KEY_ID or None,
+    aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY or None,
     region_name=settings.AWS_REGION,
 )
 

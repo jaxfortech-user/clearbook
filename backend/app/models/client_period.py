@@ -182,6 +182,8 @@ class VATReturn(Base):
     submitted_at = mapped_column(DateTime(timezone=True), nullable=True)
     approved_by = mapped_column(String(255), nullable=True)
     approved_at = mapped_column(DateTime(timezone=True), nullable=True)
+    prepared_by = mapped_column(String(255), nullable=True)
+    prepared_at = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at = mapped_column(
