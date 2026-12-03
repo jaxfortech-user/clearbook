@@ -12,7 +12,7 @@ depends_on = None
 def upgrade():
     # Month-end tables were missing from the original migration chain. Keep
     # their ID types aligned with the existing VARCHAR(36) tenant/client IDs.
-    op.add_column("clients", sa.Column("period_locked_until", sa.Date(), nullable=True))
+    op.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS period_locked_until DATE")
     op.create_table(
         "client_periods",
         sa.Column("id", sa.String(36), primary_key=True),
@@ -101,4 +101,5 @@ def downgrade():
     op.drop_index("ix_client_periods_client_id", table_name="client_periods")
     op.drop_index("ix_client_periods_tenant_id", table_name="client_periods")
     op.drop_table("client_periods")
-    op.drop_column("clients", "period_locked_until")
+    # This column may predate this migration in deployed databases; preserve it
+    # on downgrade because voucher posting guards also depend on it.
