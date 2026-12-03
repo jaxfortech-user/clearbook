@@ -25,6 +25,8 @@ Use `backend/scripts/repair_duplicate_statements.py` only after reviewing the re
 
 The script checks every header, balance and transaction, requires the retained statement to be fully matched, and refuses conflicting voucher identities or completed copies. A successful action saves the original statement and transaction snapshots in the audit trail, clears the copies' matches and archives them in one database transaction. It does not delete transactions, change vouchers or call Tally. If it stops with a conflict, inspect the named vouchers; do not bypass that check to finish deployment.
 
+If review establishes that Purchase/Sales/Credit/Debit Note vouchers were incorrectly used as bank matches, `--clear-invoice-links` explicitly audits and removes those unsupported bank links before duplicate validation. The invoices remain unchanged. In this mode the retained statement can remain partly unmatched; it is not marked complete. Conflicting distinct Payment/Receipt vouchers still stop the repair. Unresolved payment lines require review, approval, posting and read-back through the normal workflow afterward.
+
 The updated app excludes archived copies from active reconciliation and month-end totals. Identical/overlapping uploads are rejected, and the existing-statement selector opens the retained reconciliation without uploading it again.
 
 ## Verify the public release
