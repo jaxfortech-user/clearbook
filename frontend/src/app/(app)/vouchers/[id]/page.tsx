@@ -67,6 +67,11 @@ function VoucherDetailPage() {
   const [queuedMsg, setQueuedMsg] = useState("");
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState("");
+  const [editingNarration, setEditingNarration] = useState(false);
+  const [narrationDraft, setNarrationDraft] = useState("");
+  const [savingNarration, setSavingNarration] = useState(false);
+  const [narrationError, setNarrationError] = useState("");
+  const [replacementCreating, setReplacementCreating] = useState(false);
 
   // Ledger entries editor state
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
@@ -98,6 +103,7 @@ function VoucherDetailPage() {
     ])
       .then(([voucherData, clientsData, ledgersData]) => {
         setVoucher(voucherData);
+        setNarrationDraft(voucherData?.narration || "");
         setClients(Array.isArray(clientsData) ? clientsData : clientsData?.items ?? []);
         setLedgers(Array.isArray(ledgersData) ? ledgersData : []);
 
@@ -225,6 +231,33 @@ function VoucherDetailPage() {
     }
   }
 
+  async function saveNarration() {
+    if (!voucher) return;
+    setSavingNarration(true); setNarrationError("");
+    try {
+      const res = await fetch(`${API}/api/v1/vouchers/${voucher.id}/narration`, {
+        method: "PUT", headers: { "Content-Type": "application/json", ...authH() },
+        body: JSON.stringify({ narration: narrationDraft }),
+      });
+      if (!res.ok) throw new Error(`Could not save narration (HTTP ${res.status})`);
+      const updated = await res.json();
+      setVoucher(updated); setEditingNarration(false);
+    } catch (e: any) { setNarrationError(e?.message || "Could not save narration"); }
+    finally { setSavingNarration(false); }
+  }
+
+  async function createReplacement() {
+    if (!voucher) return;
+    setReplacementCreating(true);
+    try {
+      const res = await fetch(`${API}/api/v1/vouchers/${voucher.id}/replacement`, { method: "POST", headers: authH() });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Could not create replacement");
+      router.push(`/vouchers/${data.id}`);
+    } catch (e: any) { setMarkError(e?.message || "Could not create replacement"); }
+    finally { setReplacementCreating(false); }
+  }
+
   async function handlePostToTally(repost: boolean = false) {
     if (!voucher) return;
     if (repost && !window.confirm("Re-post will update the voucher already in Tally. Continue?")) return;
@@ -255,7 +288,7 @@ function VoucherDetailPage() {
       });
       const res = await fetch(
         `${API}/api/v1/vouchers/${voucher.id}/post-to-tally?${qp}`,
-        { method: "POST" }
+        { method: "POST", headers: authH() }
       );
       if (res.ok) {
         const data = await res.json();
@@ -482,6 +515,12 @@ function VoucherDetailPage() {
                     {marking ? "Marking…" : "Mark cancelled in Tally"}
                   </button>
                 )}
+                {voucher?.status === "cancelled_in_tally" && (
+                  <button onClick={createReplacement} disabled={replacementCreating}
+                    style={{ height: "36px", padding: "0 20px", background: "#5266eb", color: "#ffffff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: replacementCreating ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}>
+                    {replacementCreating ? "Creating…" : "Create corrected replacement"}
+                  </button>
+                )}
                 {markError && <span style={{ fontSize: "13px", color: "#dc2626" }}>{markError}</span>}
                 {isPosted && (
                   <button onClick={() => handlePostToTally(true)} disabled={posting}
@@ -531,7 +570,18 @@ function VoucherDetailPage() {
               </div>
               {voucher.narration && (
                 <div style={{ padding: "0 24px 20px" }}>
-                  <FieldRow label="Narration" value={voucher.narration} />
+                  {!editingNarration ? <>
+                    <FieldRow label="Narration" value={voucher.narration} />
+                    {!["cancelled_in_tally", "rejected"].includes(voucher.status) && <button onClick={() => setEditingNarration(true)} style={{ marginTop: "8px", border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "5px 10px", cursor: "pointer" }}>Edit narration</button>}
+                  </> : <div style={{ display: "grid", gap: "8px" }}>
+                    <textarea value={narrationDraft} onChange={e => setNarrationDraft(e.target.value)} rows={3} style={{ width: "100%", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "8px", font: "inherit" }} />
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      <button onClick={saveNarration} disabled={savingNarration} style={{ border: "none", background: "#5266eb", color: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>{savingNarration ? "Saving…" : "Save narration"}</button>
+                      <button onClick={() => { setEditingNarration(false); setNarrationDraft(voucher.narration || ""); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>Cancel</button>
+                      {narrationError && <span style={{ color: "#dc2626", fontSize: "12px" }}>{narrationError}</span>}
+                    </div>
+                    {isPosted && <span style={{ color: "#b45309", fontSize: "12px" }}>Save the correction, then use Re-post to Tally to update the posted voucher.</span>}
+                  </div>}
                 </div>
               )}
             </div>

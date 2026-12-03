@@ -40,6 +40,7 @@ def _txn_out(t: BankTransaction) -> dict:
         "id": t.id,
         "date": t.transaction_date.isoformat() if t.transaction_date else "",
         "description": t.description or "",
+        "reference": t.reference or "",
         "debit":   round(debit,  2),
         "credit":  round(credit, 2),
         "balance": float(getattr(t, "balance", None) or 0),
@@ -109,9 +110,14 @@ async def _auto_match_and_suggest(
         select(Voucher).where(
             Voucher.client_id == client_id,
             Voucher.tenant_id == tenant_id,
+            Voucher.status.in_(["approved", "synced_to_tally", "posted_to_tally"]),
         )
     )
     vouchers = result.scalars().all()
+    already_used = {
+        str(t.suggested_voucher_id) for t in txns
+        if t.is_matched and t.suggested_voucher_id
+    }
 
     for txn in txns:
         txn_amount = float(txn.debit or 0) if float(txn.debit or 0) > 0 else float(txn.credit or 0)
@@ -120,7 +126,10 @@ async def _auto_match_and_suggest(
         # Without this, a payment of 2,152.50 wrongly matches a purchase invoice
         # of 2,152.50, so no payment is ever created for it.
         wanted_type = "Payment" if float(txn.debit or 0) > 0 else "Receipt"
+        candidates = []
         for v in vouchers:
+            if str(v.id) in already_used:
+                continue
             if (v.voucher_type or "").strip().lower() != wanted_type.lower():
                 continue
             v_amount = abs(float(v.amount or 0))
@@ -132,13 +141,22 @@ async def _auto_match_and_suggest(
             if v.voucher_date and txn.transaction_date:
                 delta = abs((v.voucher_date - txn.transaction_date).days)
                 if delta <= _MATCH_TOLERANCE_DAYS:
-                    txn.suggested_voucher_id  = str(v.id)
-                    txn.suggested_voucher_ref = str(v.voucher_number or v.id)
-                    # Exact amount + close date → auto-match
-                    if abs(v_amount - txn_amount) < _MATCH_AMOUNT_DIFF and delta <= 2:
-                        txn.is_matched = True
-                        txn.tally_ref  = str(v.voucher_number or v.id)
-                    break
+                    txn_ref = (txn.reference or "").strip().casefold()
+                    voucher_refs = [v.voucher_number, v.bill_ref, v.tally_voucher_id, v.id, v.narration]
+                    voucher_refs.extend(str(e.get("bill_ref") or "") for e in (v.approved_entries or v.ledger_entries or []))
+                    exact_reference = bool(txn_ref and any(txn_ref in str(ref or "").casefold() for ref in voucher_refs))
+                    candidates.append((v, delta, v_amount, exact_reference))
+        # Never silently choose between two plausible vouchers, and never reuse a voucher.
+        exact_candidates = [candidate for candidate in candidates if candidate[3]]
+        best_candidates = exact_candidates if exact_candidates else candidates
+        if len(best_candidates) == 1:
+            v, delta, v_amount, _ = best_candidates[0]
+            txn.suggested_voucher_id = str(v.id)
+            txn.suggested_voucher_ref = str(v.voucher_number or v.id)
+            already_used.add(str(v.id))
+            if abs(v_amount - txn_amount) < _MATCH_AMOUNT_DIFF and delta <= 2:
+                txn.is_matched = True
+                txn.tally_ref = str(v.voucher_number or v.id)
 
 
 BANK_CHARGE_WORDS = ("bank charge", "bank fee")
@@ -173,6 +191,8 @@ async def _resolve_bank_ledger(db, tenant_id: str, bank_ledger_name: str) -> str
 async def _resolve_counterpart(db, tenant_id: str, description: str, is_credit: bool):
     """Return (ledger name, cost centre) for the other side of a bank line."""
     text = description.strip()
+    if is_credit and re.search(r"\b(interest|savings interest)\b", text, re.I):
+        return "Bank Interest Received", None
     if any(word in text.lower() for word in BANK_CHARGE_WORDS):
         return BANK_CHARGE_LEDGER, BANK_CHARGE_COST_CENTRE
     group = "Sundry Debtors" if is_credit else "Sundry Creditors"
@@ -232,6 +252,18 @@ async def _auto_create_vouchers(
                 {"ledger_name": bank_ledger_name,  "is_debit": False, "amount": round(amount, 2), "notes": txn.description or ""},
             ]
 
+        if credit == 0 and any(word in (txn.description or "").lower() for word in BANK_CHARGE_WORDS):
+            charge_total = Decimal(str(amount))
+            has_vat = bool(re.search(r"\bvat\b", txn.description or "", re.I))
+            if has_vat:
+                vat = (charge_total * Decimal("5") / Decimal("105")).quantize(Decimal("0.01"))
+                base = charge_total - vat
+                entries = [
+                    {"ledger_name": BANK_CHARGE_LEDGER, "is_debit": True, "amount": float(base), "notes": "Bank charge excluding VAT"},
+                    {"ledger_name": "Input VAT 5%", "is_debit": True, "amount": float(vat), "notes": "Input VAT on bank charge"},
+                    {"ledger_name": bank_ledger_name, "is_debit": False, "amount": float(charge_total), "notes": txn.description or ""},
+                ]
+
         new_voucher = Voucher(
             id=str(uuid.uuid4()),
             tenant_id=tenant_id,
@@ -244,6 +276,12 @@ async def _auto_create_vouchers(
             currency="AED",
             ledger_entries=entries,
             party_name=counterpart,
+            declared_side=(
+                "bank_charges_voucher" if credit == 0 and any(word in (txn.description or "").lower() for word in BANK_CHARGE_WORDS)
+                else "bank_interest_received_voucher" if credit > 0 and re.search(r"\binterest\b", txn.description or "", re.I)
+                else "our_receipt_voucher" if credit > 0
+                else "our_payment_voucher"
+            ),
         )
         db.add(new_voucher)
         txn.suggested_voucher_id  = new_voucher.id
@@ -584,8 +622,40 @@ async def manual_match(
     txn = result.scalar_one_or_none()
     if not txn:
         raise HTTPException(404, "Transaction not found")
+    rec = (await db.execute(select(BankReconciliation).where(
+        BankReconciliation.id == rec_id,
+        BankReconciliation.tenant_id == current_user.tenant_id,
+    ))).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(404, "Reconciliation not found")
+    vresult = await db.execute(select(Voucher).where(
+        Voucher.client_id == rec.client_id,
+        Voucher.tenant_id == current_user.tenant_id,
+        (Voucher.id == payload.tally_ref) | (Voucher.voucher_number == payload.tally_ref) |
+        (Voucher.tally_voucher_id == payload.tally_ref),
+    ))
+    voucher = vresult.scalar_one_or_none()
+    if not voucher:
+        raise HTTPException(404, "Choose a Clearbook voucher that matches this statement line.")
+    reused = await db.execute(select(BankTransaction).where(
+        BankTransaction.suggested_voucher_id == voucher.id,
+        BankTransaction.is_matched == True,
+        BankTransaction.id != txn.id,
+    ))
+    if reused.scalar_one_or_none():
+        raise HTTPException(409, "This voucher is already matched to another bank line.")
+    txn_amount = float(txn.debit or 0) if float(txn.debit or 0) else float(txn.credit or 0)
+    expected_type = "payment" if float(txn.debit or 0) > 0 else "receipt"
+    if (voucher.voucher_type or "").strip().lower() != expected_type:
+        raise HTTPException(400, f"A bank {'debit' if expected_type == 'payment' else 'credit'} must match a {expected_type} voucher.")
+    if abs(abs(float(voucher.amount or 0)) - txn_amount) > 0.01:
+        raise HTTPException(400, "Voucher amount does not equal the statement line amount.")
+    if voucher.voucher_date and txn.transaction_date and abs((voucher.voucher_date - txn.transaction_date).days) > _MATCH_TOLERANCE_DAYS:
+        raise HTTPException(400, "Voucher date is outside the allowed matching window.")
     txn.is_matched = True
     txn.tally_ref = payload.tally_ref
+    txn.suggested_voucher_id = voucher.id
+    txn.suggested_voucher_ref = str(voucher.voucher_number or voucher.id)
     await db.commit()
 
     rec_result = await db.execute(

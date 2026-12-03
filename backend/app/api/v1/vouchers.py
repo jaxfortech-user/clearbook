@@ -203,17 +203,25 @@ async def approve_voucher(
     voucher_id: str,
     req: VoucherApproveRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
+    tid = tenant_filter(current_user)
+    if tid and v.tenant_id != tid:
+        raise HTTPException(404, "Voucher not found")
     if v.status not in ("pending_approval", "draft"):
         raise HTTPException(400, f"Cannot approve a voucher with status '{v.status}'")
 
     # Maker-checker: the approver must differ from the creator
-    approver = (req.approved_by or "").strip()
-    if approver and v.created_by and approver == v.created_by:
+    approver = (current_user.email or current_user.id).strip()
+    if current_user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "Only a CA admin or super admin can approve a voucher.")
+    if not v.created_by:
+        raise HTTPException(400, "Voucher has no recorded maker; assign a maker before approval.")
+    if approver.lower() == v.created_by.strip().lower() or approver == v.created_by:
         raise HTTPException(400, "The approver must be different from the person who created this voucher (maker-checker rule).")
 
     # Period lock: block approvals for vouchers in a locked period
@@ -237,17 +245,19 @@ async def approve_voucher(
         if abs(signed) > 0.01:
             raise HTTPException(400, f"Entries do not balance: difference {signed:.2f}.")
     v.approved_entries = approved
-    v.approved_by = req.approved_by
+    v.approved_by = approver
     v.approved_at = datetime.utcnow()
     v.status = "approved"
     v.updated_at = datetime.utcnow()
     await audit_log(db, "voucher", v.id, "approved", client_id=v.client_id,
-                    actor=req.approved_by, details={"entries_count": len(approved or [])})
+                    actor=approver, details={"entries_count": len(approved or [])})
     await db.commit()
 
     tally_result = None
     if req.post_to_tally and req.tally_company:
-        tally_result = await _post_to_tally_sync(v, req.tally_company, req.tally_host, req.tally_port)
+        source_document = (await db.execute(select(Document).where(Document.id == v.document_id))).scalar_one_or_none() if v.document_id else None
+        tally_result = await _post_to_tally_sync(v, req.tally_company, req.tally_host, req.tally_port,
+                                                party_data=source_document.extracted_data if source_document else None)
         if tally_result.get("offline"):
             return await _queue_for_tally(db, v, tally_result)
         if tally_result.get("success"):
@@ -263,12 +273,17 @@ async def approve_voucher(
             # Read-back verification, through the client's connector
             _cl = (await db.execute(select(Client).filter(Client.id == v.client_id))).scalar_one_or_none()
             verified = await _verify_tally_voucher(
-                _cl, req.tally_company, tally_result.get("tally_voucher_id", ""), v.voucher_date
+                _cl, req.tally_company, str(v.id), v.voucher_date,
+                entries=v.approved_entries or [], narration=v.narration or "",
+                voucher_number=v.voucher_number, bill_ref=v.bill_ref,
+                reference_invoice=v.reference_invoice,
             )
-            tally_result["verified"] = verified
-            await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
+            tally_result["verified"] = verified.get("verified", False)
+            v.tally_verified_at = datetime.utcnow() if tally_result["verified"] else None
+            v.tally_verification = verified
+            await audit_log(db, "voucher", v.id, "tally_verified" if tally_result["verified"] else "tally_verify_failed",
                             client_id=v.client_id,
-                            details={"tally_voucher_id": tally_result.get("tally_voucher_id"), "verified": verified})
+                            details={"tally_voucher_id": tally_result.get("tally_voucher_id"), "verification": verified})
             await db.commit()
 
     return {
@@ -303,16 +318,26 @@ class UpdateEntriesRequest(BaseModel):
     entries: List[VoucherEntrySchema]
 
 
+class UpdateNarrationRequest(BaseModel):
+    narration: str
+
+
 @router.post("/{voucher_id}/update-entries")
 async def update_voucher_entries(
     voucher_id: str,
     req: UpdateEntriesRequest,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
+    tid = tenant_filter(user)
+    if tid and v.tenant_id != tid:
+        raise HTTPException(404, "Voucher not found")
+    if v.status not in ("draft", "pending_approval", "approved", "synced_to_tally", "posted_to_tally"):
+        raise HTTPException(400, "This voucher cannot be edited in its current status")
     # Posted vouchers can be edited only when they can be re-posted to Tally in place
     if v.status == "synced_to_tally" and not v.tally_voucher_id:
         raise HTTPException(400, "Cannot edit entries on a voucher already posted to Tally.")
@@ -320,9 +345,36 @@ async def update_voucher_entries(
     entries_data = [e.model_dump() for e in req.entries]
     v.ledger_entries = entries_data
     v.approved_entries = entries_data
+    v.tally_verified_at = None
+    v.tally_verification = None
     v.updated_at = datetime.utcnow()
     await audit_log(db, "voucher", v.id, "entries_updated", client_id=v.client_id,
                     details={"entries_count": len(entries_data)})
+    await db.commit()
+    await db.refresh(v)
+    return _voucher_to_dict(v)
+
+
+@router.put("/{voucher_id}/narration")
+async def update_voucher_narration(
+    voucher_id: str,
+    req: UpdateNarrationRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    tid = tenant_filter(user)
+    v = (await db.execute(select(Voucher).where(Voucher.id == voucher_id))).scalar_one_or_none()
+    if not v or (tid and v.tenant_id != tid):
+        raise HTTPException(404, "Voucher not found")
+    if v.status not in ("draft", "pending_approval", "approved", "synced_to_tally", "posted_to_tally"):
+        raise HTTPException(400, "This voucher cannot be edited in its current status")
+    old = v.narration or ""
+    v.narration = req.narration.strip()
+    v.tally_verified_at = None
+    v.tally_verification = None
+    v.updated_at = datetime.utcnow()
+    await audit_log(db, "voucher", v.id, "narration_updated", client_id=v.client_id,
+                    actor=user.email, details={"previous": old, "current": v.narration})
     await db.commit()
     await db.refresh(v)
     return _voucher_to_dict(v)
@@ -336,23 +388,31 @@ async def post_voucher_to_tally(
     tally_port: int = Query(9000),
     repost: bool = Query(False),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
+    tid = tenant_filter(current_user)
+    if tid and v.tenant_id != tid:
+        raise HTTPException(404, "Voucher not found")
+    client_lock = (await db.execute(select(Client).filter(Client.id == v.client_id))).scalar_one_or_none()
+    if client_lock and client_lock.period_locked_until and v.voucher_date <= client_lock.period_locked_until:
+        raise HTTPException(400, f"The period up to {client_lock.period_locked_until} is locked. This voucher cannot be posted.")
     if repost:
         # Re-post alters the voucher already in Tally (builder sends ACTION="Alter" when tally_voucher_id is set)
         if v.status not in ("synced_to_tally", "posted_to_tally") or not v.tally_voucher_id:
             raise HTTPException(400, f"Only a voucher already posted to Tally can be re-posted. Status: '{v.status}'")
-        if v.line_items and (v.voucher_type or "").lower() in ("payment", "receipt", "journal", "contra"):
-            raise HTTPException(400, "Re-post is not supported yet for payment, receipt, journal or contra vouchers")
     elif v.status not in ("approved", "pending_approval", "queued_for_tally"):
         raise HTTPException(400, f"Voucher must be approved before posting. Status: '{v.status}'")
 
     client_result = await db.execute(select(Client).filter(Client.id == v.client_id))
     tally_client_obj = client_result.scalar_one_or_none()
-    tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port, client_obj=tally_client_obj)
+    source_document = (await db.execute(select(Document).where(Document.id == v.document_id))).scalar_one_or_none() if v.document_id else None
+    tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port,
+                                            client_obj=tally_client_obj,
+                                            party_data=source_document.extracted_data if source_document else None)
     if tally_result.get("offline"):
         if repost:
             raise HTTPException(503, "Tally PC is offline. Re-post when it is back online.")
@@ -368,10 +428,18 @@ async def post_voucher_to_tally(
                                  "tally_voucher_id": tally_result.get("tally_voucher_id")})
 
         # Read-back verification
-        verified = await _verify_tally_voucher(
-            tally_client_obj, tally_company, tally_result.get("tally_voucher_id", ""), v.voucher_date
+        verification = await _verify_tally_voucher(
+            tally_client_obj, tally_company, str(v.id), v.voucher_date,
+            entries=v.approved_entries or v.ledger_entries or [],
+            narration=v.narration or "",
+            voucher_number=v.voucher_number,
+            bill_ref=v.bill_ref,
+            reference_invoice=v.reference_invoice,
         )
+        verified = verification.get("verified", False)
         tally_result["verified"] = verified
+        v.tally_verified_at = datetime.utcnow() if verified else None
+        v.tally_verification = verification
         await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
                         client_id=v.client_id,
                         details={"tally_voucher_id": tally_result.get("tally_voucher_id"), "verified": verified})
@@ -463,7 +531,9 @@ def _normalize_entries(raw_entries) -> list:
     return normalized
 
 
-async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, client_obj=None) -> dict:
+async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
+                              tally_edu_mode: bool = False, client_obj=None,
+                              party_data: dict | None = None) -> dict:
     try:
         from app.api.v1.tally import _build_voucher_xml, _extract_voucher_number, _ensure_ledgers_via_tunnel, _ensure_stock_items_via_tunnel, _dispatch_payload
         from app.core.tally_routing import route_tally_xml
@@ -507,8 +577,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int, cl
             )
         pass
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
-        _party_data = (v.extracted_data or {}) if hasattr(v, "extracted_data") and v.extracted_data else None
-        await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment", party_data=_party_data)
+        await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment", party_data=party_data)
         if stock_items:
             _, failed_items = await _ensure_stock_items_via_tunnel(company, _effective_client, stock_items)
             if failed_items:
@@ -586,18 +655,16 @@ async def _queue_for_tally(db, v: Voucher, tally_result: dict) -> dict:
 
 
 
-async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, voucher_date) -> bool:
-    """
-    Read the voucher back from Tally through the client's connector and check
-    that its voucher number is present in the date window it was posted to.
-    True only when Tally confirms the voucher; False on any error or if the
-    PC cannot be reached (the post itself is not undone).
-    """
+async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, voucher_date,
+                                entries=None, narration: str = "", voucher_number: str | None = None,
+                                bill_ref: str | None = None, reference_invoice: str | None = None) -> dict:
+    """Read back a posted voucher and compare identity, date, narration, ledgers, values and bill refs."""
     if not voucher_id or client_obj is None or voucher_date is None:
-        return False
+        return {"verified": False, "reason": "Missing Tally connection or voucher identity"}
     try:
         from app.core.tally_routing import route_tally_xml
         from app.api.v1.tally import _xml_escape
+        import xml.etree.ElementTree as ET
         import calendar as _cal
         from datetime import date as _date
 
@@ -623,9 +690,53 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
   </EXPORTDATA></BODY>
 </ENVELOPE>"""
         response = await route_tally_xml(client_obj, xml)
-        return f"<VOUCHERNUMBER>{_xml_escape(str(voucher_id))}</VOUCHERNUMBER>" in response
-    except Exception:
-        return False
+        root = ET.fromstring(response)
+        candidates = [node for node in root.iter() if node.tag.upper().endswith("VOUCHER")]
+        def local_child_text(parent, name):
+            found = next((child for child in parent.iter()
+                          if child.tag.rsplit("}", 1)[-1].upper() == name.upper()), None)
+            return (found.text or "").strip() if found is not None else ""
+        node = next((item for item in candidates if
+                     item.attrib.get("REMOTEID", "") in {voucher_id, voucher_number or ""} or
+                     local_child_text(item, "REMOTEID") in {voucher_id, voucher_number or ""}), None)
+        if node is None:
+            return {"verified": False, "reason": "No exported Tally voucher with the Clearbook remote ID"}
+        def child_text(parent, name):
+            found = next((child for child in parent
+                          if child.tag.rsplit("}", 1)[-1].upper() == name.upper()), None)
+            return (found.text or "").strip() if found is not None else ""
+        checks = {"remote_id": True}
+        tally_date = child_text(node, "DATE")
+        checks["date"] = tally_date == voucher_date.strftime("%Y%m%d")
+        checks["narration"] = child_text(node, "NARRATION") == narration.strip()
+        expected: dict[str, float] = {}
+        for entry in entries or []:
+            name = str(entry.get("ledger_name") or "").strip().casefold()
+            if name:
+                expected[name] = expected.get(name, 0.0) + abs(float(entry.get("amount") or 0))
+        actual: dict[str, float] = {}
+        actual_refs = set()
+        for entry in node.iter():
+            tag = entry.tag.upper()
+            if tag.endswith("ALLLEDGERENTRIES.LIST") or tag.endswith("LEDGERENTRIES.LIST"):
+                ledger = child_text(entry, "LEDGERNAME").casefold()
+                amount_text = child_text(entry, "AMOUNT")
+                if ledger and amount_text:
+                    actual[ledger] = actual.get(ledger, 0.0) + abs(float(amount_text.replace(",", "")))
+            if tag.endswith("BILLALLOCATIONS.LIST"):
+                ref = child_text(entry, "NAME")
+                if ref:
+                    actual_refs.add(ref.casefold())
+        checks["ledger_amounts"] = all(abs(actual.get(name, -1) - amount) <= 0.01 for name, amount in expected.items())
+        expected_refs = {str(entry.get("bill_ref")).strip().casefold() for entry in entries or [] if entry.get("bill_ref")}
+        expected_bill = reference_invoice or bill_ref
+        if expected_bill:
+            expected_refs.add(str(expected_bill).strip().casefold())
+        checks["bill_references"] = expected_refs.issubset(actual_refs)
+        return {"verified": all(checks.values()), "checks": checks,
+                "tally_voucher_number": child_text(node, "VOUCHERNUMBER")}
+    except Exception as exc:
+        return {"verified": False, "reason": f"Tally read-back failed: {type(exc).__name__}"}
 
 
 # -- Serializer --------------------------------------------------------------
@@ -636,12 +747,14 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "id": v.id,
         "client_id": v.client_id,
         "document_id": v.document_id,
+        "replaces_voucher_id": v.replaces_voucher_id,
         "voucher_type": v.voucher_type,
         "voucher_number": getattr(v, "voucher_number", None),
         "date": v.voucher_date.isoformat() if v.voucher_date else None,
         "voucher_date": v.voucher_date.isoformat() if v.voucher_date else None,
         "party_name": v.party_name,
         "narration": v.narration,
+        "declared_side": v.declared_side,
         "reference_number": v.bill_ref,
         "total_amount": float(v.amount) if v.amount else 0,
         "amount": float(v.amount) if v.amount else 0,
@@ -665,6 +778,8 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "review_flags": getattr(v, "review_flags", None) or [],
         "tally_company": getattr(v, "tally_company", None),
         "tally_sync_at": v.tally_sync_at.isoformat() if getattr(v, "tally_sync_at", None) else None,
+        "tally_verified_at": v.tally_verified_at.isoformat() if getattr(v, "tally_verified_at", None) else None,
+        "tally_verification": v.tally_verification,
         "created_at": v.created_at.isoformat() if v.created_at else None,
         "updated_at": v.updated_at.isoformat() if v.updated_at else None,
     }
@@ -697,7 +812,7 @@ class SettleRequest(BaseModel):
     settled_date: Optional[str] = None
 
 
-def _outstanding_dict(v: Voucher):
+def _outstanding_dict(v: Voucher, outstanding: Optional[float] = None):
     return {
         "id": v.id,
         "voucher_type": v.voucher_type,
@@ -705,11 +820,12 @@ def _outstanding_dict(v: Voucher):
         "voucher_date": v.voucher_date.isoformat() if v.voucher_date else None,
         "party_name": v.party_name,
         "amount": float(v.amount or 0),
+        "outstanding": round(float(v.amount or 0) if outstanding is None else outstanding, 2),
         "tax_amount": float(v.tax_amount or 0),
         "narration": v.narration,
         "reference_number": v.bill_ref,
         "status": v.status,
-        "is_settled": v.is_settled,
+        "is_settled": (float(v.amount or 0) if outstanding is None else outstanding) <= 0.005,
         "settled_ref": v.settled_ref,
         "settled_date": v.settled_date.isoformat() if v.settled_date else None,
     }
@@ -722,19 +838,47 @@ async def get_outstanding(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Return purchase + sales invoices for a client, unsettled by default."""
+    """Return invoice balances calculated from explicit bill references."""
     tid = tenant_filter(user)
-    invoice_types = ["Purchase", "Sales", "purchase_invoice", "sales_invoice"]
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.voucher_type.in_(invoice_types),
+        Voucher.tally_verified_at.is_not(None),
     )
     if tid:
         q = q.where(Voucher.tenant_id == tid)
-    if not include_settled:
-        q = q.where(Voucher.is_settled == False)
     result = await db.execute(q.order_by(Voucher.voucher_date))
-    return [_outstanding_dict(v) for v in result.scalars().all()]
+    vouchers = result.scalars().all()
+    invoice_types = {"Purchase", "Sales", "purchase_invoice", "sales_invoice", "Purchase Invoice", "Sales Invoice"}
+    invoices: dict[tuple[str, str], tuple[Voucher, float]] = {}
+    for v in vouchers:
+        if v.voucher_type not in invoice_types or v.status not in ("approved", "synced_to_tally", "posted_to_tally"):
+            continue
+        ref = (v.bill_ref or v.voucher_number or "").strip().upper()
+        if ref:
+            invoices[(str(v.party_name or "").strip().casefold(), ref)] = (v, float(v.amount or 0))
+    balances = {key: amount for key, (_, amount) in invoices.items()}
+    for v in vouchers:
+        if v.status not in ("approved", "synced_to_tally", "posted_to_tally"):
+            continue
+        vtype = (v.voucher_type or "").lower()
+        if vtype not in {"receipt", "payment", "credit note", "credit_note"}:
+            continue
+        party = str(v.party_name or "").strip().casefold()
+        for entry in (v.approved_entries or v.ledger_entries or []):
+            if vtype in {"credit note", "credit_note"} and not entry.get("bill_ref") and str(entry.get("ledger_name") or "").strip().casefold() != party:
+                continue
+            ref = str(entry.get("bill_ref") or "").strip().upper()
+            if not ref and vtype in {"credit note", "credit_note"}:
+                ref = str(v.reference_invoice or v.bill_ref or "").strip().upper()
+            key = (party, ref)
+            if key in balances:
+                balances[key] = max(0.0, balances[key] - float(entry.get("amount") or 0))
+    rows = []
+    for key, (v, _) in invoices.items():
+        balance = balances[key]
+        if include_settled or balance > 0.005:
+            rows.append(_outstanding_dict(v, balance))
+    return rows
 
 
 @router.post("/{voucher_id}/settle")
@@ -752,6 +896,30 @@ async def settle_voucher(
     tid = tenant_filter(user)
     if tid and voucher.tenant_id != tid:
         raise HTTPException(403, "Access denied")
+    ref = (voucher.bill_ref or voucher.voucher_number or "").strip().casefold()
+    if not ref:
+        raise HTTPException(400, "This invoice has no bill reference and cannot be marked settled safely.")
+    result = await db.execute(select(Voucher).where(
+        Voucher.client_id == voucher.client_id,
+        Voucher.tenant_id == voucher.tenant_id,
+        Voucher.tally_verified_at.is_not(None),
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+    ))
+    allocated = 0.0
+    for settlement in result.scalars().all():
+        vtype = (settlement.voucher_type or "").strip().lower()
+        if vtype not in {"receipt", "payment", "credit note", "credit_note"}:
+            continue
+        if (settlement.party_name or "").strip().casefold() != (voucher.party_name or "").strip().casefold():
+            continue
+        entries = settlement.approved_entries or settlement.ledger_entries or []
+        for entry in entries:
+            entry_ref = str(entry.get("bill_ref") or "").strip().casefold()
+            is_party_line = str(entry.get("ledger_name") or "").strip().casefold() == (voucher.party_name or "").strip().casefold()
+            if entry_ref == ref or (vtype in {"credit note", "credit_note"} and not entry_ref and is_party_line and (settlement.reference_invoice or "").strip().casefold() == ref):
+                allocated += float(entry.get("amount") or 0)
+    if allocated + 0.01 < float(voucher.amount or 0):
+        raise HTTPException(409, f"Verified bill allocations cover {allocated:.2f} of {float(voucher.amount or 0):.2f}. Post and verify the remaining amount before marking this invoice settled.")
     voucher.is_settled = True
     voucher.settled_ref = req.settled_ref
     voucher.settled_date = (
@@ -760,7 +928,7 @@ async def settle_voucher(
     )
     voucher.updated_at = datetime.utcnow()
     await db.commit()
-    return _outstanding_dict(voucher)
+    return _outstanding_dict(voucher, 0.0)
 
 
 # â”€â”€ Tally XML builders for Payment / Receipt / Journal / Contra â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1019,7 +1187,11 @@ async def _check_bank_statement_match(db, v):
     )).scalars().all()
     for t in txns:
         side = float(t.debit or 0) if want_debit else float(t.credit or 0)
-        if (abs(side - amount) < 0.01 and v.voucher_date and t.transaction_date
+        linked = t.is_matched and (
+            t.suggested_voucher_id == v.id
+            or t.tally_ref in {v.id, v.voucher_number, v.tally_voucher_id}
+        )
+        if (linked and abs(side - amount) < 0.01 and v.voucher_date and t.transaction_date
                 and abs((t.transaction_date - v.voucher_date).days) <= 3):
             return None
     side_name = "debit" if want_debit else "credit"
@@ -1043,13 +1215,19 @@ class DeliveryNotesRequest(BaseModel):
 
 
 @router.put("/{voucher_id}/delivery-notes")
-async def set_delivery_notes(voucher_id: str, req: DeliveryNotesRequest, db: AsyncSession = Depends(get_db)):
+async def set_delivery_notes(voucher_id: str, req: DeliveryNotesRequest, db: AsyncSession = Depends(get_db),
+                             user: User = Depends(get_current_user)):
     """Record one or more delivery notes against one invoice. Re-post to Tally to send them."""
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
+    tid = tenant_filter(user)
+    if tid and v.tenant_id != tid:
+        raise HTTPException(404, "Voucher not found")
     v.delivery_notes = [d.model_dump() for d in req.delivery_notes]
+    v.tally_verified_at = None
+    v.tally_verification = None
     v.updated_at = datetime.utcnow()
     await db.commit()
     return {"success": True, "count": len(v.delivery_notes)}
@@ -1073,6 +1251,8 @@ async def _check_credit_note_reference(db, v):
     ))).scalars().first()
     if not orig:
         return f"Original {orig_type} invoice {ref} was not found for this client."
+    if (orig.party_name or "").strip().casefold() != (v.party_name or "").strip().casefold():
+        return "The referenced invoice belongs to a different party. Correct the credit/debit note party or invoice reference."
     prior = (await db.execute(select(func.coalesce(func.sum(Voucher.amount), 0)).where(
         Voucher.client_id == v.client_id,
         Voucher.reference_invoice == ref,
@@ -1091,13 +1271,19 @@ class ReferenceInvoiceRequest(BaseModel):
 
 
 @router.put("/{voucher_id}/reference-invoice")
-async def set_reference_invoice(voucher_id: str, req: ReferenceInvoiceRequest, db: AsyncSession = Depends(get_db)):
+async def set_reference_invoice(voucher_id: str, req: ReferenceInvoiceRequest, db: AsyncSession = Depends(get_db),
+                                user: User = Depends(get_current_user)):
     """Set the invoice a credit or debit note reverses."""
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
+    tid = tenant_filter(user)
+    if tid and v.tenant_id != tid:
+        raise HTTPException(404, "Voucher not found")
     v.reference_invoice = req.reference_invoice.strip()
+    v.tally_verified_at = None
+    v.tally_verification = None
     v.updated_at = datetime.utcnow()
     await db.commit()
     return {"success": True, "reference_invoice": v.reference_invoice}
@@ -1274,3 +1460,41 @@ async def mark_cancelled_in_tally(
                     details={"previous_status": old_status, "reference": v.bill_ref or ""})
     await db.commit()
     return {"id": v.id, "status": v.status}
+
+
+@router.post("/{voucher_id}/replacement")
+async def create_cancelled_voucher_replacement(
+    voucher_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Create an auditable new draft after the original was cancelled in Tally."""
+    tid = tenant_filter(user)
+    old = (await db.execute(select(Voucher).where(Voucher.id == voucher_id))).scalar_one_or_none()
+    if not old or (tid and old.tenant_id != tid):
+        raise HTTPException(404, "Voucher not found")
+    if old.status != "cancelled_in_tally":
+        raise HTTPException(400, "Cancel the original voucher in Tally and mark it cancelled before creating its replacement")
+    existing = (await db.execute(select(Voucher.id).where(Voucher.replaces_voucher_id == old.id))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(409, f"A replacement already exists: {existing}")
+    replacement = Voucher(
+        id=str(uuid.uuid4()), tenant_id=old.tenant_id, client_id=old.client_id,
+        document_id=old.document_id, replaces_voucher_id=old.id,
+        voucher_type=old.voucher_type, declared_side=old.declared_side,
+        voucher_date=old.voucher_date, party_name=old.party_name, narration=old.narration,
+        amount=old.amount, tax_amount=old.tax_amount, currency=old.currency,
+        ledger_entries=old.approved_entries or old.ledger_entries,
+        approved_entries=None, created_by=user.email,
+        bill_ref=old.bill_ref, bill_party=old.bill_party,
+        invoice_subtype=old.invoice_subtype, stock_items=old.stock_items,
+        dispatch_details=old.dispatch_details, delivery_notes=old.delivery_notes,
+        reference_invoice=old.reference_invoice, party_address=old.party_address,
+        status="draft",
+    )
+    db.add(replacement)
+    await audit_log(db, "voucher", replacement.id, "replacement_created", client_id=old.client_id,
+                    actor=user.email, details={"replaces_voucher_id": old.id})
+    await db.commit()
+    await db.refresh(replacement)
+    return _voucher_to_dict(replacement)

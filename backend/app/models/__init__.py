@@ -9,3 +9,4 @@ from app.models.bank_reconciliation import BankReconciliation, BankTransaction  
 from app.models.checklist import ChecklistState, ChecklistItem
 from app.models.client_period import ClientPeriod, PeriodChecklistItem, VATReturn
 from app.models.tally_connector import TallyConnector
+from app.models.logistics import LogisticsRecord

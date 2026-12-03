@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, date
-from sqlalchemy import String, DateTime, Boolean, Text, UniqueConstraint, Date
+from sqlalchemy import String, DateTime, Boolean, Text, UniqueConstraint, Date, JSON
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -32,6 +32,9 @@ class Client(Base):
     tally_connector_status: Mapped[str] = mapped_column(String(20), default="not_installed")  # NEW
     connector_id: Mapped[str] = mapped_column(String(36), nullable=True, index=True)  # tally_connectors.id
     opening_balances_posted_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    opening_balances_remote_id: Mapped[str] = mapped_column(String(36), nullable=True)
+    opening_balances_verified_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    opening_balances_verification: Mapped[dict] = mapped_column(JSON, nullable=True)
     period_locked_until: Mapped[date] = mapped_column(Date, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

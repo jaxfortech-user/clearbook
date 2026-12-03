@@ -19,6 +19,9 @@ from app.models.client_period import (
     VATReturn,
     VATReturnStatus,
 )
+from app.models.client import Client
+from app.models.voucher import Voucher
+from app.models.bank_reconciliation import BankReconciliation, BankTransaction
 
 router = APIRouter()
 
@@ -202,6 +205,88 @@ class ChecklistUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class ExpectedFiguresUpdate(BaseModel):
+    figures: dict[str, float]
+
+
+EXPECTED_FIGURE_KEYS = {"sales", "purchases", "output_vat", "input_vat", "net_vat", "bank_closing", "stock_value"}
+
+
+async def _period_comparison(period: ClientPeriod, db: AsyncSession) -> dict:
+    result = await db.execute(select(Voucher).where(
+        Voucher.client_id == str(period.client_id),
+        Voucher.tenant_id == str(period.tenant_id),
+        Voucher.voucher_date >= period.period_start,
+        Voucher.voucher_date <= period.period_end,
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+        Voucher.tally_verified_at.is_not(None),
+    ))
+    vouchers = result.scalars().all()
+    actual = {key: 0.0 for key in EXPECTED_FIGURE_KEYS}
+    for voucher in vouchers:
+        vtype = (voucher.voucher_type or "").strip().lower()
+        side = voucher.declared_side or ""
+        if vtype in {"sales", "sales_invoice"} or side == "our_sales_invoice":
+            actual["sales"] += float(voucher.amount or 0)
+        if vtype in {"purchase", "purchase_invoice", "purchase invoice"} or side == "supplier_invoice":
+            actual["purchases"] += float(voucher.amount or 0)
+        if side in {"our_sales_invoice", "supplier_invoice", "our_credit_note", "supplier_credit_note", "bank_charges_voucher"}:
+            for entry in voucher.approved_entries or voucher.ledger_entries or []:
+                ledger = (entry.get("ledger_name") or "").lower()
+                amount = float(entry.get("amount") or 0)
+                is_debit = bool(entry.get("is_debit", False))
+                if "output vat" in ledger:
+                    actual["output_vat"] += -amount if is_debit else amount
+                elif "input vat" in ledger:
+                    actual["input_vat"] += amount if is_debit else -amount
+    actual["net_vat"] = actual["output_vat"] - actual["input_vat"]
+    from app.services.stock_valuation import calculate_stock
+    stock = calculate_stock(vouchers)
+    actual["stock_value"] = round(sum(item["value"] for item in stock.values()), 2)
+    recs = (await db.execute(select(BankReconciliation).where(
+        BankReconciliation.client_id == str(period.client_id),
+        BankReconciliation.tenant_id == str(period.tenant_id),
+        BankReconciliation.period_start <= period.period_end,
+        BankReconciliation.period_end >= period.period_start,
+    ))).scalars().all()
+    bank_transaction_rows = []
+    verified_matched_vouchers: set[str] = set()
+    if recs:
+        bank_transaction_rows = (await db.execute(select(BankTransaction).where(
+            BankTransaction.reconciliation_id.in_([row.id for row in recs]),
+        ))).scalars().all()
+        actual["bank_closing"] = sum(float(row.statement_balance or row.closing_balance or 0) for row in recs)
+        matched_ids = {row.suggested_voucher_id for row in bank_transaction_rows if row.is_matched and row.suggested_voucher_id}
+        if matched_ids:
+            verified_matched_vouchers = set((await db.execute(select(Voucher.id).where(
+                Voucher.id.in_(matched_ids),
+                Voucher.tally_verified_at.is_not(None),
+                Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+            ))).scalars().all())
+    expected = period.expected_figures or {}
+    dynamic_expected = {key: value for key, value in expected.items() if key.startswith("stock_qty:")}
+    actual.update({key: round(stock.get(key.removeprefix("stock_qty:").casefold(), {}).get("qty", 0), 3) for key in dynamic_expected})
+    comparisons = {
+        key: {"expected": round(float(expected[key]), 2), "actual": round(value, 2),
+              "variance": round(value - float(expected[key]), 2),
+              "matches": abs(value - float(expected[key])) <= 0.01}
+        for key, value in actual.items() if key in expected
+    }
+    complete = EXPECTED_FIGURE_KEYS.issubset(expected.keys()) and all("|" in key for key in dynamic_expected)
+    bank_reconciled = (
+        bool(recs) and bool(bank_transaction_rows)
+        and all(row.is_matched and row.suggested_voucher_id in verified_matched_vouchers for row in bank_transaction_rows)
+    )
+    ready = complete and bank_reconciled and all(row["matches"] for row in comparisons.values())
+    return {"period_id": str(period.id), "actual": {k: round(v, 2) for k, v in actual.items()},
+            "expected": expected, "comparisons": comparisons, "complete": complete,
+            "ready_for_signoff": ready,
+            "bank_reconciliation": {"statements": len(recs), "lines": len(bank_transaction_rows),
+                                   "matched_lines": sum(1 for row in bank_transaction_rows if row.is_matched),
+                                   "complete": bank_reconciled},
+            "source": "Clearbook vouchers marked posted to Tally; independently verify live Tally before filing"}
+
+
 class VATReturnUpdate(BaseModel):
     box1_amount: Optional[float] = None
     box1_vat: Optional[float] = None
@@ -368,7 +453,40 @@ async def get_period(
     current_user: Any = Depends(get_current_user),
 ):
     period = await _get_period(period_id, current_user.tenant_id, db)
+
     return _serialize_period(period)
+
+
+@router.put("/{period_id}/expected-figures")
+async def update_expected_figures(
+    period_id: UUID,
+    body: ExpectedFiguresUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    period = await _get_period(period_id, current_user.tenant_id, db)
+    if current_user.role not in ("super_admin", "ca_admin"):
+        raise HTTPException(status_code=403, detail="Only a CA admin can set expected close figures")
+    if period.status != PeriodStatus.OPEN:
+        raise HTTPException(status_code=400, detail="Expected figures cannot be changed after the period is closed")
+    unknown = {key for key in body.figures if key not in EXPECTED_FIGURE_KEYS and not key.startswith("stock_qty:")}
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unsupported expected figure keys: {', '.join(sorted(unknown))}")
+    if any(not isinstance(value, (int, float)) for value in body.figures.values()):
+        raise HTTPException(status_code=400, detail="Expected figures must be numeric")
+    period.expected_figures = {key: round(float(value), 2) for key, value in body.figures.items()}
+    await db.commit()
+    return await _period_comparison(period, db)
+
+
+@router.get("/{period_id}/comparison")
+async def get_period_comparison(
+    period_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    period = await _get_period(period_id, current_user.tenant_id, db)
+    return await _period_comparison(period, db)
 
 
 @router.patch("/{period_id}/checklist/{item_key}")
@@ -381,6 +499,14 @@ async def update_checklist_item(
 ):
     """Tick off (or revert) any checklist step by its key."""
     period = await _get_period(period_id, current_user.tenant_id, db)
+
+    if period.status in (PeriodStatus.CLOSED, PeriodStatus.FILED) and item_key == "ca_signoff" and body.status != ChecklistStatus.COMPLETE:
+        raise HTTPException(status_code=400, detail="A closed period cannot be reopened by changing its sign-off checklist item.")
+    if item_key == "ca_signoff" and body.status == ChecklistStatus.COMPLETE:
+        if current_user.role not in ("ca_admin", "super_admin"):
+            raise HTTPException(status_code=403, detail="Only a CA admin can sign off a period.")
+        if period.assigned_to and str(current_user.id) == str(period.assigned_to):
+            raise HTTPException(status_code=400, detail="The assigned preparer cannot sign off the same period.")
 
     item = next((i for i in period.checklist_items if i.item_key == item_key), None)
     if not item:
@@ -399,9 +525,15 @@ async def update_checklist_item(
 
     # Auto-advance: ca_signoff → CLOSED
     if item_key == "ca_signoff" and body.status == ChecklistStatus.COMPLETE:
+        comparison = await _period_comparison(period, db)
+        if not comparison["ready_for_signoff"]:
+            raise HTTPException(status_code=400, detail="Close comparison is incomplete or has variances. Complete all expected figures and resolve differences before CA sign-off.")
         period.status = PeriodStatus.CLOSED
         period.closed_at = datetime.now(timezone.utc)
         period.reviewed_by = str(current_user.id)
+        client = (await db.execute(select(Client).where(Client.id == str(period.client_id)))).scalar_one_or_none()
+        if client and (client.period_locked_until is None or client.period_locked_until < period.period_end):
+            client.period_locked_until = period.period_end
 
     await db.commit()
     await db.refresh(item)

@@ -332,9 +332,19 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         if computed_subtotal > 0:
             subtotal = computed_subtotal
 
-    # Build stock_items (for item invoices with physical goods)
+    # Service and courier lines are expenses even when an OCR model assigns a
+    # physical-looking unit. Never auto-create stock for these categories.
+    courier_ledger = _courier_ledger(extracted_data)
+    is_service = extracted_data.get("expense_type") == "service" or any(
+        term in " ".join(str(li.get("description") or "").lower() for li in line_items)
+        for term in ("service", "consult", "maintenance", "repair", "delivery", "freight", "shipping")
+    )
+
+    # Build stock_items only for actual goods, not service/courier expenses.
     has_stock_items = (
         invoice_subtype == "item_invoice"
+        and not is_service
+        and courier_ledger is None
         and any(li.get("quantity") and _is_physical_unit(li.get("unit")) for li in line_items)
     )
     stock_items = []
@@ -532,6 +542,15 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         }
 
     if doc_type == "purchase_invoice":
+        if is_service and not courier_ledger and not extracted_data.get("default_expense_ledger"):
+            return {
+                "needs_review": True,
+                "review_reason": "Choose the correct expense ledger for this service invoice before creating a voucher.",
+                "voucher_type": None,
+                "entries": [],
+                "stock_items": [],
+                "total_amount": total,
+            }
         entries = []
         if has_stock_items:
             # Each stock item maps to its own purchase ledger line
@@ -545,11 +564,9 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                 })
         else:
             # Services go to Service Charges; goods without stock items stay on Purchase Account
-            is_service = extracted_data.get("expense_type") == "service" or (
-                bool(line_items) and all("service" in str(li.get("description") or "").lower() for li in line_items))
             entries.append({
                 "ledger_name": extracted_data.get("default_expense_ledger")
-                    or _courier_ledger(extracted_data) or ("Service Charges" if is_service else "Purchase Account"),
+                    or courier_ledger or "Purchase Account",
                 "is_debit": True,
                 "amount": round(subtotal, 2),
                 "notes": "Purchase/expense (excl VAT)",
@@ -837,9 +854,9 @@ COURIER_LEDGER = "Courier Charges"
 
 
 def _courier_ledger(data) -> str | None:
-    """Courier invoices go to a courier expense ledger, never to Service Charges."""
+    """Courier and freight charges use the dedicated courier expense ledger."""
     text = " ".join(str(data.get(k) or "") for k in ("vendor_name", "description", "line_items"))
-    if "courier" in text.lower():
+    if re.search(r"\b(courier|freight|shipping|delivery)\b", text, re.I):
         return COURIER_LEDGER
     return None
 

@@ -4,6 +4,7 @@ Posted once per client. Ledgers are created with explicit Tally groups (not gues
 the journal is dated on the books-beginning date, and the client is marked as posted.
 """
 import re
+import uuid
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from decimal import Decimal
@@ -94,6 +95,9 @@ async def post_opening_balances(
         narration=req.narration, entries=entries, stock_items=[],
         invoice_subtype="accounting_invoice", reference="", master_id="", dispatch=None,
     )
+    remote_id = str(uuid.uuid4())
+    from app.api.v1.vouchers import _retag_voucher, _verify_tally_voucher
+    xml = _retag_voucher(xml, remote_id, False)
     try:
         resp = await route_tally_xml(client, xml)
     except ConnectionError:
@@ -109,10 +113,18 @@ async def post_opening_balances(
         raise HTTPException(422, "Tally did not create the opening journal. Response: " + resp[:500])
 
     client.opening_balances_posted_at = datetime.utcnow()
+    client.opening_balances_remote_id = remote_id
+    verification = await _verify_tally_voucher(
+        client, company, remote_id, req.books_begin, entries=entries, narration=req.narration,
+    )
+    client.opening_balances_verification = verification
+    client.opening_balances_verified_at = datetime.utcnow() if verification.get("verified") else None
     await db.commit()
     return {
         "status": "posted",
         "company": company,
         "books_begin": req.books_begin.isoformat(),
         "total": float(debits),
+        "verified": bool(verification.get("verified")),
+        "verification": verification,
     }

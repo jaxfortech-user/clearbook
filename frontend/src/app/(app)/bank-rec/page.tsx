@@ -145,7 +145,7 @@ export default function BankRecPage() {
                     {unmatched.map((txn, i) => (
                       <tr key={txn.id} style={{ borderBottom: i < unmatched.length - 1 ? "1px solid #f5f5f5" : "none" }}>
                         <td style={{ padding: "10px 16px", fontSize: "12px", color: "#525252", whiteSpace: "nowrap" }}>{txn.date}</td>
-                        <td style={{ padding: "10px 16px", fontSize: "13px", color: "#0a0a0a", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{txn.description}</td>
+                        <td style={{ padding: "10px 16px", fontSize: "13px", color: "#0a0a0a", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
                         <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
                         <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                         <td style={{ padding: "10px 16px" }}><StatusPill matched={false} /></td>
@@ -209,7 +209,7 @@ export default function BankRecPage() {
                       onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
                       onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
                       <td style={{ padding: "10px 16px", fontSize: "12px", color: "#525252", whiteSpace: "nowrap" }}>{txn.date}</td>
-                      <td style={{ padding: "10px 16px", fontSize: "13px", color: "#0a0a0a", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{txn.description}</td>
+                      <td style={{ padding: "10px 16px", fontSize: "13px", color: "#0a0a0a", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: "#525252" }}>{fmt(txn.balance)}</td>

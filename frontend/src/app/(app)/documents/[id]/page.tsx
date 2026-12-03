@@ -190,6 +190,12 @@ function DocumentDetailPage() {
   const [savingLedger, setSavingLedger] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [ledgerSaved, setLedgerSaved] = useState(false);
+  const [linkedVouchers, setLinkedVouchers] = useState<any[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
+  const [logisticsInvoiceId, setLogisticsInvoiceId] = useState("");
+  const [logisticsOrderId, setLogisticsOrderId] = useState("");
+  const [savingLogistics, setSavingLogistics] = useState(false);
+  const [logisticsMessage, setLogisticsMessage] = useState("");
 
   useEffect(() => {
     fetchJson<{ id: string; name: string }[]>(`${API}/api/v1/clients/`)
@@ -230,8 +236,9 @@ function DocumentDetailPage() {
     journal: "journal_voucher",
     journal_voucher: "journal_voucher",
     opening_balance: "journal_voucher",
-    delivery_note: "delivery_note_voucher",
-    grn: "grn_voucher",
+    delivery_note: "delivery_note",
+    grn: "grn",
+    purchase_order: "purchase_order",
   };
 
   useEffect(() => {
@@ -307,10 +314,57 @@ function DocumentDetailPage() {
     }
   };
 
+  const handleSaveLogistics = async () => {
+    if (!doc?.client_id || !extracted) return;
+    const side = declaredSide || doc.declared_side || "";
+    const recordType = side;
+    const extractedItems = (extracted.line_items || []).map(item => ({
+      item_name: String(item.description || item.item_name || "").trim(),
+      quantity: Number(item.quantity || item.qty || 0),
+      unit: String(item.unit || item.per || "Nos").trim(),
+    })).filter(item => item.item_name && item.quantity > 0);
+    if (!extractedItems.length) {
+      setLogisticsMessage("No item quantities were extracted. Add quantities to the document fields and try again.");
+      return;
+    }
+    if (recordType === "delivery_note" && !logisticsInvoiceId) {
+      setLogisticsMessage("Choose the sales invoice this delivery note belongs to.");
+      return;
+    }
+    if (recordType === "grn" && (!logisticsInvoiceId || !logisticsOrderId)) {
+      setLogisticsMessage("Choose both the purchase order and purchase invoice for this GRN.");
+      return;
+    }
+    setSavingLogistics(true);
+    setLogisticsMessage("");
+    try {
+      const payload = {
+        client_id: doc.client_id,
+        record_type: recordType,
+        record_number: String(extracted.document_number || extracted.invoice_number || doc.file_name || doc.id),
+        record_date: String(extracted.document_date || extracted.invoice_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        invoice_voucher_id: logisticsInvoiceId || undefined,
+        linked_record_id: recordType === "grn" ? logisticsOrderId : undefined,
+        document_id: doc.id,
+        items: extractedItems,
+        notes: extracted.notes || undefined,
+      };
+      const result = await fetchJson<{ match?: { quantities_match?: boolean } }>(`${API}/api/v1/logistics/`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      setLogisticsMessage(result.match?.quantities_match ? "Saved. Quantities match the invoice." : "Saved as a memo record. Review the quantity comparison before sign-off.");
+    } catch (e: unknown) {
+      setLogisticsMessage(e instanceof Error ? e.message : "Could not save the logistics record.");
+    } finally {
+      setSavingLogistics(false);
+    }
+  };
+
   const docName = doc?.file_name ?? doc?.name ?? "Document";
   const docType = doc?.document_type ?? doc?.type ?? "Unknown";
   const confidence = doc?.confidence_score ?? doc?.confidence ?? 0;
-  const extracted = doc?.extracted_data;
+  const extracted = reextracting || doc?.status === "processing" ? undefined : doc?.extracted_data;
+  const logisticsSide = ["delivery_note", "grn", "purchase_order"].includes(declaredSide || doc?.declared_side || "");
   const transactions = extracted?.transactions ?? extracted?.line_items ?? [];
 
   // Supplier key used by the backend: TRN digits when known, otherwise the normalised name.
@@ -320,6 +374,15 @@ function DocumentDetailPage() {
   };
   const supplierName = String(doc?.extracted_data?.vendor_name ?? "");
   const supplierTrn = String(doc?.extracted_data?.vendor_trn ?? "");
+
+  useEffect(() => {
+    if (!doc?.client_id) return;
+    fetchJson<any[]>(`${API}/api/v1/vouchers/?client_id=${encodeURIComponent(doc.client_id)}`)
+      .then(rows => setLinkedVouchers(rows || [])).catch(() => setLinkedVouchers([]));
+    fetchJson<any[]>(`${API}/api/v1/logistics/?client_id=${encodeURIComponent(doc.client_id)}`)
+      .then(rows => setPurchaseOrders((rows || []).filter(row => row.record_type === "purchase_order")))
+      .catch(() => setPurchaseOrders([]));
+  }, [doc?.client_id]);
 
   // Pre-fill the saved ledger for this supplier, if one was chosen before.
   useEffect(() => {
@@ -506,6 +569,9 @@ function DocumentDetailPage() {
                   <option value="our_receipt_voucher">Receipt (customer paid us)</option>
                   <option value="our_payment_voucher">Payment voucher (we paid, via bank)</option>
                   <option value="cash_payment_voucher">Cash payment voucher (we paid, cash)</option>
+                  <option value="delivery_note">Delivery note (memo only)</option>
+                  <option value="purchase_order">Purchase order (memo only)</option>
+                  <option value="grn">Goods received note (memo only)</option>
                   <option value="bank_charges_voucher">Bank charges from statement</option>
                   <option value="bank_interest_received_voucher">Bank interest received</option>
                   <option value="journal_voucher">Journal voucher (opening balance / VAT settlement / depreciation / stock)</option>
@@ -521,7 +587,7 @@ function DocumentDetailPage() {
                 {sideError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{sideError}</span>}
               </div>
             )}
-            {canCreateVoucher && (
+            {canCreateVoucher && !logisticsSide && (
               <Button
                 size="sm"
                 disabled={creating || !doc?.declared_side}
@@ -577,6 +643,35 @@ function DocumentDetailPage() {
         >
           <ArrowLeft size={12} /> Back to Documents
         </button>
+
+        {canCreateVoucher && logisticsSide && (
+          <Section title="Save memo logistics record">
+            <p style={{ fontSize: "12px", color: "#737373", margin: "8px 0 12px" }}>
+              Purchase orders, delivery notes and GRNs are stored for matching and do not post accounting or stock movements.
+            </p>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+              {logisticsSide && (declaredSide || doc?.declared_side) !== "purchase_order" && (
+                <select value={logisticsInvoiceId} onChange={e => setLogisticsInvoiceId(e.target.value)}
+                  style={{ height: "34px", minWidth: "250px", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "0 8px" }}>
+                  <option value="">Link to invoice…</option>
+                  {linkedVouchers.filter(v => (v.voucher_type || "").toLowerCase() === ((declaredSide || doc?.declared_side) === "delivery_note" ? "sales" : "purchase"))
+                    .map(v => <option key={v.id} value={v.id}>{v.voucher_number || v.reference_number || v.id} · {v.party_name || ""} · {v.amount}</option>)}
+                </select>
+              )}
+              {(declaredSide || doc?.declared_side) === "grn" && (
+                <select value={logisticsOrderId} onChange={e => setLogisticsOrderId(e.target.value)}
+                  style={{ height: "34px", minWidth: "250px", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "0 8px" }}>
+                  <option value="">Link to purchase order…</option>
+                  {purchaseOrders.map(row => <option key={row.id} value={row.id}>{row.record_number}</option>)}
+                </select>
+              )}
+              <Button size="sm" variant="outline" disabled={savingLogistics || !extracted} onClick={handleSaveLogistics}>
+                {savingLogistics ? "Saving…" : "Save memo record"}
+              </Button>
+              {logisticsMessage && <span style={{ fontSize: "12px", color: logisticsMessage.startsWith("Saved") ? "#059669" : "#b45309" }}>{logisticsMessage}</span>}
+            </div>
+          </Section>
+        )}
 
         {/* Success banner */}
         {voucher && (

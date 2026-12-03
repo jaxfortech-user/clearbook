@@ -1,11 +1,10 @@
+"""Legacy one-off migration runner; use Alembic for new schema changes."""
 import asyncio
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from db_config import get_database_url
 
-# Add ?ssl=disable at the end
-DATABASE_URL = "postgresql+asyncpg://clearbook_user:ClearbookDB2024Secure@clearbook-db.cr8ykokaa92o.ap-south-1.rds.amazonaws.com:5432/clearbook?ssl=require"
-
-engine = create_async_engine(DATABASE_URL)
+engine = create_async_engine(get_database_url())
 
 sql = """
 ALTER TABLE vouchers
@@ -18,10 +17,12 @@ ALTER TABLE vouchers
     ADD COLUMN IF NOT EXISTS tally_company VARCHAR(255);
 """
 
+
 async def run():
     async with engine.begin() as conn:
         await conn.execute(text(sql))
     print("Migration done.")
     await engine.dispose()
+
 
 asyncio.run(run())

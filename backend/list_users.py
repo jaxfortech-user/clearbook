@@ -1,21 +1,18 @@
 import asyncio
 import asyncpg
+from db_config import get_asyncpg_dsn
 
-async def check():
-    conn = await asyncpg.connect(
-        host="clearbook-db.cr8ykokaa92o.ap-south-1.rds.amazonaws.com",
-        port=5432,
-        user="clearbook_user",
-        password="ClearbookDB2024Secure",
-        database="clearbook",
-        ssl="require"
-    )
-    rows = await conn.fetch("SELECT id, email, full_name, is_active, created_at FROM users")
-    if rows:
-        for r in rows:
-            print(f"Email: {r['email']} | Name: {r['full_name']} | Active: {r['is_active']}")
-    else:
-        print("No users found.")
-    await conn.close()
 
-asyncio.run(check())
+async def list_users():
+    conn = await asyncpg.connect(dsn=get_asyncpg_dsn(), ssl="require")
+    try:
+        rows = await conn.fetch("SELECT id, email, full_name, is_active, created_at FROM users")
+        for row in rows:
+            print(f"Email: {row['email']} | Name: {row['full_name']} | Active: {row['is_active']}")
+        if not rows:
+            print("No users found.")
+    finally:
+        await conn.close()
+
+
+asyncio.run(list_users())

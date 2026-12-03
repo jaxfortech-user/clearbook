@@ -282,7 +282,8 @@ async def trigger_extraction(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-    doc.status = "uploaded"
+    doc.status = "processing"
+    doc.updated_at = datetime.utcnow()
     await db.commit()
     background_tasks.add_task(_run_extraction, doc_id)
     return {"message": "Extraction restarted"}
@@ -347,6 +348,9 @@ DECLARED_SIDES = {
     "our_payment_voucher": ("payment_voucher", "issuer"),
     # Cash payment to a supplier/individual (no bank; debit supplier, credit Cash ledger)
     "cash_payment_voucher": ("payment_voucher", "issuer"),
+    "purchase_order": ("purchase_order", "buyer"),
+    "delivery_note": ("delivery_note", "buyer"),
+    "grn": ("grn", "buyer"),
     # Bank charges directly debited from the account (with optional input VAT)
     "bank_charges_voucher": ("bank_charges_voucher", "buyer"),
     # Bank interest credited to the account (no VAT)
@@ -609,6 +613,8 @@ async def create_voucher_from_document(
         raise HTTPException(404, "Document not found")
     if not doc.extracted_data:
         raise HTTPException(400, "No extracted data. Run extraction first.")
+    if doc.declared_side in {"delivery_note", "grn", "purchase_order"}:
+        raise HTTPException(400, "Purchase orders, delivery notes and GRNs are memo-only records. Save them from the logistics panel; they do not create vouchers.")
     if doc.extracted_data.get("document_type") == "bank_statement":
         raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
@@ -659,12 +665,25 @@ async def create_voucher_from_document(
     await _ensure_ledgers(db, tid, suggestion.get("entries", []))
 
     extracted = doc.extracted_data or {}
+    side_party_field = {
+        "our_sales_invoice": "buyer_name",
+        "supplier_invoice": "vendor_name",
+        "our_credit_note": "buyer_name",
+        "supplier_credit_note": "vendor_name",
+        "our_receipt_voucher": "buyer_name",
+        "our_payment_voucher": "vendor_name",
+        "cash_payment_voucher": "vendor_name",
+        "bank_charges_voucher": "vendor_name",
+        "bank_interest_received_voucher": "vendor_name",
+    }.get(doc.declared_side)
+    voucher_party = extracted.get(side_party_field) if side_party_field else (own_name or "")
     voucher = Voucher(
         id=str(uuid.uuid4()),
         tenant_id=tenant_filter(user) or "system",
         client_id=doc.client_id,
         document_id=doc.id,
         voucher_type=suggestion.get("voucher_type", "journal"),
+        declared_side=doc.declared_side,
         invoice_subtype=suggestion.get("invoice_subtype", "accounting_invoice"),
         narration=suggestion.get("narration", ""),
         amount=float(suggestion.get("total_amount") or 0),
@@ -672,7 +691,7 @@ async def create_voucher_from_document(
         currency=suggestion.get("currency", "AED"),
         ledger_entries=suggestion.get("entries", []),
         stock_items=suggestion.get("stock_items") or [],
-        party_name=extracted.get("vendor_name") or extracted.get("buyer_name"),
+        party_name=voucher_party or extracted.get("vendor_name") or extracted.get("buyer_name"),
         party_address=extracted.get("vendor_address") or extracted.get("buyer_address"),
         created_by=getattr(user, "email", None) or getattr(user, "username", None),
         bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
@@ -813,7 +832,7 @@ def _doc_to_dict_base(doc: Document) -> dict:
         "document_type": doc.document_type,
         "confidence_score": doc.confidence_score,
         "is_handwritten": doc.is_handwritten,
-        "extracted_data": doc.extracted_data,
+        "extracted_data": None if doc.status == "processing" else doc.extracted_data,
         "notes": doc.notes,
         "uploaded_by": doc.uploaded_by,
         "created_at": doc.created_at.isoformat() if doc.created_at else None,

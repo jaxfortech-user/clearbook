@@ -268,6 +268,8 @@ async def get_vat_workings(
     client_id: str = Query(...),
     from_date: str = Query(None),
     to_date: str = Query(None),
+    expected_output_vat: float | None = Query(None),
+    expected_input_vat: float | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     """VAT workings: sum Output VAT 5% and Input VAT 5% ledger lines from approved/synced vouchers."""
@@ -277,7 +279,8 @@ async def get_vat_workings(
 
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+        Voucher.tally_verified_at.is_not(None),
         Voucher.voucher_date >= _from,
         Voucher.voucher_date <= _to,
     )
@@ -313,23 +316,27 @@ async def get_vat_workings(
         entries = v.approved_entries or v.ledger_entries or []
         for e in entries:
             name_lower = (e.get("ledger_name") or "").lower()
-            amount = float(e.get("amount") or 0)
+            raw_amount = float(e.get("amount") or 0)
+            is_debit = bool(e.get("is_debit", False))
             row = {
                 "voucher_id": v.id,
                 "voucher_type": v.voucher_type,
                 "voucher_date": str(v.voucher_date),
                 "narration": v.narration,
                 "ledger": e.get("ledger_name"),
-                "amount": round(amount, 2),
+                "amount": round(raw_amount, 2),
+                "is_debit": is_debit,
             }
             if "output vat" in name_lower:
+                amount = -raw_amount if is_debit else raw_amount
                 output_vat += amount
-                output_entries.append(row)
+                output_entries.append({**row, "amount": round(amount, 2)})
             elif "input vat" in name_lower:
+                amount = raw_amount if is_debit else -raw_amount
                 input_vat += amount
-                input_entries.append(row)
+                input_entries.append({**row, "amount": round(amount, 2)})
 
-    return {
+    result_data = {
         "client_id": client_id,
         "from_date": str(_from),
         "to_date": str(_to),
@@ -339,7 +346,20 @@ async def get_vat_workings(
         "output_entries": output_entries,
         "input_entries": input_entries,
         "voucher_count": len(vouchers),
+        "source": "Clearbook vouchers marked posted to Tally; compare to live Tally VAT ledgers before sign-off",
     }
+    if expected_output_vat is not None or expected_input_vat is not None:
+        expected_out = expected_output_vat if expected_output_vat is not None else output_vat
+        expected_in = expected_input_vat if expected_input_vat is not None else input_vat
+        result_data["comparison"] = {
+            "expected_output_vat": round(expected_out, 2),
+            "output_variance": round(output_vat - expected_out, 2),
+            "expected_input_vat": round(expected_in, 2),
+            "input_variance": round(input_vat - expected_in, 2),
+            "expected_net_vat": round(expected_out - expected_in, 2),
+            "net_variance": round((output_vat - input_vat) - (expected_out - expected_in), 2),
+        }
+    return result_data
 
 
 @router.get("/stock")
@@ -347,30 +367,17 @@ async def get_stock_on_hand(
     client_id: str = Query(...),
     db: AsyncSession = Depends(get_db),
 ):
-    """Aggregate stock items from approved purchase vouchers to show approximate stock on hand."""
+    """Aggregate posted purchase and sales stock items, including signed movements."""
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.voucher_type.in_(["purchase_invoice", "Purchase"]),
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+        Voucher.tally_verified_at.is_not(None),
     )
     result = await db.execute(q)
     vouchers = result.scalars().all()
 
-    stock: dict[str, dict] = {}
-    for v in vouchers:
-        items = v.stock_items or []
-        for item in items:
-            name = (item.get("item_name") or item.get("description") or "").strip()
-            if not name:
-                continue
-            qty = float(item.get("quantity") or item.get("qty") or 0)
-            unit = (item.get("unit") or item.get("uom") or "Nos").strip()
-            value = float(item.get("total") or item.get("amount") or 0)
-            if name not in stock:
-                stock[name] = {"item_name": name, "unit": unit, "qty": 0, "value": 0.0}
-            stock[name]["qty"] += qty
-            stock[name]["value"] += value
-
+    from app.services.stock_valuation import calculate_stock
+    stock = calculate_stock(vouchers)
     items_list = sorted(stock.values(), key=lambda x: -x["value"])
     total_value = sum(i["value"] for i in items_list)
     return {
@@ -378,7 +385,7 @@ async def get_stock_on_hand(
         "items": [{**i, "qty": round(i["qty"], 3), "value": round(i["value"], 2)} for i in items_list],
         "total_value": round(total_value, 2),
         "source": "clearbook_vouchers",
-        "note": "Approximate — based on purchase voucher stock items; does not account for sales or adjustments",
+        "note": "Weighted-average cost from vouchers verified in Tally. Memo GRNs are excluded; negative stock and inventory adjustments need review.",
     }
 
 
@@ -398,7 +405,7 @@ async def get_vat201(
 
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
         Voucher.voucher_date >= _from,
         Voucher.voucher_date <= _to,
     )
@@ -520,48 +527,48 @@ async def get_ageing(
 
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+        Voucher.tally_verified_at.is_not(None),
     )
     result = await db.execute(q)
     vouchers = result.scalars().all()
 
-    AR_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
-    AP_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase"}
-    RECEIPT_TYPES = {"receipt", "Receipt", "our_receipt_voucher"}
-    PAYMENT_TYPES = {"payment", "Payment", "our_payment_voucher", "cash_payment_voucher"}
-    CREDIT_NOTE_TYPES = {"credit_note", "Credit Note"}
-
-    # party -> {total_amount, paid_amount, oldest_date}
-    ar: dict[str, dict] = {}
-    ap: dict[str, dict] = {}
+    ar_types = {"sales_invoice", "sales invoice", "sales"}
+    ap_types = {"purchase_invoice", "purchase invoice", "purchase"}
+    ar_invoices: dict[tuple[str, str], dict] = {}
+    ap_invoices: dict[tuple[str, str], dict] = {}
+    invoice_refs: dict[tuple[str, str], tuple[dict, dict]] = {}
 
     for v in vouchers:
+        vtype = (v.voucher_type or "").strip().lower()
+        if vtype not in ar_types | ap_types or not v.voucher_date or v.voucher_date > today:
+            continue
         party = (v.party_name or "Unknown").strip()
-        amount = float(v.amount or 0)
-        vtype = v.voucher_type or ""
+        ref = (v.bill_ref or v.voucher_number or v.id).strip()
+        row = {"party": party, "reference": ref, "outstanding": float(v.amount or 0), "invoice_date": v.voucher_date}
+        key = (party.casefold(), ref.upper())
+        ledger = ar_invoices if vtype in ar_types else ap_invoices
+        ledger[key] = row
+        invoice_refs[key] = (row, ledger)
 
-        if vtype in AR_TYPES:
-            if party not in ar:
-                ar[party] = {"outstanding": 0.0, "oldest_date": v.voucher_date}
-            ar[party]["outstanding"] += amount
-            if v.voucher_date < ar[party]["oldest_date"]:
-                ar[party]["oldest_date"] = v.voucher_date
-        elif vtype in RECEIPT_TYPES:
-            if party in ar:
-                ar[party]["outstanding"] -= amount
-        elif vtype in CREDIT_NOTE_TYPES:
-            if party in ar:
-                ar[party]["outstanding"] -= amount
-
-        if vtype in AP_TYPES:
-            if party not in ap:
-                ap[party] = {"outstanding": 0.0, "oldest_date": v.voucher_date}
-            ap[party]["outstanding"] += amount
-            if v.voucher_date < ap[party]["oldest_date"]:
-                ap[party]["oldest_date"] = v.voucher_date
-        elif vtype in PAYMENT_TYPES:
-            if party in ap:
-                ap[party]["outstanding"] -= amount
+    for v in vouchers:
+        if (v.voucher_type or "").strip().lower() not in {"receipt", "payment", "credit note", "credit_note"}:
+            continue
+        if v.voucher_date and v.voucher_date > today:
+            continue
+        party_key = (v.party_name or "").strip().casefold()
+        for entry in (v.approved_entries or v.ledger_entries or []):
+            if (v.voucher_type or "").strip().lower() in {"credit note", "credit_note"} and not entry.get("bill_ref") and str(entry.get("ledger_name") or "").strip().casefold() != party_key:
+                continue
+            ref = str(entry.get("bill_ref") or "").strip().upper()
+            if not ref and (v.voucher_type or "").strip().lower() in {"credit note", "credit_note"}:
+                ref = str(v.reference_invoice or v.bill_ref or "").strip().upper()
+            key = (party_key, ref)
+            target = invoice_refs.get(key)
+            if not ref or not target:
+                continue
+            row, _ = target
+            row["outstanding"] = max(0.0, row["outstanding"] - float(entry.get("amount") or 0))
 
     def _age_bucket(d: date) -> str:
         days = (today - d).days
@@ -575,22 +582,23 @@ async def get_ageing(
 
     def _build_rows(ledger: dict) -> list:
         rows = []
-        for party, data in ledger.items():
+        for data in ledger.values():
             outstanding = round(data["outstanding"], 2)
-            if abs(outstanding) < 0.01:
+            if outstanding < 0.01:
                 continue
-            bucket = _age_bucket(data["oldest_date"])
+            bucket = _age_bucket(data["invoice_date"])
             rows.append({
-                "party": party,
+                "party": data["party"],
+                "invoice_reference": data["reference"],
                 "outstanding": outstanding,
                 "bucket": bucket,
-                "days": (today - data["oldest_date"]).days,
-                "oldest_invoice_date": str(data["oldest_date"]),
+                "days": (today - data["invoice_date"]).days,
+                "oldest_invoice_date": str(data["invoice_date"]),
             })
         return sorted(rows, key=lambda r: -r["days"])
 
-    ar_rows = _build_rows(ar)
-    ap_rows = _build_rows(ap)
+    ar_rows = _build_rows(ar_invoices)
+    ap_rows = _build_rows(ap_invoices)
 
     def _bucket_totals(rows: list) -> dict:
         totals = {"0-30": 0.0, "31-60": 0.0, "61-90": 0.0, "90+": 0.0}

@@ -485,6 +485,7 @@ export interface BankTransaction {
   id: string;
   date: string;
   description: string;
+  reference?: string | null;
   debit: number;
   credit: number;
   balance: number;

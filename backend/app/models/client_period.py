@@ -5,6 +5,7 @@ from enum import Enum as PyEnum
 from sqlalchemy import (
     Boolean, Date, DateTime, Enum, ForeignKey,
     Integer, Numeric, String, Text, UniqueConstraint,
+    JSON,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -67,6 +68,7 @@ class ClientPeriod(Base):
     opened_at = mapped_column(DateTime(timezone=True), server_default=func.now())
     closed_at = mapped_column(DateTime(timezone=True), nullable=True)
     filed_at = mapped_column(DateTime(timezone=True), nullable=True)
+    expected_figures = mapped_column(JSON, nullable=False, default=dict)
 
     checklist_items = relationship(
         "PeriodChecklistItem",

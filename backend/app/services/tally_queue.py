@@ -21,6 +21,7 @@ from app.core.tally_tunnel import tunnel_manager
 from app.models.client import Client
 from app.models.tenant import Tenant
 from app.models.voucher import Voucher
+from app.models.document import Document
 from app.services.audit_service import log as audit_log
 
 STALE_AFTER_MINUTES = 60
@@ -55,6 +56,11 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                     .order_by(Voucher.created_at)
                 )
             ).all()
+            document_ids = [voucher.document_id for voucher, _ in rows if voucher.document_id]
+            documents = {}
+            if document_ids:
+                docs = (await db.execute(select(Document).where(Document.id.in_(document_ids)))).scalars().all()
+                documents = {doc.id: doc.extracted_data for doc in docs}
 
         if rows:
             logger.info("[TallyQueue] Retrying %d queued voucher(s) for connector=%s", len(rows), connector_id)
@@ -69,6 +75,7 @@ async def retry_queued_for_connector(connector_id: str) -> None:
             result = await _post_to_tally_sync(
                 voucher, company, client.tally_host or "localhost", client.tally_port or 9000,
                 bool(client.tally_edu_mode), client_obj=client,
+                party_data=documents.get(voucher.document_id),
             )
 
             if result.get("offline"):
@@ -86,10 +93,18 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                     await audit_log(db, "voucher", fresh.id, "posted_to_tally", client_id=fresh.client_id,
                                     details={"tally_company": company, "via": "queue",
                                              "tally_voucher_id": fresh.tally_voucher_id})
-                    verified = await _verify_tally_voucher(client, company, fresh.tally_voucher_id, fresh.voucher_date)
+                    verification = await _verify_tally_voucher(
+                        client, company, str(fresh.id), fresh.voucher_date,
+                        entries=fresh.approved_entries or fresh.ledger_entries or [],
+                        narration=fresh.narration or "", voucher_number=fresh.voucher_number,
+                        bill_ref=fresh.bill_ref, reference_invoice=fresh.reference_invoice,
+                    )
+                    verified = bool(verification.get("verified"))
+                    fresh.tally_verified_at = now if verified else None
+                    fresh.tally_verification = verification
                     await audit_log(db, "voucher", fresh.id,
                                     "tally_verified" if verified else "tally_verify_failed",
-                                    client_id=fresh.client_id, details={"via": "queue", "verified": verified})
+                                    client_id=fresh.client_id, details={"via": "queue", "verification": verification})
                 else:
                     # Tally rejected it: keep it approved for a person to fix.
                     fresh.status = "approved"
