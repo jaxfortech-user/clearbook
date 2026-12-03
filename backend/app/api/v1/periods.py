@@ -362,7 +362,7 @@ async def _get_period(
             selectinload(ClientPeriod.checklist_items),
             selectinload(ClientPeriod.vat_return),
         )
-        .where(ClientPeriod.id == period_id, ClientPeriod.tenant_id == tenant_id)
+        .where(ClientPeriod.id == str(period_id), ClientPeriod.tenant_id == str(tenant_id))
     )
     period = result.scalar_one_or_none()
     if not period:
@@ -380,11 +380,11 @@ async def create_period(
 ):
     """Create a new accounting period and auto-generate the checklist."""
     from datetime import date as date_type
-    tenant_id = current_user.tenant_id
+    tenant_id = str(current_user.tenant_id)
 
     period = ClientPeriod(
         tenant_id=tenant_id,
-        client_id=body.client_id,
+        client_id=str(body.client_id),
         period_start=date_type.fromisoformat(body.period_start),
         period_end=date_type.fromisoformat(body.period_end),
         label=body.label,
@@ -434,11 +434,11 @@ async def list_periods(
 ):
     """List periods for the tenant, optionally filtered by client."""
     q = select(ClientPeriod).where(
-        ClientPeriod.tenant_id == current_user.tenant_id
+        ClientPeriod.tenant_id == str(current_user.tenant_id)
     ).options(selectinload(ClientPeriod.checklist_items))
 
     if client_id:
-        q = q.where(ClientPeriod.client_id == client_id)
+        q = q.where(ClientPeriod.client_id == str(client_id))
 
     q = q.order_by(ClientPeriod.period_start.desc())
     result = await db.execute(q)

@@ -7,7 +7,6 @@ from sqlalchemy import (
     Integer, Numeric, String, Text, UniqueConstraint,
     JSON,
 )
-from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -45,10 +44,10 @@ class VATReturnStatus(PyEnum):
 class ClientPeriod(Base):
     __tablename__ = "client_periods"
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    tenant_id = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    id = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id = mapped_column(String(36), nullable=False, index=True)
     client_id = mapped_column(
-        UUID(as_uuid=True),
+        String(36),
         ForeignKey("clients.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
@@ -91,14 +90,14 @@ class ClientPeriod(Base):
 class PeriodChecklistItem(Base):
     __tablename__ = "period_checklist_items"
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     period_id = mapped_column(
-        UUID(as_uuid=True),
+        String(36),
         ForeignKey("client_periods.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    tenant_id = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    tenant_id = mapped_column(String(36), nullable=False, index=True)
     step_number = mapped_column(Integer, nullable=False)
     item_key = mapped_column(String(80), nullable=False)
     phase = mapped_column(
@@ -125,15 +124,15 @@ class PeriodChecklistItem(Base):
 class VATReturn(Base):
     __tablename__ = "vat_returns"
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     period_id = mapped_column(
-        UUID(as_uuid=True),
+        String(36),
         ForeignKey("client_periods.id", ondelete="CASCADE"),
         nullable=False,
         unique=True,
         index=True,
     )
-    tenant_id = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    tenant_id = mapped_column(String(36), nullable=False, index=True)
     status = mapped_column(
         Enum(VATReturnStatus, name="vatreturnstatus"),
         nullable=False,
