@@ -495,7 +495,8 @@ function DocumentDetailPage() {
                 <select
                   value={declaredSide || doc?.declared_side || ""}
                   onChange={e => setDeclaredSide(e.target.value)}
-                  style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", background: "#ffffff" }}
+                  title="Choose how this document should be treated when creating a voucher."
+                  style={{ height: "32px", width: "190px", minWidth: 0, flex: "0 0 190px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", background: "#ffffff" }}
                 >
                   <option value="">This document is…</option>
                   <option value="our_sales_invoice">Our sales invoice</option>
@@ -520,6 +521,17 @@ function DocumentDetailPage() {
                 {sideError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{sideError}</span>}
               </div>
             )}
+            {canCreateVoucher && (
+              <Button
+                size="sm"
+                disabled={creating || !doc?.declared_side}
+                onClick={handleCreateVoucher}
+                style={{ display: "flex", gap: "5px", alignItems: "center", flexShrink: 0 }}
+              >
+                {creating ? <Loader2 size={12} style={{ animation: "spin 0.7s linear infinite" }} /> : <FilePlus size={12} />}
+                {creating ? "Creating…" : "Create Voucher"}
+              </Button>
+            )}
             {canCreateVoucher && doc?.declared_side === "supplier_invoice" && supplierName && (
               <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                 <input
@@ -539,17 +551,6 @@ function DocumentDetailPage() {
                 </Button>
                 {ledgerError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{ledgerError}</span>}
               </div>
-            )}
-            {canCreateVoucher && (
-              <Button
-                size="sm"
-                disabled={creating || !doc?.declared_side}
-                onClick={handleCreateVoucher}
-                style={{ display: "flex", gap: "5px", alignItems: "center" }}
-              >
-                {creating ? <Loader2 size={12} style={{ animation: "spin 0.7s linear infinite" }} /> : <FilePlus size={12} />}
-                {creating ? "Creating…" : "Create Voucher"}
-              </Button>
             )}
             {voucher && (
               <Button
