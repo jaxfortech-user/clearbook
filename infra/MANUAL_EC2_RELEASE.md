@@ -19,6 +19,10 @@ The release script builds the new image, checks for duplicate bank matches, crea
 
 Backup or migration failures stop the release before the API is replaced. Resolve the reported issue before retrying. Migration 021 rejects a voucher matched to more than one bank line; review those records in Clearbook before proceeding.
 
+## Build fails with no space left on device
+
+Run `df -h /` and `docker system df` to inspect disk use. `docker builder prune -af` removes unused build cache and can free space without removing running containers or database volumes. Do not remove PostgreSQL volumes or use a volume-pruning command. Retain the running and previous application images for recovery. Pull the latest source before retrying the release; its PDF dependency is pinned and the release identifier is placed after dependency installation so source-only releases can reuse that layer. If free space remains insufficient after cache cleanup, expand the EC2 disk before another build.
+
 ## Repeated statement uploads
 
 Use `backend/scripts/repair_duplicate_statements.py` only after reviewing the retained statement and extra upload IDs. It can run through the existing API container using `docker exec -i clearbook_api python - --keep UUID --archive UUID UUID < backend/scripts/repair_duplicate_statements.py`. Without `--apply`, it validates and previews the proposed action. Add `--apply` to archive validated duplicate uploads.
