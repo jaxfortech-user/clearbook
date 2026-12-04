@@ -233,6 +233,12 @@ export default function VouchersPage() {
                     {vouchers.map((v, i) => {
                       const style = statusStyle[v.status] ?? fallbackStyle;
                       const vAny = v as any;
+                      const rawStatus = vAny.raw_status || v.status;
+                      const linkedPosting = vAny.tally_linked_posting;
+                      const hasLinkedPosting = linkedPosting && (typeof linkedPosting !== "object" || Object.keys(linkedPosting).length > 0);
+                      const canDelete = ["draft", "pending_approval", "approved", "rejected"].includes(rawStatus)
+                        && !["posted_to_tally", "synced_to_tally", "cancelled_in_tally"].includes(rawStatus)
+                        && !hasLinkedPosting && !vAny.tally_voucher_id;
                       const displayClient = resolveClientName(v);
                       return (
                         <tr key={v.id} style={{ borderBottom: i < vouchers.length - 1 ? "1px solid #ebebeb" : "none", transition: "background 0.1s" }}
@@ -275,8 +281,8 @@ export default function VouchersPage() {
                                 onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#ebebeb"; }}
                               >View</button>
                             )}
-                            {!["posted_to_tally", "synced_to_tally", "cancelled_in_tally"].includes(vAny.raw_status || v.status) && !vAny.tally_linked_posting && !vAny.tally_voucher_id && ["draft", "pending_approval", "approved", "rejected"].includes(vAny.raw_status || v.status) && (
-                              <button aria-label="Remove voucher" title="Remove voucher" disabled={deletingId === v.id} onClick={() => handleDeleteVoucher(v)} style={{ height: 28, width: 30, display: "inline-flex", alignItems: "center", justifyContent: "center", color: "#b91c1c", background: "#fff", border: "1px solid #fecaca", borderRadius: 6, cursor: deletingId === v.id ? "wait" : "pointer", opacity: deletingId === v.id ? .6 : 1 }}><Trash2 size={14} /></button>
+                            {canDelete && (
+                              <button aria-label="Delete voucher" title="Delete voucher" disabled={deletingId === v.id} onClick={() => handleDeleteVoucher(v)} style={{ height: 28, padding: "0 9px", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, color: "#b91c1c", background: "#fff", border: "1px solid #fecaca", borderRadius: 6, cursor: deletingId === v.id ? "wait" : "pointer", opacity: deletingId === v.id ? .6 : 1, fontSize: 12, fontWeight: 600 }}><Trash2 size={13} />Delete</button>
                             )}
                             </div>
                           </td>
