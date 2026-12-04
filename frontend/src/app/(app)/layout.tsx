@@ -9,7 +9,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <Suspense fallback={<div style={{ width: "236px" }} />}>
         <Sidebar />
       </Suspense>
-      <div style={{ marginLeft: "236px", minHeight: "100vh" }}>
+      <div style={{ marginLeft: "236px", minHeight: "100vh", minWidth: 0, overflowX: "hidden" }}>
         <TallyQueueBanner />
         {children}
       </div>

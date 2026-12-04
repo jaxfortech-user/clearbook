@@ -46,6 +46,7 @@ export default function DocumentsPage() {
   const [allDocuments, setAllDocuments] = useState<Document[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>("");
+  const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -95,6 +96,8 @@ export default function DocumentsPage() {
   }, [selectedClientId, allDocuments, clients]);
 
   const selectedClient = clients.find(c => c.id === selectedClientId);
+  const visibleDocuments = documents.filter(doc => showArchived || doc.status !== "archived");
+  const archivedCount = documents.filter(doc => doc.status === "archived").length;
 
   const handleFiles = async (files: FileList | File[]) => {
     const fileArr = Array.from(files);
@@ -145,7 +148,7 @@ export default function DocumentsPage() {
     <div style={{ minHeight: "100vh", background: "#fafafa" }}>
       <Topbar
         title="Documents"
-        subtitle={loading ? "Loading…" : `${documents.length} document${documents.length !== 1 ? "s" : ""}`}
+        subtitle={loading ? "Loading…" : `${visibleDocuments.length} document${visibleDocuments.length !== 1 ? "s" : ""}`}
         actions={
           <Button
             size="sm"
@@ -166,24 +169,24 @@ export default function DocumentsPage() {
         onChange={handleInputChange}
       />
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div style={{ padding: "24px clamp(12px, 2vw, 28px)", display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
 
         {/* Upload Zone */}
         <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
 
           {/* Client Selector */}
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "12px", fontWeight: 500, color: "#525252", whiteSpace: "nowrap" }}>Upload for:</span>
             <div style={{ position: "relative" }}>
               <button
                 onClick={() => setClientDropdownOpen(o => !o)}
-                style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 10px", border: "1px solid #ebebeb", borderRadius: "8px", background: "#fafafa", cursor: "pointer", fontSize: "12px", color: selectedClient ? "#0a0a0a" : "#a3a3a3", fontWeight: selectedClient ? 500 : 400 }}
+                style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 10px", maxWidth: "min(360px, calc(100vw - 48px))", border: "1px solid #ebebeb", borderRadius: "8px", background: "#fafafa", cursor: "pointer", fontSize: "12px", color: selectedClient ? "#0a0a0a" : "#a3a3a3", fontWeight: selectedClient ? 500 : 400 }}
               >
                 {selectedClient ? selectedClient.name : "Select client (optional)"}
                 <ChevronDown size={12} color="#a3a3a3" />
               </button>
               {clientDropdownOpen && (
-                <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, minWidth: "240px", background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "10px", boxShadow: "0 4px 16px rgba(0,0,0,0.08)", zIndex: 50, overflow: "hidden" }}>
+                <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, width: "min(300px, calc(100vw - 32px))", maxHeight: "min(320px, calc(100vh - 120px))", background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "10px", boxShadow: "0 4px 16px rgba(0,0,0,0.08)", zIndex: 50, overflowY: "auto", overflowX: "hidden" }}>
                   <div
                     onClick={() => { setSelectedClientId(""); setClientDropdownOpen(false); }}
                     style={{ padding: "9px 14px", fontSize: "12px", color: "#a3a3a3", cursor: "pointer", borderBottom: "1px solid #ebebeb" }}
@@ -253,9 +256,12 @@ export default function DocumentsPage() {
 
         {/* Documents Table */}
         <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
             <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>All Documents</span>
-            <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
+              {archivedCount > 0 && <button type="button" onClick={() => setShowArchived(value => !value)} aria-pressed={showArchived} style={{ border: 0, background: "transparent", color: "#5266eb", cursor: "pointer", font: "inherit", fontSize: 12 }}>
+                {showArchived ? "Hide archived" : `Show archived (${archivedCount})`}
+              </button>}
               <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}><CheckCircle size={12} color="#059669" /> Verified</span>
               <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}><Clock size={12} color="#b45309" /> In Review</span>
             </div>
@@ -272,14 +278,15 @@ export default function DocumentsPage() {
               <span style={{ fontSize: "13px", color: "#525252" }}>{error}</span>
               <Button variant="outline" size="sm" onClick={() => fetchDocuments()}>Retry</Button>
             </div>
-          ) : documents.length === 0 ? (
+          ) : visibleDocuments.length === 0 ? (
             <div style={{ padding: "48px 20px", display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
               <FileText size={28} color="#d4d4d4" />
-              <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>No documents yet</p>
-              <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Upload your first document above to get started</p>
+              <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>{archivedCount > 0 && !showArchived ? "No active documents" : "No documents yet"}</p>
+              <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>{archivedCount > 0 && !showArchived ? "Archived documents are hidden. Show archived to view them." : "Upload your first document above to get started"}</p>
             </div>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <div style={{ width: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+            <table style={{ width: "100%", minWidth: 900, borderCollapse: "collapse" }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid #ebebeb" }}>
                   {cols.map(h => (
@@ -288,11 +295,11 @@ export default function DocumentsPage() {
                 </tr>
               </thead>
               <tbody>
-                {documents.map((doc, i) => (
+                  {visibleDocuments.map((doc, i) => (
                   <tr
                     key={doc.id}
                     onClick={() => router.push(`/documents/${doc.id}`)}
-                    style={{ borderBottom: i < documents.length - 1 ? "1px solid #ebebeb" : "none", cursor: "pointer" }}
+                    style={{ borderBottom: i < visibleDocuments.length - 1 ? "1px solid #ebebeb" : "none", cursor: "pointer" }}
                     onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}
                     onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
                   >
@@ -333,6 +340,7 @@ export default function DocumentsPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       </div>

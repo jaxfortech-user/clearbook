@@ -669,7 +669,7 @@ function VoucherDetailPage() {
 
             {/* Ledger Entries */}
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                   <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Ledger Entries</span>
                   {entries.length > 0 && (
@@ -683,7 +683,7 @@ function VoucherDetailPage() {
                   )}
                 </div>
                 {canEditEntries && (
-                  <div style={{ display: "flex", gap: "8px" }}>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <button onClick={addRow}
                       style={{ height: "30px", padding: "0 12px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontWeight: 600, color: "#525252", cursor: "pointer", display: "flex", alignItems: "center", gap: "5px", fontFamily: "var(--font-family-sans)" }}
                       onMouseEnter={e => (e.currentTarget.style.background = "#ebebeb")}
@@ -718,12 +718,17 @@ function VoucherDetailPage() {
                 </div>
               )}
 
-              <div style={{ padding: "16px 20px" }}>
+              <div style={{ padding: "16px 20px", minWidth: 0 }}>
+                <div style={{ width: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                <div style={{ minWidth: 800 }}>
                 {/* Table header */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 130px 32px", gap: "8px", marginBottom: "6px", padding: "0 4px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginBottom: "6px", padding: "0 4px" }}>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Ledger Name</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Dr / Cr</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Amount (AED)</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>VAT</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Bill ref</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Cost centre</span>
                   <span />
                 </div>
 
@@ -735,7 +740,7 @@ function VoucherDetailPage() {
                 )}
 
                 {entries.map((entry, idx) => (
-                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 90px 110px 80px 110px 130px 32px", gap: "6px", marginBottom: "7px", alignItems: "center" }}>
+                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginBottom: "7px", alignItems: "center" }}>
                     {/* Ledger name — picks from master, falls back to free text */}
                     <div style={{ position: "relative" }}>
                       <input
@@ -830,7 +835,7 @@ function VoucherDetailPage() {
 
                 {/* Totals row */}
                 {entries.length > 0 && (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 110px 80px 110px 130px 32px", gap: "6px", marginTop: "10px", paddingTop: "10px", borderTop: "2px solid #ebebeb" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginTop: "10px", paddingTop: "10px", borderTop: "2px solid #ebebeb" }}>
                     <span style={{ fontSize: "12px", fontWeight: 700, color: "#525252", textAlign: "right", paddingRight: "8px" }}>Total</span>
                     <span />
                     <div style={{ display: "flex", justifyContent: "space-between", padding: "0 4px", fontSize: "12px", fontWeight: 700 }}>
@@ -846,6 +851,8 @@ function VoucherDetailPage() {
                     Entries are locked — this voucher has been posted to Tally.
                   </p>
                 )}
+                </div>
+                </div>
               </div>
             </div>
 

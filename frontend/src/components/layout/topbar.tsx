@@ -14,11 +14,11 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
 
   return (
     <header style={{
-      position: "sticky", top: 0, zIndex: 40, height: "56px",
+      position: "sticky", top: 0, zIndex: 40, minHeight: "56px", height: "auto",
       background: "rgba(255,255,255,0.92)", backdropFilter: "blur(12px)",
       borderBottom: "1px solid #ebebeb",
-      display: "flex", alignItems: "center",
-      padding: "0 28px", gap: "16px",
+      display: "flex", alignItems: "center", flexWrap: "wrap",
+      padding: "8px clamp(14px, 2vw, 28px)", gap: "10px 16px",
       fontFamily: "var(--font-family-sans)",
     }}>
 
@@ -35,7 +35,7 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
       </div>
 
       {/* Search bar */}
-      <div style={{ flex: 1, maxWidth: "360px", marginLeft: "8px" }}>
+      <div style={{ flex: "1 1 220px", maxWidth: "360px", minWidth: 0, marginLeft: "8px" }}>
         <div style={{
           display: "flex", alignItems: "center", gap: "8px",
           padding: "0 12px", height: "32px",
@@ -67,7 +67,7 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
       <div style={{ flex: 1 }} />
 
       {/* Right side */}
-      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto", maxWidth: "100%" }}>
         <button style={{
           width: "32px", height: "32px", display: "flex",
           alignItems: "center", justifyContent: "center",
@@ -88,7 +88,7 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
         </button>
 
         {actions && (
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingRight: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingRight: "8px", flexWrap: "wrap", maxWidth: "100%" }}>
             {actions}
           </div>
         )}
