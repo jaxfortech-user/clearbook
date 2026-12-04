@@ -5,6 +5,7 @@
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
+import { DocumentPartyReview } from "@/components/document-party-review";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -741,6 +742,8 @@ function DocumentDetailPage() {
             )}
           </Section>
         )}
+
+        {doc.client_id && extracted && ["our_sales_invoice", "our_credit_note", "our_receipt_voucher", "supplier_invoice", "supplier_credit_note", "our_payment_voucher", "cash_payment_voucher"].includes(doc.declared_side || "") && <DocumentPartyReview key={`${doc.id}:${doc.declared_side}:${JSON.stringify(extracted)}`} clientId={doc.client_id} documentId={doc.id} />}
 
         {/* Extracted fields */}
         {extracted && (

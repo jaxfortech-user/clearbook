@@ -26,7 +26,7 @@ from app.models.client import Client
 from app.models.document import Document
 from app.models.user import User
 from app.services.audit_service import log as audit_log
-from app.services.trading_details import TradingDetails, DeliveryNote, normalize_delivery_notes
+from app.services.trading_details import TradingDetails, DeliveryNote, normalize_delivery_notes, normalize_receipt_notes, validate_note_direction, linked_note_plan
 
 logger = logging.getLogger(__name__)
 POSTING_STALE_AFTER = timedelta(minutes=5)
@@ -287,7 +287,12 @@ async def approve_voucher(
     if (v.voucher_type or "").lower() in ("sales", "purchase", "credit note", "debit note"):
         from decimal import Decimal
         try:
-            details = TradingDetails.model_validate({"invoice_subtype": v.invoice_subtype or "accounting_invoice", "stock_items": v.stock_items or [], "delivery_notes": normalize_delivery_notes(v.delivery_notes), "party_address": v.party_address})
+            details = _trading_details(v)
+            validate_note_direction(details, v.voucher_type)
+            if details.logistics_mode == "linked_notes":
+                raise HTTPException(409, "Linked Tally stock notes await test-company XML mapping verification. Review the logistics plan; automatic posting is not enabled yet")
+            from app.api.v1.tally import _dispatch_payload
+            _dispatch_payload([n.model_dump(mode="json") for n in details.delivery_notes], receipt_notes=[n.model_dump(mode="json") for n in details.receipt_notes])
         except ValueError as exc:
             raise HTTPException(422, f"Complete and save invoice details before approval: {exc}")
         if details.stock_items:
@@ -366,6 +371,14 @@ class TradingDetailsUpdate(TradingDetails):
     tax_amount: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
 
 
+def _trading_details(v):
+    purchase = (v.voucher_type or "").lower() == "purchase"
+    return TradingDetails.model_validate({"invoice_subtype": v.invoice_subtype or "accounting_invoice",
+        "stock_items": v.stock_items or [], "delivery_notes": [] if purchase else normalize_delivery_notes(v.delivery_notes),
+        "receipt_notes": normalize_receipt_notes(getattr(v, "receipt_notes", None) or (v.delivery_notes if purchase else [])), "party_address": v.party_address,
+        "logistics_mode": getattr(v, "logistics_mode", None) or "references_only"})
+
+
 @router.put("/{voucher_id}/trading-details")
 async def update_trading_details(voucher_id: str, body: TradingDetailsUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     q = select(Voucher).where(Voucher.id == voucher_id)
@@ -380,7 +393,11 @@ async def update_trading_details(voucher_id: str, body: TradingDetailsUpdate, db
         raise HTTPException(409, "This voucher changed in another session. Reload before saving")
     if (v.voucher_type or "").lower() not in ("sales", "purchase", "credit note", "debit note"):
         raise HTTPException(422, "Invoice modes apply to sales, purchases and credit/debit notes")
-    before = {k: getattr(v, k) for k in ("invoice_subtype", "stock_items", "delivery_notes", "party_address")}
+    try:
+        validate_note_direction(body, v.voucher_type)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    before = {k: getattr(v, k) for k in ("invoice_subtype", "stock_items", "delivery_notes", "receipt_notes", "logistics_mode", "party_address")}
     before.update(amount=str(v.amount), tax_amount=str(v.tax_amount))
     if body.tax_amount > body.amount:
         raise HTTPException(422, "VAT cannot exceed the invoice total")
@@ -395,6 +412,25 @@ async def update_trading_details(voucher_id: str, body: TradingDetailsUpdate, db
     await audit_log(db, "voucher", v.id, "trading_details_updated", client_id=v.client_id, tenant_id=v.tenant_id, actor=user.email, details={"before": before, "after": body.model_dump(mode="json")})
     await db.commit()
     return _voucher_to_dict(v)
+
+
+@router.get("/{voucher_id}/logistics-plan")
+async def logistics_plan(voucher_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    query = select(Voucher).where(Voucher.id == voucher_id)
+    if user.role != "super_admin":
+        query = query.where(Voucher.tenant_id == user.tenant_id)
+    v = (await db.execute(query)).scalar_one_or_none()
+    if not v:
+        raise HTTPException(404, "Voucher not found")
+    try:
+        details = _trading_details(v)
+        validate_note_direction(details, v.voucher_type)
+        plan = linked_note_plan(v.id, details)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return {"voucher_id": v.id, "expected_updated_at": v.updated_at.isoformat(), "mode": details.logistics_mode,
+            "notes": plan, "posting_enabled": False,
+            "blocking_reason": "Linked stock tracking must be verified against test-company Tally XML before posting" if plan else None}
 
 
 class UpdateNarrationRequest(BaseModel):
@@ -568,7 +604,8 @@ async def post_voucher_to_tally(
             narration=v.narration or "",
             voucher_number=v.voucher_number,
             bill_ref=v.bill_ref,
-            stock_items=v.stock_items, delivery_notes=v.delivery_notes, invoice_subtype=v.invoice_subtype,
+            stock_items=v.stock_items, delivery_notes=None if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
+            receipt_notes=normalize_receipt_notes(getattr(v, "receipt_notes", None) or (v.delivery_notes if (v.voucher_type or "").lower() == "purchase" else [])), invoice_subtype=v.invoice_subtype,
             reference_invoice=v.reference_invoice,
         )
         verified = verification.get("verified", False)
@@ -697,6 +734,8 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
                               party_data: dict | None = None) -> dict:
     write_started = False
     try:
+        if getattr(v, "logistics_mode", None) == "linked_notes":
+            return {"success": False, "error": "Linked native stock-note posting awaits test-company mapping verification; nothing was sent to Tally"}
         if (v.voucher_type or "").lower() in ("sales", "purchase"):
             from app.models.party import Party
             from app.core.database import AsyncSessionLocal
@@ -750,7 +789,9 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
                 narration=v.narration or "", entries=entries,
                 stock_items=stock_items, invoice_subtype=invoice_subtype,
                 reference=v.bill_ref or "", master_id="",
-                dispatch=_dispatch_payload(getattr(v, "delivery_notes", None), getattr(v, "dispatch_details", None)),
+                dispatch=_dispatch_payload(
+                    None if _vt == "purchase" else getattr(v, "delivery_notes", None), getattr(v, "dispatch_details", None),
+                    normalize_receipt_notes(getattr(v, "receipt_notes", None) or (getattr(v, "delivery_notes", None) if _vt == "purchase" else []))),
             )
         pass
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
@@ -833,7 +874,7 @@ async def _queue_for_tally(db, v: Voucher, tally_result: dict) -> dict:
 async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, voucher_date,
                                 entries=None, narration: str = "", voucher_number: str | None = None,
                                 bill_ref: str | None = None, reference_invoice: str | None = None,
-                                stock_items=None, delivery_notes=None, invoice_subtype=None) -> dict:
+                                stock_items=None, delivery_notes=None, invoice_subtype=None, receipt_notes=None) -> dict:
     """Read back a posted voucher and compare identity, date, narration, ledgers, values and bill refs."""
     if not voucher_id or client_obj is None or voucher_date is None:
         return {"verified": False, "reason": "Missing Tally connection or voucher identity"}
@@ -919,9 +960,9 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
         if stock_items:
             from app.services.trading_details import verify_stock_readback
             checks["stock_quantities_rates_units_allocations"] = verify_stock_readback(node, stock_items)
-        if delivery_notes:
-            actual_deliveries = {(child_text(d, "BASICSHIPDELIVERYNOTE"), child_text(d, "BASICSHIPPINGDATE")) for d in node.findall(".//BASICSHIPDELIVERYNOTE.LIST")}
-            checks["delivery_note_numbers_dates"] = {(str(d.get("delivery_note_no") or d.get("number") or ""), str(d.get("date") or "").replace("-", "")) for d in delivery_notes}.issubset(actual_deliveries)
+        if delivery_notes or receipt_notes:
+            from app.services.trading_details import verify_dispatch_readback
+            checks["delivery_receipt_references_and_transport"] = verify_dispatch_readback(node, delivery_notes, receipt_notes)
         return {"verified": all(checks.values()), "checks": checks,
                 "tally_voucher_number": child_text(node, "VOUCHERNUMBER")}
     except Exception as exc:
@@ -953,6 +994,8 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "stock_items": getattr(v, "stock_items", None) or [],
         "dispatch_details": getattr(v, "dispatch_details", None),
         "delivery_notes": getattr(v, "delivery_notes", None) or [],
+        "receipt_notes": getattr(v, "receipt_notes", None) or [],
+        "logistics_mode": getattr(v, "logistics_mode", None) or "references_only",
         "reference_invoice": getattr(v, "reference_invoice", None),
         "party_address": getattr(v, "party_address", None),
         "ai_suggested_data": {"entries": v.ledger_entries or [], "voucher_type": v.voucher_type, "narration": v.narration},
@@ -1400,13 +1443,14 @@ async def _check_bank_statement_match(db, v):
 DeliveryNoteItem = DeliveryNote
 
 class DeliveryNotesRequest(BaseModel):
-    delivery_notes: list[DeliveryNoteItem]
+    expected_updated_at: datetime
+    delivery_notes: list[DeliveryNoteItem] = Field(max_length=100)
 
 
 @router.put("/{voucher_id}/delivery-notes")
 async def set_delivery_notes(voucher_id: str, req: DeliveryNotesRequest, db: AsyncSession = Depends(get_db),
                              user: User = Depends(get_current_user)):
-    """Record one or more delivery notes against one invoice. Re-post to Tally to send them."""
+    """Edit sales note references before approval; posted vouchers cannot be edited."""
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id).with_for_update())
     v = result.scalar_one_or_none()
     if not v:
@@ -1416,9 +1460,15 @@ async def set_delivery_notes(voucher_id: str, req: DeliveryNotesRequest, db: Asy
         raise HTTPException(404, "Voucher not found")
     if v.status not in ("draft", "pending_approval"):
         raise HTTPException(409, "Delivery details are locked after approval. Revise the voucher through the controlled correction workflow.")
+    if v.updated_at != req.expected_updated_at:
+        raise HTTPException(409, "This voucher changed in another session. Reload before saving")
+    if (v.voucher_type or "").lower() != "sales":
+        raise HTTPException(422, "Use purchase receipt details for purchases; delivery notes apply to sales")
     previous_count = len(v.delivery_notes or [])
     try:
-        v.delivery_notes = [DeliveryNote.model_validate(d.model_dump()).model_dump(mode="json") for d in req.delivery_notes]
+        details = _trading_details(v).model_dump(mode="json")
+        details["delivery_notes"] = [d.model_dump(mode="json") for d in req.delivery_notes]
+        v.delivery_notes = TradingDetails.model_validate(details).model_dump(mode="json")["delivery_notes"]
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     v.status = "draft"
@@ -1704,6 +1754,7 @@ async def create_cancelled_voucher_replacement(
         bill_ref=old.bill_ref, bill_party=old.bill_party,
         invoice_subtype=old.invoice_subtype, stock_items=old.stock_items,
         dispatch_details=old.dispatch_details, delivery_notes=old.delivery_notes,
+        receipt_notes=old.receipt_notes, logistics_mode=old.logistics_mode,
         reference_invoice=old.reference_invoice, party_address=old.party_address,
         status="draft",
     )

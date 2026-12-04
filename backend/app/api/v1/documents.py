@@ -794,13 +794,14 @@ async def create_voucher_from_document(
         ledger_entries=suggestion.get("entries", []),
         stock_items=suggestion.get("stock_items") or [],
         party_name=voucher_party or extracted.get("vendor_name") or extracted.get("buyer_name"),
-        party_address=extracted.get("vendor_address") or extracted.get("buyer_address"),
+        party_address=extracted.get("buyer_address") if side_party_field == "buyer_name" else extracted.get("vendor_address"),
         created_by=getattr(user, "email", None) or getattr(user, "username", None),
         bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
                   if suggestion.get("voucher_type") in ("Receipt", "Payment") else ((doc.extracted_data or {}).get("reference_invoice_number") if "credit" in str(suggestion.get("voucher_type", "")).lower() else invoice_number)) or None,
         dispatch_details=extracted.get("dispatch_details"),
         reference_invoice=extracted.get("reference_invoice_number") or None,
-        delivery_notes=_delivery_notes_from_extracted(extracted),
+        delivery_notes=_delivery_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() != "purchase" else [],
+        receipt_notes=_receipt_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() == "purchase" else [],
         voucher_date=datetime.strptime(extracted["document_date"], "%Y-%m-%d").date()
             if extracted.get("document_date") else date.today(),
         status="draft",
@@ -972,6 +973,11 @@ async def assign_client(
                     details={"previous_client_id": previous_client_id, "current_client_id": new_client_id})
     await db.commit()
     return {"id": doc.id, "client_id": doc.client_id, "message": "Client assigned"}
+
+
+def _receipt_notes_from_extracted(extracted):
+    from app.services.trading_details import normalize_receipt_notes
+    return normalize_receipt_notes(extracted.get("receipt_notes") or extracted.get("delivery_notes"))
 
 
 def _delivery_notes_from_extracted(extracted):

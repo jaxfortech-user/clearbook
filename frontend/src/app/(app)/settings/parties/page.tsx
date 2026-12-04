@@ -18,7 +18,7 @@ export default function PartiesPage() {
   const [editing, setEditing] = useState<Party | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ rows: unknown[]; errors: { row: number; error: string }[]; can_import: boolean } | null>(null);
   const [replaceExisting, setReplaceExisting] = useState(false);
-  useEffect(() => { getClients().then(rows => { setClients(rows); setClient(rows[0]?.id ?? ""); }).catch(e => setError(e.message)); }, []);
+  useEffect(() => { getClients().then(rows => { setClients(rows); const requested = new URLSearchParams(window.location.search).get("client_id"); setClient(rows.find(c => c.id === requested)?.id ?? rows[0]?.id ?? ""); }).catch(e => setError(e.message)); }, []);
   async function reload() { if (client) setParties(await request(client)); }
   useEffect(() => {
     let active = true;

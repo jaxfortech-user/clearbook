@@ -893,7 +893,7 @@ async def push_ledgers_to_tally(
 
 
 def _apply_dispatch(narration, dispatch):
-    """Shipping/delivery tags for a voucher. Carrier, B/L and vehicle go into the narration."""
+    """Reference-only invoice headers. Linked stock notes use a separate workflow."""
     if not dispatch:
         return narration, ""
     tags = ""
@@ -910,21 +910,30 @@ def _apply_dispatch(narration, dispatch):
     if dispatch.get("destination"):
         tags += f"\n          <BASICFINALDESTINATION>{_xml_escape(dispatch['destination'])}</BASICFINALDESTINATION>"
     first = (dispatch.get("delivery_notes") or [{}])[0]
-    for key, tag in (("bill_of_lading_no", "BASICBILLOFLADINGNO"), ("motor_vehicle_no", "BASICMOTORVEHICLENO"), ("consignee_name", "BASICBUYERNAME")):
+    for key, tag in (("bill_of_lading_no", "BASICBILLOFLADINGNO"), ("motor_vehicle_no", "BASICMOTORVEHICLENO")):
         if first.get(key):
             tags += f"<{tag}>{_xml_escape(str(first[key]))}</{tag}>"
-    if first.get("consignee_address"):
-        tags += '<BASICBUYERADDRESS.LIST TYPE="String">' + ''.join(f"<BASICBUYERADDRESS>{_xml_escape(line)}</BASICBUYERADDRESS>" for line in first["consignee_address"].splitlines()) + '</BASICBUYERADDRESS.LIST>'
     lines = [l for l in (dispatch.get("narration_lines") or []) if l]
     if lines:
         narration = "\n".join(([narration] if narration else []) + lines)
     return narration, tags
 
 
-def _dispatch_payload(delivery_notes=None, legacy_text=None):
+def _dispatch_payload(delivery_notes=None, legacy_text=None, receipt_notes=None):
     """Turn stored delivery notes (or the legacy free-text dispatch field) into voucher XML inputs."""
     from app.services.trading_details import normalize_delivery_notes
-    notes = normalize_delivery_notes(delivery_notes)
+    from app.services.trading_details import normalize_receipt_notes
+    if delivery_notes and receipt_notes:
+        raise ValueError("An invoice cannot contain both sales deliveries and purchase receipts")
+    receipts = normalize_receipt_notes(receipt_notes)
+    notes = [{**n, "delivery_note_no": n["receipt_note_no"]} for n in receipts] if receipts else normalize_delivery_notes(delivery_notes)
+    # An invoice has one native header. Never silently pick the first conflicting value.
+    for key in ("dispatch_doc_no", "dispatched_through", "destination", "bill_of_lading_no", "motor_vehicle_no"):
+        values = {str(n.get(key) or "").strip() for n in notes}
+        if len(values) > 1:
+            raise ValueError(f"Different {key.replace('_', ' ')} values require separate linked Tally notes")
+    if any(n.get(k) for n in notes for k in ("carrier_name", "bill_of_lading_date", "consignee_name", "consignee_address", "consignee_state", "consignee_country")):
+        raise ValueError("Complete carrier/consignee details require the verified linked Tally note workflow")
     if not notes:
         if legacy_text:
             return {"delivery_note_nos": [], "narration_lines": [f"Dispatch: {legacy_text}"]}
@@ -935,7 +944,7 @@ def _dispatch_payload(delivery_notes=None, legacy_text=None):
         number = (d.get("delivery_note_no") or "").strip()
         if number in ("-", "—", "N/A", "n/a", "none", "None"):
             number = ""
-        parts = [f"DN {number}"] if number else []
+        parts = [f"{'RN' if receipts else 'DN'} {number}"] if number else []
         for label, key in (("date", "date"), ("dispatch doc", "dispatch_doc_no"), ("via", "dispatched_through"),
                            ("destination", "destination"), ("carrier", "carrier_name"),
                            ("B/L", "bill_of_lading_no"), ("vehicle", "motor_vehicle_no"),

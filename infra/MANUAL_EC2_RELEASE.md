@@ -15,7 +15,7 @@ bash backend/scripts/deploy_backend.sh "$(git rev-parse HEAD)"
 
 If the server has local changes, stop and preserve/review them before pulling. Do not reset or delete the server's `.env` file. The script uses the existing `backend/.env`; the repository and Docker image exclude it.
 
-The release script builds the new image, checks for duplicate bank matches, creates a restricted PostgreSQL backup in `~/.clearbook-release-backups`, validates that archive, and applies Alembic migrations through `021_bank_match_uniqueness` while the old API is still running. Only then does it replace the application container. It verifies database readiness and the exact release identifier. If the new application does not become ready, it restores the previous application image without downgrading accounting data. The dump check is not a full restore rehearsal.
+The release script builds the new image, checks for duplicate bank matches, creates a restricted PostgreSQL backup in `~/.clearbook-release-backups`, validates that archive, and applies Alembic migrations through `022_document_parties_receipts` while the old API is still running. Only then does it replace the application container. It verifies database readiness and the exact release identifier. If the new application does not become ready, it restores the previous application image without downgrading accounting data. The dump check is not a full restore rehearsal.
 
 Backup or migration failures stop the release before the API is replaced. Resolve the reported issue before retrying. Migration 021 rejects a voucher matched to more than one bank line; review those records in Clearbook before proceeding.
 
@@ -41,7 +41,7 @@ curl --fail https://clearbook-app.duckdns.org/health/ready
 docker logs --tail 50 clearbook_api
 ```
 
-Readiness must return `status: ready`, the current commit in `release`, and `database_revision: 021_bank_match_uniqueness`. If Nginx returns 404 for `/health/ready` but the same path works on `http://127.0.0.1:8000`, check its health-location proxy configuration. The repository's `location /health` prefix forwards this path.
+Readiness must return `status: ready`, the current commit in `release`, and `database_revision: 022_document_parties_receipts`. If Nginx returns 404 for `/health/ready` but the same path works on `http://127.0.0.1:8000`, check its health-location proxy configuration. The repository's `location /health` prefix forwards this path.
 
 Keep one Uvicorn worker: the Tally connector registry is currently in memory. Confirm the connector reconnects after the restart. Authentication now uses the configured `SECRET_KEY`, so existing sessions may need to sign in again. Use a strong private key value already managed in the server environment; never paste it into a chat or commit it.
 

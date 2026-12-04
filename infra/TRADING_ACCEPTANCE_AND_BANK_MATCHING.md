@@ -2,7 +2,7 @@
 
 ## Before use
 
-Apply migrations 020–021 in staging after migrations 016–019. Migration 021 deliberately fails if the database already has one voucher matched to multiple statement lines; have a CA resolve those duplicates instead of deleting accounting evidence. Deploy the API and frontend together. New sales and purchase postings require a verified client party master; existing parties must be onboarded and checked before enabling queued posting. Existing approved item invoices without reviewed item-ledger allocations must be revised and reapproved before use.
+Apply migrations 020–022 in staging after migrations 016–019. Migration 021 deliberately fails if the database already has one voucher matched to multiple statement lines; have a CA resolve those duplicates instead of deleting accounting evidence. Migration 022 adds reviewed document provenance and purchase receipt details; it does not post or change existing Tally records. Deploy the API and frontend together. New sales and purchase postings require a verified client party master; existing parties must be onboarded and checked before enabling queued posting. Existing approved item invoices without reviewed item-ledger allocations must be revised and reapproved before use.
 
 ## Customer and supplier onboarding
 
@@ -10,11 +10,21 @@ Open Customers & Suppliers, select the client, and enter the party's legal Tally
 
 A CA admin reviews the record and selects Synchronize & verify. Clearbook reads an existing ledger before updating it and requires explicit confirmation before adopting an existing Tally ledger. A transport failure does not prove that the update failed: inspect the existing master and retry synchronization only after resolving its state. A verified status requires Tally read-back of the group, TRN, bill-wise setting, address and country. Renaming a previously synchronized master requires a separate controlled migration.
 
+For an extracted document, first select its reviewed side, then use Customer / supplier master > Review party from this document. Complete missing city, country, address and contact fields; these are not inferred. Confirm the review and create the master, then follow the existing CA-admin synchronization step. An existing name or previously used source document is not overwritten. The source document, extraction fingerprint, extracted draft, corrected fields and reviewer are audited. A changed extraction or document side invalidates the previous review. Creation does not approve a voucher or write to Tally.
+
 ## Invoice review
 
 The Invoice, stock & dispatch editor provides Item Invoice, Accounting Invoice and As Voucher. Item lines require item, quantity, rate, unit, amount and financial ledger; cost centre is optional and must agree with the corresponding financial row. The total of stock plus VAT must agree with the invoice header. Save stock and financial changes, submit, then use a separate approver. Saving details returns the voucher to Draft. Approved details are locked.
 
-Add each delivery with a unique note number, date, transport references, destination and consignee. These records describe the invoice's deliveries; they do not create a second stock movement. Native Tally delivery-note number/date lists are emitted; shared voucher-level transport fields describe the first delivery, and all per-delivery details remain in Clearbook and narration. Distinct transport/consignee allocations per delivery are NOT claimed as native Tally inventory allocations. Verify native field persistence in the exact Tally version before client sign-off.
+Sales delivery notes and purchase receipt notes have separate schemas. Both retain note number/date, dispatch document, mode of transport, destination, carrier/agent, bill of lading or LR-RR number/date, vehicle, consignee name/address/state/country and notes. Old purchase delivery-note data can be reviewed as receipt notes without changing the original stored record until saved.
+
+Invoice-reference mode does not create stock movements. It supports dated note references and one shared native transport header, verified on read-back. Conflicting header values and carrier/consignee fields without an established native mapping are rejected before approval, rather than silently using the first delivery or putting consignee information into buyer fields. Notes are still available to edit into linked-note mode.
+
+The selected target workflow is separate linked native Delivery Note or Receipt Note vouchers. The editor can prepare this plan with per-movement invoice-line quantities, godown and batch. Total movement quantities must equal each invoice line exactly; duplicate allocations and stale invoice-line indexes are rejected. Saved plans expose stable distinct child identities and tracking numbers for review. **The native posting adapter is NOT implemented/enabled.** Approval and direct/queued posting block linked-note plans before any Tally write. A review plan is not an inventory transaction and must not be reported as native Tally acceptance.
+
+Before implementing/enabling that adapter, obtain a test-company XML export containing (1) three Delivery Notes for one Sales invoice with distinct dates, vehicles and consignees, and (2) a Receipt Note linked to a Purchase invoice with every receipt field populated. Include the invoice and notes in the same export. Use real godown/batch/tracking configuration for the pilot. Tally's integration guidance calls for creating the required entry and exporting its XML to establish optional field structures: https://help.tallysolutions.com/sample-xml/.
+
+Use that fixture to implement actual/billed stock quantity and tracking links, persisted child posting attempts and read-back verification. Exercise failures after each child write and before/after invoice transmission; retries must reconcile existing child identities before sending another write. Compare stock before/after independently: notes move stock once, and the linked invoice must not move it again. The migration and planning UI alone do not close this acceptance gate.
 
 ## Bank matching workflow
 

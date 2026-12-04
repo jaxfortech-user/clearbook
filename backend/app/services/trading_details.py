@@ -22,19 +22,38 @@ class StockLine(BaseModel):
         return self
 
 
-class DeliveryNote(BaseModel):
+class NoteAllocation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stock_line_index: int = Field(ge=0, le=499)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
+    godown: str = Field(min_length=1, max_length=255)
+    batch: str = Field(min_length=1, max_length=255)
+
+
+class TransportDetails(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    delivery_note_no: str = Field(min_length=1, max_length=120)
     date: date
     dispatch_doc_no: str | None = Field(default=None, max_length=120)
     dispatched_through: str | None = Field(default=None, max_length=255)
     destination: str | None = Field(default=None, max_length=255)
     carrier_name: str | None = Field(default=None, max_length=255)
     bill_of_lading_no: str | None = Field(default=None, max_length=120)
+    bill_of_lading_date: date | None = None
     motor_vehicle_no: str | None = Field(default=None, max_length=120)
     consignee_name: str | None = Field(default=None, max_length=255)
     consignee_address: str | None = Field(default=None, max_length=2000)
+    consignee_state: str | None = Field(default=None, max_length=100)
+    consignee_country: str | None = Field(default=None, max_length=100)
     notes: str | None = Field(default=None, max_length=2000)
+    allocations: list[NoteAllocation] = Field(default_factory=list, max_length=500)
+
+
+class DeliveryNote(TransportDetails):
+    delivery_note_no: str = Field(min_length=1, max_length=120)
+
+
+class ReceiptNote(TransportDetails):
+    receipt_note_no: str = Field(min_length=1, max_length=120)
 
 
 class TradingDetails(BaseModel):
@@ -42,6 +61,8 @@ class TradingDetails(BaseModel):
     invoice_subtype: Literal["item_invoice", "accounting_invoice", "as_voucher"]
     stock_items: list[StockLine] = Field(default_factory=list, max_length=500)
     delivery_notes: list[DeliveryNote] = Field(default_factory=list, max_length=100)
+    receipt_notes: list[ReceiptNote] = Field(default_factory=list, max_length=100)
+    logistics_mode: Literal["references_only", "linked_notes"] = "references_only"
     party_address: str | None = Field(default=None, max_length=2000)
 
     @model_validator(mode="after")
@@ -53,7 +74,68 @@ class TradingDetails(BaseModel):
         refs = [d.delivery_note_no.casefold() for d in self.delivery_notes]
         if len(refs) != len(set(refs)):
             raise ValueError("Delivery note numbers must be unique within the invoice")
+        refs = [d.receipt_note_no.casefold() for d in self.receipt_notes]
+        if len(refs) != len(set(refs)):
+            raise ValueError("Receipt note numbers must be unique within the invoice")
+        if self.delivery_notes and self.receipt_notes:
+            raise ValueError("Use delivery notes for sales or receipt notes for purchases, not both")
+        if self.logistics_mode == "linked_notes":
+            if self.invoice_subtype != "item_invoice":
+                raise ValueError("Linked stock notes require Item Invoice mode")
+            notes = self.delivery_notes or self.receipt_notes
+            if not notes:
+                raise ValueError("Add at least one delivery or receipt note")
+            totals = [Decimal(0) for _ in self.stock_items]
+            for note in notes:
+                if not note.allocations:
+                    raise ValueError("Every linked note needs stock quantities, godown and batch")
+                indices = [a.stock_line_index for a in note.allocations]
+                if len(indices) != len(set(indices)):
+                    raise ValueError("Allocate each stock line only once per note")
+                for allocation in note.allocations:
+                    if allocation.stock_line_index >= len(totals):
+                        raise ValueError("A note refers to a stock line that no longer exists")
+                    totals[allocation.stock_line_index] += allocation.quantity
+            if any(total != line.quantity for total, line in zip(totals, self.stock_items)):
+                raise ValueError("Delivery/receipt quantities must total exactly the invoice quantity for every stock line")
+        elif any(n.allocations for n in self.delivery_notes + self.receipt_notes):
+            raise ValueError("Stock allocations require linked note mode")
         return self
+
+
+def validate_note_direction(details, voucher_type):
+    kind = (voucher_type or "").lower()
+    if details.receipt_notes and kind != "purchase":
+        raise ValueError("Receipt notes are supported only on purchase invoices")
+    if details.delivery_notes and kind != "sales":
+        raise ValueError("Delivery notes are supported only on sales invoices; use receipt notes for purchases")
+
+
+def linked_note_plan(voucher_id, details):
+    """Deterministic review plan; this does not create stock movements or send XML."""
+    import uuid
+    if details.logistics_mode != "linked_notes":
+        return []
+    result = []
+    from decimal import ROUND_HALF_UP
+    allocated_amounts = [Decimal(0) for _ in details.stock_items]
+    remaining_quantities = [line.quantity for line in details.stock_items]
+    for note in details.delivery_notes or details.receipt_notes:
+        number = getattr(note, "delivery_note_no", None) or note.receipt_note_no
+        note_type = "Delivery Note" if isinstance(note, DeliveryNote) else "Receipt Note"
+        remote_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"clearbook:{voucher_id}:{note_type}:{number.casefold()}"))
+        items = []
+        for a in note.allocations:
+            line = details.stock_items[a.stock_line_index]
+            remaining_quantities[a.stock_line_index] -= a.quantity
+            amount = ((a.quantity * line.unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                      if remaining_quantities[a.stock_line_index] else line.amount - allocated_amounts[a.stock_line_index])
+            allocated_amounts[a.stock_line_index] += amount
+            items.append({**line.model_dump(mode="json"), "quantity": str(a.quantity), "amount": str(amount),
+                          "godown": a.godown, "batch": a.batch, "stock_line_index": a.stock_line_index})
+        result.append({"remote_id": remote_id, "tracking_number": remote_id, "voucher_type": note_type,
+                       "number": number, "details": note.model_dump(mode="json"), "items": items})
+    return result
 
 
 def normalize_delivery_notes(notes):
@@ -66,6 +148,33 @@ def normalize_delivery_notes(notes):
             item["delivery_note_no"] = str(item.get("delivery_note_no") or alias or "").strip()
             result.append(item)
     return result
+
+
+def normalize_receipt_notes(notes):
+    result = []
+    for note in notes or []:
+        if isinstance(note, dict):
+            item = dict(note)
+            number = item.pop("delivery_note_no", None) or item.pop("number", None)
+            item.pop("number", None)
+            item["receipt_note_no"] = str(item.get("receipt_note_no") or number or "").strip()
+            result.append(item)
+    return result
+
+
+def verify_dispatch_readback(node, delivery_notes=None, receipt_notes=None):
+    """Require every exported reference and header to survive Tally read-back."""
+    from collections import Counter
+    from xml.etree import ElementTree as ET
+    from app.api.v1.tally import _apply_dispatch, _dispatch_payload
+    _, tags = _apply_dispatch("", _dispatch_payload(delivery_notes, receipt_notes=receipt_notes))
+    expected = ET.fromstring(f"<EXPECTED>{tags}</EXPECTED>")
+    for tag in {e.tag for e in expected}:
+        def signature(element):
+            return (element.tag, (element.text or "").strip(), tuple(signature(child) for child in element))
+        if Counter(signature(e) for e in expected.findall(tag)) != Counter(signature(e) for e in node.findall(tag)):
+            return False
+    return True
 
 
 def verify_stock_readback(node, stock_items):

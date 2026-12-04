@@ -69,7 +69,7 @@ def main():
                 row = {"scenario": label, "voucher_id": v["id"], "status": "created"}
                 evidence["results"].append(row); persist()
                 if mode:
-                    notes = [dict(delivery_note_no=f"{ref}-DN{n}", date=(today - timedelta(days=3-n)).isoformat(), destination="Dubai", dispatched_through="UAT Carrier", consignee_name=party, consignee_address="UAT Building") for n in (1, 2, 3)] if sales and mode == "item_invoice" else []
+                    notes = [dict(delivery_note_no=f"{ref}-DN{n}", date=(today - timedelta(days=3-n)).isoformat(), destination="Dubai", dispatched_through="UAT Carrier") for n in (1, 2, 3)] if sales and mode == "item_invoice" else []
                     stock = [dict(name=f"{run} Test Item", quantity=30, unit_price=10, per="Pcs", amount=300, ledger_name=ledger)] if mode == "item_invoice" else []
                     call("PUT", f"vouchers/{v['id']}/trading-details", dict(expected_updated_at=v["updated_at"], amount=315, tax_amount=15, invoice_subtype=mode, stock_items=stock, delivery_notes=notes, party_address="UAT Building, Dubai"))
                     if notes:
@@ -85,7 +85,8 @@ def main():
                 persist()
                 if not current.get("tally_verified_at") or not posted.get("success"):
                     raise RuntimeError(f"{label} did not pass live Tally read-back; inspect the recorded voucher before retrying")
-            evidence["status"] = "voucher_scenarios_passed_bank_and_visual_review_required"
+            evidence["status"] = "reference_only_scenarios_passed_linked_native_notes_not_implemented"
+            evidence["remaining_gates"] = ["Linked native delivery/receipt adapter and recovery", "Per-delivery consignee/transport mapping", "Independent stock reconciliation", "Bank and native-screen review"]
         except Exception as exc:
             evidence["status"] = "failed_review_before_retry"
             evidence["error"] = str(exc)

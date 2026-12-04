@@ -126,7 +126,10 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                         entries=fresh.approved_entries or fresh.ledger_entries or [],
                         narration=fresh.narration or "", voucher_number=fresh.voucher_number,
                         bill_ref=fresh.bill_ref, reference_invoice=fresh.reference_invoice,
-                        stock_items=fresh.stock_items, delivery_notes=fresh.delivery_notes, invoice_subtype=fresh.invoice_subtype,
+                        stock_items=fresh.stock_items,
+                        delivery_notes=None if (fresh.voucher_type or "").lower() == "purchase" else fresh.delivery_notes,
+                        receipt_notes=(getattr(fresh, "receipt_notes", None) or fresh.delivery_notes) if (fresh.voucher_type or "").lower() == "purchase" else [],
+                        invoice_subtype=fresh.invoice_subtype,
                     )
                     verified = bool(verification.get("verified"))
                     fresh.tally_verified_at = now if verified else None

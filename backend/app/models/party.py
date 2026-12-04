@@ -25,5 +25,7 @@ class Party(Base):
     sync_status = Column(String(30), nullable=False, default="pending")
     synced_at = Column(DateTime, nullable=True)
     synced_company = Column(String(255), nullable=True)
+    source_document_id = Column(String(36), ForeignKey("documents.id"), nullable=True, unique=True)
+    source_data_hash = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)

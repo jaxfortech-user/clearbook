@@ -2,6 +2,8 @@
 import csv
 import io
 import re
+import hashlib
+import json
 from datetime import datetime
 from typing import Literal
 from xml.etree import ElementTree as ET
@@ -15,6 +17,7 @@ from app.core.deps import get_current_user
 from app.core.tally_routing import route_tally_xml
 from app.models.client import Client
 from app.models.party import Party
+from app.models.document import Document
 from app.services.audit_service import log
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
@@ -61,7 +64,7 @@ async def client_for(db, user, client_id):
 
 
 def output(p):
-    fields = list(PartyInput.model_fields) + ["id", "version", "sync_status", "synced_company"]
+    fields = list(PartyInput.model_fields) + ["id", "version", "sync_status", "synced_company", "source_document_id"]
     return {**{k: getattr(p, k) for k in fields}, "synced_at": p.synced_at.isoformat() if p.synced_at else None}
 
 
@@ -81,6 +84,91 @@ async def list_parties(client_id: str, db=Depends(get_db), user=Depends(get_curr
     await client_for(db, user, client_id)
     rows = (await db.execute(select(Party).where(Party.client_id == client_id).order_by(Party.name))).scalars().all()
     return [output(p) for p in rows]
+
+
+class DocumentPartyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reviewed: Literal[True]
+    party: PartyInput
+
+
+def document_party_draft(doc, client):
+    """Choose a counterparty only from the explicitly reviewed document side."""
+    sides = {"our_sales_invoice": ("buyer", "customer"), "our_credit_note": ("buyer", "customer"),
+             "our_receipt_voucher": ("buyer", "customer"), "supplier_invoice": ("vendor", "supplier"),
+             "supplier_credit_note": ("vendor", "supplier"), "our_payment_voucher": ("vendor", "supplier"),
+             "cash_payment_voucher": ("vendor", "supplier")}
+    if doc.declared_side not in sides:
+        raise HTTPException(422, "First select the document side. Only customer/supplier documents can create party masters")
+    prefix, kind = sides[doc.declared_side]
+    data = doc.extracted_data or {}
+    snapshot = {"document_id": doc.id, "client_id": doc.client_id, "side": doc.declared_side, "data": data}
+    digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    draft = {field: str(data.get(f"{prefix}_{field}") or "").strip() for field in ("name", "address", "city", "country", "trn", "email", "phone")}
+    own_names = {" ".join(str(n or "").casefold().split()) for n in (client.name, client.tally_company)} - {""}
+    if " ".join(draft["name"].casefold().split()) in own_names:
+        draft = {k: "" for k in draft}
+    draft.update(kind=kind, maintain_billwise=True, credit_days=0)
+    return {"draft": draft, "source_hash": digest, "source_document_id": doc.id,
+            "missing_fields": [k for k in ("name", "address", "city", "country") if not draft[k]]}
+
+
+async def document_for_party(db, user, client_id, document_id, *, lock=False):
+    client = await client_for(db, user, client_id)
+    query = select(Document).where(Document.id == document_id, Document.client_id == client.id,
+                                   Document.tenant_id == client.tenant_id)
+    if lock:
+        query = query.with_for_update()
+    doc = (await db.execute(query)).scalar_one_or_none()
+    if not doc or doc.status == "archived":
+        raise HTTPException(404, "Document not found")
+    if doc.status not in ("extracted", "needs_review", "verified", "voucher_created", "approved"):
+        raise HTTPException(409, "Wait for document extraction to finish before reviewing its party")
+    return client, doc
+
+
+@router.get("/{client_id}/from-document/{document_id}")
+async def preview_document_party(client_id: str, document_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client, doc = await document_for_party(db, user, client_id, document_id)
+    result = document_party_draft(doc, client)
+    key = " ".join(result["draft"]["name"].casefold().split())
+    existing = (await db.execute(select(Party).where(Party.client_id == client.id,
+                (Party.source_document_id == doc.id) | (Party.name_key == key)))).scalars().all()
+    result["existing_parties"] = [output(p) for p in existing]
+    return result
+
+
+@router.post("/{client_id}/from-document/{document_id}")
+async def create_document_party(client_id: str, document_id: str, body: DocumentPartyCreate,
+                                db=Depends(get_db), user=Depends(get_current_user)):
+    client, doc = await document_for_party(db, user, client_id, document_id, lock=True)
+    source = document_party_draft(doc, client)
+    if body.expected_source_hash != source["source_hash"]:
+        raise HTTPException(409, "The document changed after review. Reload its party details and review again")
+    if body.party.kind != source["draft"]["kind"]:
+        raise HTTPException(422, "Party type must agree with the reviewed document side")
+    name_key = " ".join(body.party.name.casefold().split())
+    own_names = {" ".join(str(n or "").casefold().split()) for n in (client.name, client.tally_company)}
+    if name_key in own_names or (body.party.trn and body.party.trn == getattr(client, "trn", None)):
+        raise HTTPException(422, "The party must be the counterparty, not this client")
+    existing = (await db.execute(select(Party).where(Party.source_document_id == doc.id))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(409, "A party has already been created from this document. Review it in Customers & Suppliers")
+    await ensure_unique(db, client.id, [body.party])
+    p = Party(client_id=client.id, tenant_id=client.tenant_id, name_key=name_key,
+              source_document_id=doc.id, source_data_hash=source["source_hash"], **body.party.model_dump())
+    db.add(p)
+    try:
+        await db.flush()
+        await log(db, "party", p.id, "document_party_reviewed", client_id=client.id, tenant_id=client.tenant_id,
+                  actor=user.email, details={"source_document_id": doc.id, "source_hash": source["source_hash"],
+                                            "extracted_draft": source["draft"], "reviewed_fields": body.party.model_dump()})
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "This party or document was saved in another session. Reload before continuing")
+    return output(p)
 
 
 @router.post("/{client_id}/import-preview")
