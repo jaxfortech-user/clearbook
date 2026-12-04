@@ -26,7 +26,7 @@ from app.models.client import Client
 from app.models.document import Document
 from app.models.user import User
 from app.services.audit_service import log as audit_log
-from app.services.trading_details import TradingDetails, DeliveryNote, normalize_delivery_notes, normalize_receipt_notes, validate_note_direction, linked_note_plan
+from app.services.trading_details import TradingDetails, DeliveryNote, normalize_delivery_notes, normalize_receipt_notes, normalize_stock_items, validate_note_direction, linked_note_plan
 
 logger = logging.getLogger(__name__)
 POSTING_STALE_AFTER = timedelta(minutes=5)
@@ -384,7 +384,7 @@ class TradingDetailsUpdate(TradingDetails):
 def _trading_details(v):
     purchase = (v.voucher_type or "").lower() == "purchase"
     return TradingDetails.model_validate({"invoice_subtype": v.invoice_subtype or "accounting_invoice",
-        "stock_items": v.stock_items or [], "delivery_notes": [] if purchase else normalize_delivery_notes(v.delivery_notes),
+        "stock_items": normalize_stock_items(v.stock_items, v.voucher_type), "delivery_notes": [] if purchase else normalize_delivery_notes(v.delivery_notes),
         "receipt_notes": normalize_receipt_notes(getattr(v, "receipt_notes", None) or (v.delivery_notes if purchase else [])), "party_address": v.party_address,
         "logistics_mode": getattr(v, "logistics_mode", None) or "references_only"})
 

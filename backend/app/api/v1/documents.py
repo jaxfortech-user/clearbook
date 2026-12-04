@@ -842,6 +842,7 @@ async def create_voucher_from_document(
             delivery_notes = allocated_notes
             logistics_mode = "linked_notes"
 
+    from app.services.trading_details import normalize_stock_items
     voucher = Voucher(
         id=str(uuid.uuid4()),
         tenant_id=tenant_filter(user) or "system",
@@ -855,7 +856,7 @@ async def create_voucher_from_document(
         tax_amount=float(extracted.get("vat_amount") or 0),
         currency=suggestion.get("currency", "AED"),
         ledger_entries=suggestion.get("entries", []),
-        stock_items=suggestion.get("stock_items") or [],
+        stock_items=normalize_stock_items(suggestion.get("stock_items") or [], suggestion.get("voucher_type")),
         party_name=voucher_party or extracted.get("vendor_name") or extracted.get("buyer_name"),
         party_address=extracted.get("buyer_address") if side_party_field == "buyer_name" else extracted.get("vendor_address"),
         created_by=getattr(user, "email", None) or getattr(user, "username", None),

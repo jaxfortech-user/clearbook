@@ -29,6 +29,26 @@ class StockLine(BaseModel):
         return self
 
 
+def normalize_stock_items(stock_items, voucher_type):
+    """Convert extracted/legacy stock rows to the strict Tally stock-line shape."""
+    kind = str(voucher_type or "").casefold()
+    default_ledger = "Purchase Account" if kind == "purchase" else "Sales Account"
+    allowed = {"name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre"}
+    normalized = []
+    for raw in stock_items or []:
+        if not isinstance(raw, dict):
+            normalized.append(raw)
+            continue
+        item = dict(raw)
+        item["per"] = item.get("per") or item.get("unit")
+        item["ledger_name"] = item.get("ledger_name") or item.get("ledger") or default_ledger
+        item["cost_centre"] = item.get("cost_centre") or item.get("cost_center")
+        # VAT is carried at voucher level; stock line VAT fields from extraction
+        # are not part of the linked Tally stock-line contract.
+        normalized.append({key: value for key, value in item.items() if key in allowed})
+    return normalized
+
+
 class NoteAllocation(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     stock_line_index: int = Field(ge=0, le=499)

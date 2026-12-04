@@ -5,7 +5,7 @@ from datetime import date
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 from pydantic import ValidationError
-from app.services.trading_details import TradingDetails, normalize_delivery_notes, verify_stock_readback
+from app.services.trading_details import TradingDetails, normalize_delivery_notes, normalize_stock_items, verify_stock_readback
 from app.api.v1.parties import PartyInput, party_xml
 from app.api.v1.tally import _build_voucher_xml, _dispatch_payload
 
@@ -25,6 +25,16 @@ class TradingRequirementsTests(unittest.TestCase):
 
     def test_legacy_delivery_alias_preserves_transport(self):
         self.assertEqual(normalize_delivery_notes([{"number": "DN1", "date": "2026-04-03", "carrier_name": "A & B"}])[0], {"delivery_note_no": "DN1", "date": "2026-04-03", "carrier_name": "A & B"})
+
+    def test_legacy_extracted_stock_lines_normalize_for_linked_tally(self):
+        rows = normalize_stock_items([{"name": "PVC pressure pipe 25 mm", "quantity": 100,
+                                       "unit_price": 13, "unit": "Metre", "amount": 1300,
+                                       "vat_rate": 5}], "sales")
+        details = TradingDetails.model_validate({"invoice_subtype": "item_invoice", "stock_items": rows})
+        self.assertEqual(details.stock_items[0].per, "Metre")
+        self.assertEqual(details.stock_items[0].ledger_name, "Sales Account")
+        self.assertNotIn("unit", rows[0])
+        self.assertNotIn("vat_rate", rows[0])
 
     def test_party_validation_and_xml_escaping(self):
         with self.assertRaises(ValidationError):

@@ -23,7 +23,7 @@ from app.core.tally_routing import route_tally_xml
 from app.models.voucher import Voucher
 from app.models.tally_stock_note import TallyStockNote
 from app.services.audit_service import log as audit_log
-from app.services.trading_details import TradingDetails, linked_note_plan, normalize_receipt_notes, validate_note_direction, verify_stock_readback
+from app.services.trading_details import TradingDetails, linked_note_plan, normalize_receipt_notes, normalize_stock_items, validate_note_direction, verify_stock_readback
 
 MAPPING_VERSION = 1
 RECOVERY_COOLDOWN = timedelta(minutes=5)
@@ -89,7 +89,8 @@ def envelope(company, voucher):
 
 def details_for(v):
     purchase = v.voucher_type.lower() == "purchase"
-    details = TradingDetails.model_validate(dict(invoice_subtype=v.invoice_subtype, stock_items=v.stock_items,
+    details = TradingDetails.model_validate(dict(invoice_subtype=v.invoice_subtype,
+        stock_items=normalize_stock_items(v.stock_items, v.voucher_type),
         delivery_notes=[] if purchase else v.delivery_notes or [],
         receipt_notes=normalize_receipt_notes(v.receipt_notes or (v.delivery_notes if purchase else [])),
         logistics_mode=v.logistics_mode, party_address=v.party_address))
