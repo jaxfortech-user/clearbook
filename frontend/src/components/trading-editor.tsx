@@ -68,8 +68,11 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
           setAllocationMessage("Supporting notes matched. Quantities, godown and batch were filled from the extracted documents. Review before saving or approval.");
           return;
         }
-        if (response.status !== 422 || attempt === 23) throw new Error(typeof result.detail === "string" ? result.detail : "Clearbook could not safely match the uploaded documents.");
-        setAllocationMessage(typeof result.detail === "string" ? `${result.detail} Clearbook will retry while extraction completes.` : "Clearbook is waiting for document extraction to finish…");
+        const detail = typeof result.detail === "string" ? result.detail : "Clearbook could not safely match the uploaded documents.";
+        const extractionMayStillBeRunning = detail.startsWith("No extracted delivery note documents linked") ||
+          detail.startsWith("Source delivery notes are missing for:");
+        if (response.status !== 422 || !extractionMayStillBeRunning || attempt === 23) throw new Error(detail);
+        setAllocationMessage(`${detail} Clearbook will retry while extraction completes.`);
       }
     } catch (e) {
       setAllocationMessage(e instanceof Error ? e.message : "Supporting documents could not be matched. Review the uploaded files and retry.");

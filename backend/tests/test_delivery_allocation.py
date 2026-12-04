@@ -88,6 +88,19 @@ class DeliveryAllocationTests(unittest.TestCase):
         )
         self.assertTrue(all(allocation["godown"] == "Main Warehouse" for note in notes for allocation in note["allocations"]))
 
+    def test_matches_human_item_label_when_source_line_also_contains_sku(self):
+        rows = [
+            source_note("DN-A", "2026-05-06", 40, 20),
+            source_note("DN-B", "2026-05-12", 35, 20),
+            source_note("DN-C", "2026-05-19", 25, 20),
+        ]
+        rows[0].extracted_data["line_items"][0]["description"] = "PVC25 / PVC pressure pipe 25 mm"
+
+        notes, ready, message = self.allocate(rows)
+
+        self.assertTrue(ready, message)
+        self.assertEqual(notes[0]["allocations"][0]["quantity"], "40")
+
     def test_missing_delivery_document_does_not_guess_remaining_quantity(self):
         notes, ready, message = self.allocate([source_note("DN-A", "2026-05-06", 40, 20)])
 

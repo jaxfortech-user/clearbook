@@ -11,6 +11,17 @@ def _key(value):
     return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
 
 
+def _item_name_keys(value):
+    """Return exact normalized labels, including labels paired with SKU aliases.
+
+    Source systems commonly print ``SKU / human description`` on one line. Split
+    only on explicit separators; do not fuzzy-match arbitrary descriptions.
+    """
+    text = str(value or "").strip()
+    parts = re.split(r"\s*(?:/|\\\\|\||\n|\r|;)\s*", text)
+    return {_key(part) for part in [text, *parts] if _key(part)}
+
+
 def _unit_key(value):
     key = _key(value)
     return {"metres": "metre", "meters": "metre", "meter": "metre",
@@ -123,9 +134,9 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
         for item in line_items:
             if not isinstance(item, dict) or not item.get("description"):
                 return [], False, f"A goods line on {note['delivery_note_no']} could not be identified. Review its extraction."
-            name_key = _key(item.get("description"))
+            name_keys = _item_name_keys(item.get("description"))
             matches = [i for i, stock in enumerate(stock_items)
-                       if _key(stock.get("name")) == name_key]
+                       if _item_name_keys(stock.get("name")) & name_keys]
             if len(matches) != 1:
                 return [], False, f"Could not match '{item.get('description')}' on {note['delivery_note_no']} to one invoice item. Review the item descriptions."
             index = matches[0]
