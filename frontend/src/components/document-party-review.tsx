@@ -25,9 +25,10 @@ export function DocumentPartyReview({ clientId, documentId }: { clientId: string
     setReview({ ...review, draft: { ...review.draft, [key]: value } }); setConfirmed(false);
   }
   const style = { border: "1px solid #d4d4d4", borderRadius: 6, padding: 8, width: "100%" };
+  const actionButton = { border: 0, borderRadius: 7, padding: "10px 16px", background: "#4f5ff0", color: "white", fontWeight: 600, cursor: busy ? "wait" : "pointer" };
   return <section style={{ background: "white", border: "1px solid #ddd", borderRadius: 10, padding: 20, marginBottom: 20 }}>
     <h2>Customer / supplier master</h2><p>Review extracted counterparty details and fill missing fields. Saving creates a Clearbook master; a CA admin then synchronizes and verifies it in Tally.</p>
-    <button disabled={busy} onClick={load}>{busy ? "Loading…" : review ? "Reload from document" : "Review party from this document"}</button>
+    <button type="button" disabled={busy} onClick={load} style={{ ...actionButton, opacity: busy ? 0.65 : 1 }}>{busy ? "Loading…" : review ? "Reload from document" : "Review party from this document"}</button>
     {error && <p role="alert" style={{ color: "#b91c1c", whiteSpace: "pre-wrap" }}>{error}</p>}
     {saved ? <p role="status">Party saved with the source document and review history. <a href={`/settings/parties?client_id=${encodeURIComponent(clientId)}`}>Open Customers &amp; Suppliers to synchronize and verify</a>.</p> : review && (review.existing_parties.length > 0 ? <p>This document or party already has a master: {review.existing_parties.map(p => p.name).join(", ")}. <a href={`/settings/parties?client_id=${encodeURIComponent(clientId)}`}>Review the existing master</a>.</p> : <form onSubmit={async e => {
       e.preventDefault(); if (!confirmed) return; setBusy(true); setError("");
