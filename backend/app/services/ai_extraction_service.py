@@ -36,6 +36,18 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "invoice_date": "same as document_date for compatibility",
     "due_date": "YYYY-MM-DD or null",
     "delivery_note_number": "string or null",
+    "related_invoice_number": "the invoice/bill number this delivery note explicitly relates to, or null",
+    "dispatch_doc_no": "dispatch document number on a delivery note, or null",
+    "dispatched_through": "transport method on a delivery note, or null",
+    "destination": "delivery destination exactly as printed, or null",
+    "carrier_name": "carrier/agent exactly as printed, or null",
+    "bill_of_lading_no": "bill of lading / LR-RR number, or null",
+    "bill_of_lading_date": "bill of lading / LR-RR date YYYY-MM-DD, or null",
+    "motor_vehicle_no": "vehicle number, or null",
+    "consignee_name": "consignee name exactly as printed, or null",
+    "consignee_address": "consignee address exactly as printed, or null",
+    "consignee_state": "consignee emirate/state exactly as printed, or null",
+    "consignee_country": "consignee country exactly as printed, or null",
     "settles_invoice_number": "for receipts and payments: the invoice or bill number this payment settles, as written (e.g. from 'Received on account of ...', 'Full settlement of ...', 'per invoice ...'), else null",
     "reference_invoice_number": "string or null (for credit or debit notes: the invoice number this note reverses)",
     "delivery_notes": "array of objects with keys delivery_note_no, date, dispatch_doc_no, dispatched_through, destination, carrier_name, bill_of_lading_no, bill_of_lading_date, motor_vehicle_no, consignee_name, consignee_address, consignee_state, consignee_country, notes (null when absent), one per delivery note; dates YYYY-MM-DD; [] if none; never infer missing details",
@@ -58,6 +70,8 @@ Extract structured data from this document. Return a JSON object with ALL of the
             "cost_centre": "cost centre / cost center / department name if shown on the line item, or null"
         }
     ],
+    "godown": "stock godown/warehouse named for the delivered goods, exactly as printed, or null",
+    "batch": "stock batch/lot named for the delivered goods, exactly as printed, or null",
     "cost_centre": "default cost centre for the whole invoice if shown, or null",
     "expense_type": "service if the invoice is for services only with no physical goods, goods otherwise, or null",
     "payment_method": "cash|bank_transfer|cheque|card or null",
@@ -83,12 +97,15 @@ RULES:
   - contra_voucher: a bank-to-cash or cash-to-bank transfer within the same entity (shows "Contra Voucher", "Cash Withdrawal", "Cash Deposit")
   - journal_voucher: an internal accounting entry (depreciation, write-offs, provisions, adjustments; shows "Journal Voucher", "JV")
   - petty_cash: small cash expense reimbursement
+  - delivery_note: a dispatch/delivery document listing goods and delivered quantities; capture its own goods quantities and any related invoice number
 - invoice_subtype: use "item_invoice" if the invoice has physical goods with quantity/rate/unit columns;
   use "accounting_invoice" if it's a service or single-amount billing (no stock items)
 - is_handwritten: true if any part of the document is handwritten
 - overall_confidence: weighted average 0.0-1.0 (be honest - penalise blurry, handwritten, partial docs)
 - For Arabic handwriting, overall_confidence should rarely exceed 0.75
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
+- On a delivery_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
+- On a delivery_note, extract related_invoice_number only when explicitly printed, plus godown and batch only when explicitly printed. Never infer quantities, godowns or batches
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
 - vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here. For a CREDIT NOTE, vendor_name is the company that ISSUED the document (the letterhead or header at the top of the page), and buyer_name is the party it is addressed to (under Party, Bill to or Customer).

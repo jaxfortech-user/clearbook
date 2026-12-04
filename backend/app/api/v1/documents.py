@@ -779,6 +779,18 @@ async def create_voucher_from_document(
         "bank_interest_received_voucher": "vendor_name",
     }.get(doc.declared_side)
     voucher_party = extracted.get(side_party_field) if side_party_field else (own_name or "")
+    delivery_notes = _delivery_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() != "purchase" else []
+    logistics_mode = "references_only"
+    allocation_review = None
+    if str(suggestion.get("voucher_type", "")).lower() == "sales" and suggestion.get("invoice_subtype") == "item_invoice":
+        from app.services.delivery_allocation import allocate_delivery_notes
+        allocated_notes, ready, allocation_review = await allocate_delivery_notes(
+            db, doc, extracted, suggestion.get("stock_items") or []
+        )
+        if ready:
+            delivery_notes = allocated_notes
+            logistics_mode = "linked_notes"
+
     voucher = Voucher(
         id=str(uuid.uuid4()),
         tenant_id=tenant_filter(user) or "system",
@@ -800,7 +812,8 @@ async def create_voucher_from_document(
                   if suggestion.get("voucher_type") in ("Receipt", "Payment") else ((doc.extracted_data or {}).get("reference_invoice_number") if "credit" in str(suggestion.get("voucher_type", "")).lower() else invoice_number)) or None,
         dispatch_details=extracted.get("dispatch_details"),
         reference_invoice=extracted.get("reference_invoice_number") or None,
-        delivery_notes=_delivery_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() != "purchase" else [],
+        delivery_notes=delivery_notes,
+        logistics_mode=logistics_mode,
         receipt_notes=_receipt_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() == "purchase" else [],
         voucher_date=datetime.strptime(extracted["document_date"], "%Y-%m-%d").date()
             if extracted.get("document_date") else date.today(),
@@ -808,6 +821,8 @@ async def create_voucher_from_document(
     )
     db.add(voucher)
     voucher.review_flags = _delivery_note_flags(extracted, voucher.voucher_date)
+    if allocation_review and delivery_notes:
+        voucher.review_flags.append({"code": "delivery_allocation_review", "message": allocation_review})
 
     from app.services.audit_service import log as audit_log
     await audit_log(db, "voucher", voucher.id, "created_from_document",
@@ -826,6 +841,9 @@ async def create_voucher_from_document(
         "voucher_type": voucher.voucher_type,
         "amount": float(voucher.amount),
         "status": voucher.status,
+        "logistics_mode": logistics_mode,
+        "delivery_allocation_ready": logistics_mode == "linked_notes",
+        "delivery_allocation_review": allocation_review,
     }
 
 

@@ -1,0 +1,162 @@
+"""Safely match extracted delivery note documents to invoice stock lines."""
+import re
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import select
+
+from app.models.document import Document
+
+
+def _key(value):
+    return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+
+
+def _unit_key(value):
+    key = _key(value)
+    return {"metres": "metre", "meters": "metre", "meter": "metre",
+            "pieces": "pcs", "piece": "pcs", "nos": "pcs", "number": "pcs"}.get(key, key)
+
+
+def _note_number(data):
+    return str(data.get("delivery_note_number") or data.get("document_number")
+               or data.get("invoice_number") or "").strip()
+
+
+def _invoice_note_headers(extracted):
+    headers = {}
+    for raw in extracted.get("delivery_notes") or []:
+        if not isinstance(raw, dict):
+            continue
+        number = str(raw.get("delivery_note_no") or raw.get("number") or "").strip()
+        if number:
+            headers[_key(number)] = {**raw, "delivery_note_no": number}
+    if extracted.get("delivery_note_number"):
+        number = str(extracted["delivery_note_number"]).strip()
+        headers.setdefault(_key(number), {"delivery_note_no": number})
+    return headers
+
+
+def _source_note(data):
+    number = _note_number(data)
+    if not number:
+        return None
+    date = data.get("document_date") or data.get("invoice_date") or data.get("date")
+    note = {
+        "delivery_note_no": number,
+        "date": date,
+        "dispatch_doc_no": data.get("dispatch_doc_no"),
+        "dispatched_through": data.get("dispatched_through"),
+        "destination": data.get("destination"),
+        "carrier_name": data.get("carrier_name"),
+        "bill_of_lading_no": data.get("bill_of_lading_no"),
+        "bill_of_lading_date": data.get("bill_of_lading_date"),
+        "motor_vehicle_no": data.get("motor_vehicle_no"),
+        "consignee_name": data.get("consignee_name"),
+        "consignee_address": data.get("consignee_address"),
+        "consignee_state": data.get("consignee_state"),
+        "consignee_country": data.get("consignee_country"),
+        "notes": data.get("notes"),
+    }
+    return note
+
+
+async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
+    """Return (notes, ready, message); only ready plans are suitable for linked posting."""
+    if not stock_items:
+        return [], False, "The invoice has no extracted stock lines."
+
+    invoice_number = _key(invoice_data.get("document_number") or invoice_data.get("invoice_number"))
+    headers = _invoice_note_headers(invoice_data)
+    query = select(Document).where(
+        Document.tenant_id == invoice_doc.tenant_id,
+        Document.client_id == invoice_doc.client_id,
+        Document.id != invoice_doc.id,
+        Document.status.in_(["extracted", "needs_review", "reviewed", "voucher_created"]),
+    )
+    rows = (await db.execute(query)).scalars().all()
+    candidates = []
+    for row in rows:
+        data = row.extracted_data or {}
+        if data.get("document_type") != "delivery_note" or row.document_type not in (None, "delivery_note"):
+            continue
+        number = _note_number(data)
+        number_key = _key(number)
+        if not number_key:
+            continue
+        related = _key(data.get("related_invoice_number") or data.get("reference_invoice_number"))
+        if related and related != invoice_number:
+            continue
+        # A numbered note explicitly listed on this invoice is also a strong link
+        # when the delivery note itself omits its related-invoice field.
+        if related == invoice_number or number_key in headers:
+            candidates.append((row, data, number_key))
+
+    by_number = {}
+    for candidate in candidates:
+        by_number.setdefault(candidate[2], []).append(candidate)
+    if not by_number:
+        return [], False, "No extracted delivery note documents linked to this invoice were found. Upload the delivery notes to fill these quantities automatically."
+    ambiguous = [number for number, matches in by_number.items() if len(matches) > 1]
+    if ambiguous:
+        return [], False, "More than one active delivery note has the same number. Archive the duplicate or review the source documents before allocating stock."
+
+    ordered_keys = [key for key in headers if key in by_number]
+    ordered_keys.extend(key for key in by_number if key not in headers)
+    missing = [headers[key]["delivery_note_no"] for key in headers if key not in by_number]
+    if missing:
+        return [], False, "Source delivery notes are missing for: " + ", ".join(missing) + ". Upload or review them before posting linked stock notes."
+
+    totals = [Decimal("0") for _ in stock_items]
+    result = []
+    for number_key in ordered_keys:
+        row, data, _ = by_number[number_key][0]
+        note = _source_note(data)
+        if not note or not note.get("date"):
+            return [], False, f"Delivery note {_note_number(data)} is missing its date. Correct its extraction before allocating stock."
+        header = headers.get(number_key, {})
+        note = {key: value if value not in (None, "") else header.get(key)
+                for key, value in note.items()}
+        allocations = []
+        line_items = data.get("line_items") or []
+        if not line_items:
+            return [], False, f"Delivery note {note['delivery_note_no']} has no extracted goods quantities. Re-extract or correct the source document."
+        for item in line_items:
+            if not isinstance(item, dict) or not item.get("description"):
+                return [], False, f"A goods line on {note['delivery_note_no']} could not be identified. Review its extraction."
+            name_key = _key(item.get("description"))
+            matches = [i for i, stock in enumerate(stock_items)
+                       if _key(stock.get("name")) == name_key]
+            if len(matches) != 1:
+                return [], False, f"Could not match '{item.get('description')}' on {note['delivery_note_no']} to one invoice item. Review the item descriptions."
+            index = matches[0]
+            invoice_unit = _unit_key(stock_items[index].get("per") or stock_items[index].get("unit"))
+            delivered_unit = _unit_key(item.get("unit") or item.get("per"))
+            if delivered_unit and invoice_unit and delivered_unit != invoice_unit:
+                return [], False, f"The unit for '{item.get('description')}' on {note['delivery_note_no']} differs from the invoice. Review the source documents."
+            try:
+                quantity = Decimal(str(item.get("quantity")))
+            except (InvalidOperation, TypeError):
+                quantity = Decimal("0")
+            if quantity <= 0:
+                return [], False, f"A delivered quantity on {note['delivery_note_no']} is missing or invalid. Review its extraction."
+            godown = item.get("godown") or data.get("godown")
+            batch = item.get("batch") or data.get("batch")
+            if not godown or not batch:
+                return [], False, f"Delivery note {note['delivery_note_no']} is missing a godown or batch. Fill those details before linked posting."
+            allocations.append({"stock_line_index": index, "quantity": str(quantity),
+                                "godown": str(godown).strip(), "batch": str(batch).strip()})
+            totals[index] += quantity
+        if len({a["stock_line_index"] for a in allocations}) != len(allocations):
+            return [], False, f"Delivery note {note['delivery_note_no']} repeats an invoice item. Review its extracted lines."
+        note["allocations"] = allocations
+        result.append(note)
+
+    for index, stock in enumerate(stock_items):
+        try:
+            expected = Decimal(str(stock.get("quantity")))
+        except (InvalidOperation, TypeError):
+            expected = Decimal("0")
+        if totals[index] != expected:
+            return [], False, (f"Delivery quantities for {stock.get('name')} total {totals[index]} "
+                               f"but the invoice has {expected}. Review the delivery documents; quantities were not auto-filled.")
+    return result, True, None

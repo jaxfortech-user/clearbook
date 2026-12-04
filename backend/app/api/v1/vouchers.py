@@ -424,6 +424,53 @@ async def update_trading_details(voucher_id: str, body: TradingDetailsUpdate, db
     return _voucher_to_dict(v)
 
 
+@router.post("/{voucher_id}/auto-allocate-deliveries")
+async def auto_allocate_deliveries(voucher_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Fill linked sales-note quantities from matching, extracted delivery note documents."""
+    query = select(Voucher).where(Voucher.id == voucher_id).with_for_update()
+    tid = tenant_filter(user)
+    if tid:
+        query = query.where(Voucher.tenant_id == tid)
+    voucher = (await db.execute(query)).scalar_one_or_none()
+    if not voucher:
+        raise HTTPException(404, "Voucher not found")
+    if voucher.status not in ("draft", "pending_approval") or voucher.tally_linked_posting:
+        raise HTTPException(409, "Delivery allocations can only be filled on a draft that has not started posting")
+    if (voucher.voucher_type or "").lower() != "sales" or voucher.invoice_subtype != "item_invoice":
+        raise HTTPException(422, "Automatic delivery allocations require a sales item invoice")
+    if not voucher.document_id:
+        raise HTTPException(422, "This voucher has no source invoice document to match")
+
+    invoice_query = select(Document).where(Document.id == voucher.document_id,
+                                           Document.tenant_id == voucher.tenant_id,
+                                           Document.client_id == voucher.client_id)
+    invoice_doc = (await db.execute(invoice_query)).scalar_one_or_none()
+    if not invoice_doc or not invoice_doc.extracted_data:
+        raise HTTPException(422, "The source invoice extraction is unavailable. Re-extract the invoice before matching delivery notes")
+
+    from app.services.delivery_allocation import allocate_delivery_notes
+    notes, ready, reason = await allocate_delivery_notes(
+        db, invoice_doc, invoice_doc.extracted_data, voucher.stock_items or []
+    )
+    if not ready:
+        raise HTTPException(422, reason or "Delivery note quantities could not be matched safely")
+
+    voucher.delivery_notes = notes
+    voucher.logistics_mode = "linked_notes"
+    voucher.status = "draft"
+    voucher.approved_entries = None
+    voucher.tally_verified_at = None
+    voucher.tally_verification = None
+    voucher.updated_at = datetime.utcnow()
+    await audit_log(db, "voucher", voucher.id, "delivery_allocations_filled_from_documents",
+                    client_id=voucher.client_id, actor=user.email, tenant_id=voucher.tenant_id,
+                    details={"source_invoice_document_id": invoice_doc.id,
+                             "delivery_note_count": len(notes),
+                             "allocation_count": sum(len(note.get("allocations") or []) for note in notes)})
+    await db.commit()
+    return _voucher_to_dict(voucher)
+
+
 @router.get("/{voucher_id}/logistics-plan")
 async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     query = select(Voucher).where(Voucher.id == voucher_id)
