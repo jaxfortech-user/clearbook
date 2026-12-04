@@ -93,12 +93,13 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                 voucher, company, client.tally_host or "localhost", client.tally_port or 9000,
                 bool(client.tally_edu_mode), client_obj=client,
                 party_data=documents.get(voucher.document_id),
+                attempt_id=attempt_id,
             )
 
             async with AsyncSessionLocal() as db:
                 fresh = (await db.execute(select(Voucher).where(
                     Voucher.id == voucher.id, Voucher.tally_post_attempt_id == attempt_id,
-                ))).scalar_one_or_none()
+                ).with_for_update())).scalar_one_or_none()
                 if not fresh:
                     continue
                 if result.get("offline"):
@@ -121,7 +122,7 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                     await audit_log(db, "voucher", fresh.id, "posted_to_tally", client_id=fresh.client_id,
                                     details={"tally_company": company, "via": "queue",
                                              "tally_voucher_id": fresh.tally_voucher_id})
-                    verification = await _verify_tally_voucher(
+                    verification = result.get("verification") if fresh.logistics_mode == "linked_notes" else await _verify_tally_voucher(
                         client, company, str(fresh.id), fresh.voucher_date,
                         entries=fresh.approved_entries or fresh.ledger_entries or [],
                         narration=fresh.narration or "", voucher_number=fresh.voucher_number,

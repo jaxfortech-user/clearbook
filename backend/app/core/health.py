@@ -33,7 +33,7 @@ async def readiness():
         async with AsyncSessionLocal() as db:
             await db.execute(text("SELECT 1"))
             revision = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        if revision != "022_document_parties_receipts":
+        if revision != "023_linked_tally_stock_notes":
             raise ValueError("Database schema is not current")
         return {"status": "ready", "release": settings.RELEASE_SHA, "database_revision": revision}
     except Exception:

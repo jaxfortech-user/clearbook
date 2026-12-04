@@ -53,6 +53,7 @@ class Voucher(Base):
     delivery_notes: Mapped[list] = mapped_column(JSON, nullable=True)
     receipt_notes: Mapped[list] = mapped_column(JSON, nullable=True)
     logistics_mode: Mapped[str] = mapped_column(String(30), nullable=True)
+    tally_linked_posting: Mapped[dict] = mapped_column(JSON, nullable=True)
     reference_invoice: Mapped[str] = mapped_column(String(255), nullable=True)
     party_address: Mapped[str] = mapped_column(Text, nullable=True)
     queued_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)           # when it was queued for Tally

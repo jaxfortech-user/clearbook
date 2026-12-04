@@ -290,9 +290,13 @@ async def approve_voucher(
             details = _trading_details(v)
             validate_note_direction(details, v.voucher_type)
             if details.logistics_mode == "linked_notes":
-                raise HTTPException(409, "Linked Tally stock notes await test-company XML mapping verification. Review the logistics plan; automatic posting is not enabled yet")
-            from app.api.v1.tally import _dispatch_payload
-            _dispatch_payload([n.model_dump(mode="json") for n in details.delivery_notes], receipt_notes=[n.model_dump(mode="json") for n in details.receipt_notes])
+                from app.services.linked_tally import details_for
+                details_for(v)
+                if _cl_check and _cl_check.period_locked_until and any(n.date <= _cl_check.period_locked_until for n in details.delivery_notes + details.receipt_notes):
+                    raise HTTPException(409, "A delivery/receipt date falls in a locked period")
+            else:
+                from app.api.v1.tally import _dispatch_payload
+                _dispatch_payload([n.model_dump(mode="json") for n in details.delivery_notes], receipt_notes=[n.model_dump(mode="json") for n in details.receipt_notes])
         except ValueError as exc:
             raise HTTPException(422, f"Complete and save invoice details before approval: {exc}")
         if details.stock_items:
@@ -346,11 +350,12 @@ async def reject_voucher(
     tid = tenant_filter(user)
     if tid:
         q = q.filter(Voucher.tenant_id == tid)
-    result = await db.execute(q)
+    result = await db.execute(q.with_for_update())
     v = result.scalar_one_or_none()
     if not v:
         raise HTTPException(404, "Voucher not found")
-
+    if v.status not in ("draft", "pending_approval") or v.tally_linked_posting:
+        raise HTTPException(409, "Only drafts awaiting approval can be rejected. Verify cancellation of any posted invoice and linked notes before replacing it")
     v.status = "rejected"
     v.rejection_reason = req.reason
     v.updated_at = datetime.utcnow()
@@ -415,7 +420,7 @@ async def update_trading_details(voucher_id: str, body: TradingDetailsUpdate, db
 
 
 @router.get("/{voucher_id}/logistics-plan")
-async def logistics_plan(voucher_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     query = select(Voucher).where(Voucher.id == voucher_id)
     if user.role != "super_admin":
         query = query.where(Voucher.tenant_id == user.tenant_id)
@@ -428,9 +433,26 @@ async def logistics_plan(voucher_id: str, db: AsyncSession = Depends(get_db), us
         plan = linked_note_plan(v.id, details)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    readiness = None
+    if check_tally and plan:
+        from app.services.linked_tally import TallyGateway, details_for
+        client = (await db.execute(select(Client).where(Client.id == v.client_id, Client.tenant_id == v.tenant_id))).scalar_one_or_none()
+        if not client or not client.tally_company:
+            raise HTTPException(409, "Configure the saved Tally company first")
+        try:
+            details_for(v)
+            gateway = TallyGateway(client, client.tally_company, min(n.date for n in details.delivery_notes + details.receipt_notes), v.voucher_date)
+            guid = await gateway.preflight(plan)
+            if v.tally_linked_posting and (guid != v.tally_linked_posting["company_guid"] or client.tally_company != v.tally_linked_posting["company"]):
+                raise ValueError("The Tally company identity differs from the original posting. Restore the original connection before recovery")
+            snapshot = await gateway.stock([i for n in plan for i in n["items"]])
+            readiness = {"ready": True, "company": client.tally_company, "stock_balances": snapshot}
+        except Exception as exc:
+            readiness = {"ready": False, "reason": str(exc)}
     return {"voucher_id": v.id, "expected_updated_at": v.updated_at.isoformat(), "mode": details.logistics_mode,
-            "notes": plan, "posting_enabled": False,
-            "blocking_reason": "Linked stock tracking must be verified against test-company Tally XML before posting" if plan else None}
+            "notes": plan, "posting_enabled": bool(plan), "posting_state": v.tally_linked_posting,
+            "blocking_reason": None, "tally_readiness": readiness,
+            "requirements": "Tally tracking numbers must be enabled; stock items, units and godowns must match. Approval is required. Every note and invoice is read back and stock continuity is checked." if plan else None}
 
 
 class UpdateNarrationRequest(BaseModel):
@@ -478,7 +500,7 @@ async def update_voucher_narration(
     user: User = Depends(get_current_user),
 ):
     tid = tenant_filter(user)
-    v = (await db.execute(select(Voucher).where(Voucher.id == voucher_id))).scalar_one_or_none()
+    v = (await db.execute(select(Voucher).where(Voucher.id == voucher_id).with_for_update())).scalar_one_or_none()
     if not v or (tid and v.tenant_id != tid):
         raise HTTPException(404, "Voucher not found")
     if v.status not in ("draft", "pending_approval"):
@@ -565,16 +587,18 @@ async def post_voucher_to_tally(
                              "previous_status": previous_status})
     await db.commit()
 
-    # Bulk claim deliberately leaves the identity map's original status intact.
-    # A recovered uncertain write must be sent as Alter with the same Clearbook REMOTEID.
-    if recovering_interrupted_attempt:
-        v.status = "verification_failed"
-
     tally_client_obj = client_lock
     source_document = (await db.execute(select(Document).where(Document.id == v.document_id))).scalar_one_or_none() if v.document_id else None
     tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port,
                                             client_obj=tally_client_obj,
-                                            party_data=source_document.extracted_data if source_document else None)
+                                            party_data=source_document.extracted_data if source_document else None,
+                                            attempt_id=attempt_id, recovery=recovering_interrupted_attempt)
+    # Fence finalisation as well as claiming; a stale worker cannot overwrite a newer attempt.
+    owned = (await db.execute(select(Voucher).where(Voucher.id == v.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+    if owned.tally_post_attempt_id != attempt_id or owned.status != "posting_to_tally":
+        await db.rollback()
+        raise HTTPException(409, "Posting ownership changed. Refresh the voucher to see its current result")
+    v = owned
     if tally_result.get("offline"):
         if repost or recovering_interrupted_attempt:
             v.status = "verification_failed"
@@ -598,7 +622,7 @@ async def post_voucher_to_tally(
                                  "tally_voucher_id": tally_result.get("tally_voucher_id")})
 
         # Read-back verification
-        verification = await _verify_tally_voucher(
+        verification = tally_result.get("verification") if v.logistics_mode == "linked_notes" else await _verify_tally_voucher(
             tally_client_obj, tally_company, str(v.id), v.voucher_date,
             entries=v.approved_entries or v.ledger_entries or [],
             narration=v.narration or "",
@@ -731,11 +755,21 @@ def _normalize_entries(raw_entries) -> list:
 
 async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
                               tally_edu_mode: bool = False, client_obj=None,
-                              party_data: dict | None = None) -> dict:
+                              party_data: dict | None = None, attempt_id=None, recovery=False) -> dict:
+    from app.services.linked_tally import company_post_lock, LinkedPostingError
+    if getattr(v, "logistics_mode", None) == "linked_notes" and not attempt_id:
+        return {"success": False, "error": "A persisted posting claim is required before sending linked stock notes"}
+    try:
+        async with company_post_lock(client_obj or v, company):
+            return await _post_to_tally_sync_unlocked(v, company, host, port, tally_edu_mode, client_obj, party_data, attempt_id, recovery)
+    except LinkedPostingError as exc:
+        return {"success": False, "error": str(exc)}
+
+
+async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port: int,
+                              tally_edu_mode=False, client_obj=None, party_data=None, attempt_id=None, recovery=False) -> dict:
     write_started = False
     try:
-        if getattr(v, "logistics_mode", None) == "linked_notes":
-            return {"success": False, "error": "Linked native stock-note posting awaits test-company mapping verification; nothing was sent to Tally"}
         if (v.voucher_type or "").lower() in ("sales", "purchase"):
             from app.models.party import Party
             from app.core.database import AsyncSessionLocal
@@ -775,6 +809,16 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
                 if not ok:
                     return {"success": False, "error": f"Cost centre {centre} could not be prepared: {message}"}
 
+        if getattr(v, "logistics_mode", None) == "linked_notes":
+            if client_obj is None:
+                return {"success": False, "error": "Use the saved client Tally connection for linked notes"}
+            await _ensure_ledgers_via_tunnel(company, client_obj, entries, v.voucher_type, party_data=party_data)
+            _, failed_items = await _ensure_stock_items_via_tunnel(company, client_obj, stock_items)
+            if failed_items:
+                return {"success": False, "error": "Stock master setup failed; linked notes were not posted"}
+            from app.services.linked_tally import post_linked
+            return await post_linked(v, company, client_obj, attempt_id)
+
         # Route by voucher type when line_items present (Payment/Receipt/Journal/Contra)
         _vt = (v.voucher_type or "").lower()
         if v.line_items and not v.approved_entries and _vt in ("payment", "receipt"):
@@ -812,7 +856,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
                     self.tally_direct_mode = False
             client_obj = _TallyClient(host, port, v.client_id)
 
-        xml = _retag_voucher(xml, str(v.id), v.status in ("synced_to_tally", "posted_to_tally", "verification_failed"))
+        xml = _retag_voucher(xml, str(v.id), recovery or v.status in ("synced_to_tally", "posted_to_tally", "verification_failed"))
         write_started = True
         response_text = await route_tally_xml(client_obj, xml)
 
@@ -996,6 +1040,7 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "delivery_notes": getattr(v, "delivery_notes", None) or [],
         "receipt_notes": getattr(v, "receipt_notes", None) or [],
         "logistics_mode": getattr(v, "logistics_mode", None) or "references_only",
+        "tally_linked_posting": getattr(v, "tally_linked_posting", None),
         "reference_invoice": getattr(v, "reference_invoice", None),
         "party_address": getattr(v, "party_address", None),
         "ai_suggested_data": {"entries": v.ledger_entries or [], "voucher_type": v.voucher_type, "narration": v.narration},
@@ -1554,12 +1599,14 @@ async def delete_draft_voucher(voucher_id: str, db: AsyncSession = Depends(get_d
     """Delete a voucher that has not reached Tally. Recorded in the audit log.
     Posted vouchers are refused: cancel and repost them instead."""
     tid = tenant_filter(user)
-    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
+    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id).with_for_update())
     v = result.scalar_one_or_none()
     if not v or (tid and v.tenant_id != tid):
         raise HTTPException(404, "Voucher not found")
     if v.status not in DELETABLE_STATUSES:
         raise HTTPException(400, f"A voucher with status '{v.status}' has reached Tally. Cancel and repost it instead of deleting.")
+    if v.tally_linked_posting:
+        raise HTTPException(409, "This invoice has a linked posting history. Verify cancellation of all created notes and the invoice before replacing it")
     actor = getattr(user, "email", None) or getattr(user, "username", None) or "unknown"
     await audit_log(db, "voucher", v.id, "deleted_draft", client_id=v.client_id, actor=actor,
                     tenant_id=v.tenant_id,
@@ -1709,13 +1756,33 @@ async def mark_cancelled_in_tally(
 ):
     """Use after cancelling the voucher in Tally. The document can then be posted again."""
     tid = tenant_filter(user)
-    v = (await db.execute(select(Voucher).filter(Voucher.id == voucher_id))).scalar_one_or_none()
+    v = (await db.execute(select(Voucher).filter(Voucher.id == voucher_id).with_for_update())).scalar_one_or_none()
     if not v or (tid and v.tenant_id != tid):
         raise HTTPException(404, "Voucher not found")
-    if v.status not in ("synced_to_tally", "posted_to_tally"):
+    linked = bool(v.tally_linked_posting)
+    if v.status not in (("synced_to_tally", "posted_to_tally", "verification_failed", "approved") if linked else ("synced_to_tally", "posted_to_tally")):
         raise HTTPException(400, "Only a voucher posted to Tally can be marked cancelled in Tally")
+    if linked:
+        from app.services.linked_tally import verify_cancellation
+        from app.models.tally_stock_note import TallyStockNote
+        client = (await db.execute(select(Client).where(Client.id == v.client_id, Client.tenant_id == v.tenant_id))).scalar_one_or_none()
+        if not client or client.tally_company != v.tally_linked_posting["company"]:
+            raise HTTPException(409, "Use the original Tally company to verify linked-record cancellation")
+        try:
+            from app.services.linked_tally import company_post_lock
+            async with company_post_lock(client, client.tally_company):
+                await verify_cancellation(v, client)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except Exception:
+            raise HTTPException(503, "Cancellation could not be verified. Keep the existing records and retry when Tally is available")
+        await db.execute(update(TallyStockNote).where(TallyStockNote.voucher_id == v.id).values(state="cancelled", updated_at=datetime.utcnow()))
+        state = dict(v.tally_linked_posting)
+        state.update(cancelled_at=datetime.utcnow().isoformat(), verified=False)
+        v.tally_linked_posting = state
     old_status = v.status
     v.status = "cancelled_in_tally"
+    v.tally_verified_at = None
     if v.document_id:
         doc = (await db.execute(select(Document).filter(Document.id == v.document_id))).scalar_one_or_none()
         if doc and doc.status == "voucher_created":

@@ -11,3 +11,4 @@ from app.models.client_period import ClientPeriod, PeriodChecklistItem, VATRetur
 from app.models.tally_connector import TallyConnector
 from app.models.logistics import LogisticsRecord
 from app.models.party import Party
+from app.models.tally_stock_note import TallyStockNote

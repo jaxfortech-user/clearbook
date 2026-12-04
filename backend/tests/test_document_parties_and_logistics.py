@@ -131,19 +131,20 @@ class LogisticsTests(unittest.TestCase):
         node.find("BASICSHIPDOCUMENTNO").text = "Wrong document"
         self.assertFalse(verify_dispatch_readback(node, receipt_notes=notes))
 
-    def test_linked_posting_gate_sends_no_xml(self):
+    def test_linked_posting_without_persisted_claim_sends_no_xml(self):
         from app.api.v1.vouchers import _post_to_tally_sync
         import asyncio
         with patch("app.core.tally_routing.route_tally_xml", new=AsyncMock()) as tally:
             result = asyncio.run(_post_to_tally_sync(SimpleNamespace(logistics_mode="linked_notes"), "Test", "localhost", 9000))
         self.assertFalse(result["success"])
+        self.assertIn("persisted posting claim",result["error"])
         tally.assert_not_awaited()
 
 
 class ReleaseReadinessTests(unittest.IsolatedAsyncioTestCase):
     async def test_current_schema_is_ready_and_old_schema_is_rejected(self):
         from app.core.health import readiness
-        for revision, ready in (("022_document_parties_receipts", True), ("021_bank_match_uniqueness", False)):
+        for revision, ready in (("023_linked_tally_stock_notes", True), ("022_document_parties_receipts", False)):
             result = MagicMock(); result.scalar_one.return_value = revision
             db = AsyncMock(); db.execute.return_value = result
             context = MagicMock(); context.__aenter__ = AsyncMock(return_value=db); context.__aexit__ = AsyncMock(return_value=False)

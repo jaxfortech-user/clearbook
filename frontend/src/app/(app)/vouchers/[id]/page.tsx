@@ -91,6 +91,25 @@ function VoucherDetailPage() {
   const [refError, setRefError] = useState("");
 
   useEffect(() => {
+    if (!id || (!posting && voucher?.status !== "posting_to_tally")) return;
+    let active = true, inFlight = false;
+    const controller = new AbortController();
+    const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const response = await fetch(`${API}/api/v1/vouchers/${id}`, { headers: authH(), cache: "no-store", signal: controller.signal });
+        if (response.ok) {
+          const current = await response.json();
+          if (active) setVoucher(current);
+        }
+      } catch { /* The posting result and durable progress remain available after reconnection. */ }
+      finally { inFlight = false; }
+    }, 4000);
+    return () => { active = false; clearInterval(timer); controller.abort(); };
+  }, [id, posting, voucher?.status]);
+
+  useEffect(() => {
     if (!id) return;
     setLoading(true);
     Promise.all([
@@ -213,7 +232,7 @@ function VoucherDetailPage() {
   }
 
   async function markCancelledInTally() {
-    if (!window.confirm("Only continue after you have cancelled this voucher in Tally with X. Mark it cancelled in Clearbook?")) return;
+    if (!window.confirm(voucher?.tally_linked_posting ? "Cancel every created linked note and the invoice in Tally first. Clearbook will verify their cancellation before allowing a replacement. Continue?" : "Only continue after you have cancelled this voucher in Tally. Mark it cancelled in Clearbook?")) return;
     setMarking(true);
     setMarkError("");
     try {
@@ -221,9 +240,11 @@ function VoucherDetailPage() {
         method: "POST",
         headers: authH(),
       });
-      if (!res.ok) throw new Error(`Could not mark as cancelled (HTTP ${res.status})`);
       const data = await res.json();
-      setVoucher((v: any) => ({ ...v, status: data.status }));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Could not verify cancellation (HTTP ${res.status})`);
+      setVoucher((v: any) => ({ ...v, status: data.status, raw_status: data.status }));
+      const fresh = await fetch(`${API}/api/v1/vouchers/${voucher?.id}`, { headers: authH() });
+      if (fresh.ok) setVoucher(await fresh.json());
     } catch (e: any) {
       setMarkError(e?.message || "Could not mark as cancelled");
     } finally {
@@ -260,7 +281,7 @@ function VoucherDetailPage() {
 
   async function handlePostToTally(repost: boolean = false) {
     if (!voucher) return;
-    if (repost && !window.confirm("Re-post will update the voucher already in Tally. Continue?")) return;
+    if (repost && !window.confirm(voucher.logistics_mode === "linked_notes" ? "Recovery checks the existing notes and invoice, then continues missing steps. Keep the same invoice; review any stock or mapping mismatch before retrying. Continue?" : "Re-post will update the voucher already in Tally. Continue?")) return;
 
     // Use the client's saved Tally config (from the client record)
     const clientRecord = clients.find((c: any) => c.id === voucher.client_id);
@@ -292,6 +313,7 @@ function VoucherDetailPage() {
       );
       if (res.ok) {
         const data = await res.json();
+        if (data.status) setVoucher((prev: any) => ({ ...prev, status: data.status, raw_status: data.status, tally_linked_posting: data.linked_posting || prev.tally_linked_posting }));
         if (data?.queued) {
           setQueuedMsg(data.message || "Saved. It will post to Tally automatically when the PC is back.");
           setVoucher((prev: any) => ({ ...prev, status: "queued_for_tally" }));
@@ -319,6 +341,10 @@ function VoucherDetailPage() {
     } catch (e: any) {
       setPostError(e?.message || "Could not reach Tally. Check your Tally connection.");
     } finally {
+      try {
+        const fresh = await fetch(`${API}/api/v1/vouchers/${voucher.id}`, { headers: authH() });
+        if (fresh.ok) setVoucher(await fresh.json());
+      } catch { /* Keep the result/error visible; the next refresh can retrieve durable progress. */ }
       setPosting(false);
     }
   }
@@ -347,8 +373,10 @@ function VoucherDetailPage() {
   const isPosted = voucher?.status === "synced_to_tally" || voucher?.status === "posted_to_tally";
   const isVerificationFailed = voucher?.status === "verification_failed";
   const isPostingToTally = voucher?.status === "posting_to_tally";
-  const canRecoverStalledPost = isPostingToTally && voucher?.tally_post_started_at
-    ? Date.now() - new Date(voucher.tally_post_started_at).getTime() >= 5 * 60 * 1000
+  const postingStartedAt: string | undefined = voucher?.tally_post_started_at;
+  const postingStartedUtc = postingStartedAt && /(?:Z|[+-]\d{2}:\d{2})$/.test(postingStartedAt) ? postingStartedAt : `${postingStartedAt}Z`;
+  const canRecoverStalledPost = isPostingToTally && postingStartedAt
+    ? Date.now() - new Date(postingStartedUtc).getTime() >= 5 * 60 * 1000
     : false;
   const isQueued = voucher?.status === "queued_for_tally";
   // Posted vouchers stay editable so the change can be re-posted; the backend refuses synced_to_tally.
@@ -492,7 +520,7 @@ function VoucherDetailPage() {
                   </button>
                 )}
 
-                {(isApproved || isQueued || approveSuccess) && !postSuccess && (
+                {(isApproved || isQueued) && !postSuccess && (
                   <button onClick={() => handlePostToTally(false)} disabled={posting}
                     style={{ height: "36px", padding: "0 20px", background: posting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
                     onMouseEnter={e => { if (!posting) e.currentTarget.style.background = "#4254d4"; }}
@@ -503,12 +531,12 @@ function VoucherDetailPage() {
                   </button>
                 )}
 
-                {isPosted && (
+                {(isPosted || (isVerificationFailed && voucher.tally_linked_posting)) && (
                   <button onClick={markCancelledInTally} disabled={marking}
-                    title="Use after cancelling this voucher in Tally with X"
+                    title="Use after cancelling the invoice and every created linked note in Tally"
                     style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: marking ? "#a3a3a3" : "#dc2626", border: "1px solid #dc2626", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: marking ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}
                   >
-                    {marking ? "Marking…" : "Mark cancelled in Tally"}
+                    {marking ? "Checking…" : voucher.tally_linked_posting ? "Verify linked cancellation" : "Mark cancelled in Tally"}
                   </button>
                 )}
                 {voucher?.status === "cancelled_in_tally" && (
@@ -520,19 +548,19 @@ function VoucherDetailPage() {
                 {markError && <span style={{ fontSize: "13px", color: "#dc2626" }}>{markError}</span>}
                 {isPosted && (
                   <button onClick={() => handlePostToTally(true)} disabled={posting}
-                    title="Update the voucher already in Tally with the current entries"
+                    title={voucher.logistics_mode === "linked_notes" ? "Recheck the existing notes, tracking links and invoice" : "Update the voucher already in Tally with the current entries"}
                     style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: posting ? "#a3a3a3" : "#5266eb", border: "1px solid #5266eb", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
                   >
                     {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <RefreshCw size={13} />}
-                    {posting ? "Re-posting…" : "Re-post to Tally"}
+                    {posting ? "Checking…" : voucher.logistics_mode === "linked_notes" ? "Recheck linked posting" : "Re-post to Tally"}
                   </button>
                 )}
                 {(isVerificationFailed || canRecoverStalledPost) && (
                   <button onClick={() => handlePostToTally(true)} disabled={posting}
-                    title="Retry as an update to the existing voucher identity in Tally"
+                    title={voucher.logistics_mode === "linked_notes" ? "Read existing notes and invoice before continuing missing steps" : "Retry as an update to the existing voucher identity in Tally"}
                     style={{ height: "36px", padding: "0 16px", background: "#fff", color: "#b91c1c", border: "1px solid #b91c1c", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}>
                     {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <RefreshCw size={13} />}
-                    {posting ? "Retrying…" : isPostingToTally ? "Recover interrupted Tally post" : "Re-verify / update existing voucher"}
+                    {posting ? "Retrying…" : voucher.logistics_mode === "linked_notes" ? "Recover linked notes & invoice" : isPostingToTally ? "Recover interrupted Tally post" : "Re-verify / update existing voucher"}
                   </button>
                 )}
                 {isPostingToTally && !canRecoverStalledPost && (

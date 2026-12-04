@@ -5,6 +5,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+def require_xml_text(values):
+    for value in values:
+        if isinstance(value, str) and any((ord(c) < 32 and c not in "\t\n\r") or 0xD800 <= ord(c) <= 0xDFFF or ord(c) in (0xFFFE, 0xFFFF) for c in value):
+            raise ValueError("Text contains a character that cannot be sent in Tally XML")
+
+
 class StockLine(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
@@ -17,17 +23,23 @@ class StockLine(BaseModel):
 
     @model_validator(mode="after")
     def reconcile(self):
+        require_xml_text(self.model_dump().values())
         if abs(self.quantity * self.unit_price - self.amount) > Decimal("0.01"):
             raise ValueError("Item amount must equal quantity multiplied by rate; record discounts separately")
         return self
 
 
 class NoteAllocation(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     stock_line_index: int = Field(ge=0, le=499)
     quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
     godown: str = Field(min_length=1, max_length=255)
     batch: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def xml_text(self):
+        require_xml_text((self.godown, self.batch))
+        return self
 
 
 class TransportDetails(BaseModel):
@@ -46,6 +58,11 @@ class TransportDetails(BaseModel):
     consignee_country: str | None = Field(default=None, max_length=100)
     notes: str | None = Field(default=None, max_length=2000)
     allocations: list[NoteAllocation] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def xml_text(self):
+        require_xml_text(self.model_dump().values())
+        return self
 
 
 class DeliveryNote(TransportDetails):
@@ -67,6 +84,7 @@ class TradingDetails(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self):
+        require_xml_text((self.party_address,))
         if self.invoice_subtype == "item_invoice" and not self.stock_items:
             raise ValueError("Item Invoice needs at least one stock line")
         if self.invoice_subtype != "item_invoice" and self.stock_items:

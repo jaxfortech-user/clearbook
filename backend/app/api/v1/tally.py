@@ -432,8 +432,10 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             entry_meta[key] = entry
     ledger_xml = ""
     party_ledger_name = ""
-    _is_purchase_inv = tally_vch_type.lower() == "purchase"
-    _stock_ledger = "Purchase Account" if _is_purchase_inv else "Sales Account"
+    # Purchases and customer returns bring stock in; sales and supplier returns send it out.
+    _is_purchase_inv = tally_vch_type.lower() in ("purchase", "credit note")
+    _stock_ledger = {"purchase": "Purchase Account", "sales": "Sales Account",
+                     "credit note": "Sales Returns", "debit note": "Purchase Returns"}.get(tally_vch_type.lower(), "Sales Account")
     allocated_stock_ledgers = {str(item.get("ledger_name") or _stock_ledger).casefold() for item in stock_items or []}
     for (ledger_name, is_debit, ref_key, cc_key), tally_amount in consolidated.items():
         # Item invoices post the stock ledger through the stock-item allocation, so skip the voucher-level line.
@@ -487,7 +489,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     # Item Invoice XML — includes inventory allocation lines
     inventory_xml = ""
     # Sales: stock items are credits (not deemed positive, positive amounts). Purchases: debits.
-    _inv_sales = tally_vch_type.lower() in ("sales", "credit note")
+    _inv_sales = tally_vch_type.lower() in ("sales", "debit note")
     _inv_deemed = "No" if _inv_sales else "Yes"
     _inv_sign = "" if _inv_sales else "-"
     for item in stock_items:

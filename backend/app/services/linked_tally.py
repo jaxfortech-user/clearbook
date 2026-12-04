@@ -1,0 +1,512 @@
+"""Tracked inventory notes followed by one financial invoice, with durable recovery.
+
+Tally links the native batch TRACKINGNUMBER on both sides. Quantities remain
+the source quantities; inventory continuity is proved with live stock reads,
+not by assuming that a successful XML import prevented a second movement.
+"""
+import copy
+import asyncio
+import hashlib
+import json
+import re
+from collections import Counter, defaultdict
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
+
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError
+from app.core.database import AsyncSessionLocal, engine
+from app.core.tally_routing import route_tally_xml
+from app.models.voucher import Voucher
+from app.models.tally_stock_note import TallyStockNote
+from app.services.audit_service import log as audit_log
+from app.services.trading_details import TradingDetails, linked_note_plan, normalize_receipt_notes, validate_note_direction, verify_stock_readback
+
+MAPPING_VERSION = 1
+RECOVERY_COOLDOWN = timedelta(minutes=5)
+TRANSPORT_TAGS = {
+    "dispatch_doc_no": "BASICSHIPDOCUMENTNO", "dispatched_through": "BASICSHIPPEDBY",
+    "destination": "BASICFINALDESTINATION", "carrier_name": "CARRIERNAME",
+    "bill_of_lading_no": "BILLOFLADINGNO", "bill_of_lading_date": "BILLOFLADINGDATE",
+    "motor_vehicle_no": "BASICSHIPVESSELNO", "consignee_name": "BASICBUYERNAME",
+    "consignee_state": "CONSIGNEESTATENAME", "consignee_country": "CONSIGNEECOUNTRYNAME",
+}
+
+
+class LinkedPostingError(ValueError):
+    pass
+
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def xml_root(raw):
+    if "<!DOCTYPE" in raw.upper():
+        raise LinkedPostingError("Unexpected XML document type from Tally")
+    # Tally uses control-character enum prefixes such as &#4; Primary Batch.
+    def enum_prefix(match):
+        value = int(match[1][1:], 16) if match[1].lower().startswith("x") else int(match[1])
+        return "" if value < 32 and value not in (9, 10, 13) else match[0]
+    raw = re.sub(r"&#(x[0-9a-fA-F]+|[0-9]+);", enum_prefix, raw)
+    root = ET.fromstring(raw)
+    if root.find(".//LINEERROR") is not None or root.find(".//IMPORTERROR") is not None:
+        detail = root.findtext(".//LINEERROR") or root.findtext(".//IMPORTERROR") or "No error detail returned"
+        raise LinkedPostingError("Tally rejected the request: " + detail[:400])
+    return root
+
+
+def txt(node, tag):
+    return (node.findtext(tag) or "").strip()
+
+
+def put(node, tag, value):
+    ET.SubElement(node, tag).text = str(value)
+
+
+def num(value):
+    return Decimal(str(value).replace(",", ""))
+
+
+def quantity(value):
+    match = re.fullmatch(r"\s*([+-]?[0-9,]+(?:\.[0-9]+)?)\s+(.+?)\s*", value or "")
+    if not match:
+        raise LinkedPostingError("Tally did not return a quantity with a stock unit")
+    return num(match[1]), match[2].casefold()
+
+
+def envelope(company, voucher):
+    root = ET.Element("ENVELOPE"); header = ET.SubElement(root, "HEADER"); put(header, "TALLYREQUEST", "Import Data")
+    data = ET.SubElement(ET.SubElement(root, "BODY"), "IMPORTDATA")
+    desc = ET.SubElement(data, "REQUESTDESC"); put(desc, "REPORTNAME", "Vouchers")
+    put(ET.SubElement(desc, "STATICVARIABLES"), "SVCURRENTCOMPANY", company)
+    ET.SubElement(ET.SubElement(data, "REQUESTDATA"), "TALLYMESSAGE").append(voucher)
+    return ET.tostring(root, encoding="unicode")
+
+
+def details_for(v):
+    purchase = v.voucher_type.lower() == "purchase"
+    details = TradingDetails.model_validate(dict(invoice_subtype=v.invoice_subtype, stock_items=v.stock_items,
+        delivery_notes=[] if purchase else v.delivery_notes or [],
+        receipt_notes=normalize_receipt_notes(v.receipt_notes or (v.delivery_notes if purchase else [])),
+        logistics_mode=v.logistics_mode, party_address=v.party_address))
+    validate_note_direction(details, v.voucher_type)
+    if v.voucher_type.lower() not in ("sales", "purchase") or details.logistics_mode != "linked_notes":
+        raise LinkedPostingError("Linked notes require a Sales or Purchase item invoice")
+    if any(n.date > v.voucher_date for n in details.delivery_notes + details.receipt_notes):
+        raise LinkedPostingError("Notes dated after the invoice are not supported by the notes-first workflow")
+    return details
+
+
+def transport_xml(node, note):
+    for key, tag in TRANSPORT_TAGS.items():
+        if note.get(key):
+            value = str(note[key]).replace("-", "") if key == "bill_of_lading_date" else note[key]
+            put(node, tag, value)
+    if note.get("consignee_name"):
+        put(node, "CONSIGNEEMAILINGNAME", note["consignee_name"])
+    if note.get("consignee_address"):
+        address = ET.SubElement(node, "BASICBUYERADDRESS.LIST", TYPE="String")
+        for line in note["consignee_address"].splitlines(): put(address, "BASICBUYERADDRESS", line)
+
+
+def batch_xml(parent, item, tracking, purchase):
+    batch = ET.SubElement(parent, "BATCHALLOCATIONS.LIST")
+    for tag, value in (("GODOWNNAME", item["godown"]), ("BATCHNAME", item["batch"]), ("TRACKINGNUMBER", tracking)):
+        put(batch, tag, value)
+    put(batch, "AMOUNT", f"{(-1 if purchase else 1)*num(item['amount']):.2f}")
+    for tag in ("ACTUALQTY", "BILLEDQTY"): put(batch, tag, f"{num(item['quantity']):.6f} {item['per']}")
+
+
+def note_xml(v, company, note):
+    purchase = note["voucher_type"] == "Receipt Note"
+    node = ET.Element("VOUCHER", VCHTYPE=note["voucher_type"], ACTION="Create", OBJVIEW="Invoice Voucher View", REMOTEID=note["remote_id"])
+    for tag, value in (("GUID", note["remote_id"]), ("DATE", note["details"]["date"].replace("-", "")),
+                       ("VOUCHERTYPENAME", note["voucher_type"]), ("PERSISTEDVIEW", "Invoice Voucher View"),
+                       ("ISINVOICE", "Yes"), ("VOUCHERNUMBER", note["number"]), ("REFERENCE", note["number"]),
+                       ("PARTYLEDGERNAME", v.party_name), ("NARRATION", f"{note['voucher_type']} {note['number']} linked to Clearbook invoice {v.id}" + (" | " + note['details']['notes'] if note['details'].get('notes') else ""))):
+        put(node, tag, value)
+    transport_xml(node, note["details"])
+    for item in note["items"]:
+        line = ET.SubElement(node, "ALLINVENTORYENTRIES.LIST")
+        for tag, value in (("STOCKITEMNAME", item["name"]), ("ISDEEMEDPOSITIVE", "Yes" if purchase else "No"),
+                           ("RATE", f"{num(item['unit_price']):.6f}/{item['per']}"),
+                           ("AMOUNT", f"{(-1 if purchase else 1)*num(item['amount']):.2f}"),
+                           ("ACTUALQTY", f"{num(item['quantity']):.6f} {item['per']}"),
+                           ("BILLEDQTY", f"{num(item['quantity']):.6f} {item['per']}")):
+            put(line, tag, value)
+        batch_xml(line, item, note["tracking_number"], purchase)
+    return envelope(company, node)
+
+
+def invoice_entries(v):
+    entries = copy.deepcopy(v.approved_entries or v.ledger_entries or [])
+    if not entries or any(not isinstance(e, dict) for e in entries):
+        raise LinkedPostingError("The approved invoice ledger entries are missing")
+    for entry in entries:
+        if entry["ledger_name"].casefold() == v.party_name.casefold() and not entry.get("bill_ref"):
+            entry["bill_ref"] = v.bill_ref
+    return entries
+
+
+def invoice_xml(v, company, details, plan):
+    from app.api.v1.tally import _build_voucher_xml
+    root = ET.fromstring(_build_voucher_xml(company, v.voucher_type, v.voucher_date, v.narration or "",
+        invoice_entries(v), stock_items=v.stock_items, invoice_subtype="item_invoice", reference=v.bill_ref or ""))
+    node = root.find(".//VOUCHER"); node.set("REMOTEID", v.id); put(node, "GUID", v.id)
+    put(node, "REFERENCEDATE", v.voucher_date.strftime("%Y%m%d"))
+    if v.party_address:
+        address = ET.SubElement(node, "ADDRESS.LIST", TYPE="String")
+        for line in v.party_address.splitlines(): put(address, "ADDRESS", line)
+    for note in plan:
+        ref = ET.SubElement(node, "INVOICEDELNOTES.LIST")
+        put(ref, "BASICSHIPDELIVERYNOTE", note["number"])
+        put(ref, "BASICSHIPPINGDATE", note["details"]["date"].replace("-", ""))
+    lines = node.findall("ALLINVENTORYENTRIES.LIST")
+    if len(lines) != len(details.stock_items): raise LinkedPostingError("Invoice stock lines do not match the reviewed allocations")
+    for i, line in enumerate(lines):
+        for note in plan:
+            for item in note["items"]:
+                if item["stock_line_index"] == i:
+                    batch_xml(line, item, note["tracking_number"], v.voucher_type.lower() == "purchase")
+    return ET.tostring(root, encoding="unicode")
+
+
+def identity(node):
+    return node.get("REMOTEID") or txt(node, "REMOTEID") or txt(node, "GUID")
+
+
+def active(node):
+    return txt(node, "ISCANCELLED").lower() != "yes" and txt(node, "ISOPTIONAL").lower() != "yes"
+
+
+def tracking_signature(node):
+    rows = Counter()
+    for line in node.findall("ALLINVENTORYENTRIES.LIST"):
+        for batch in line.findall("BATCHALLOCATIONS.LIST"):
+            actual, unit = quantity(txt(batch, "ACTUALQTY")); billed, billed_unit = quantity(txt(batch, "BILLEDQTY"))
+            rows[(txt(line, "STOCKITEMNAME").casefold(), txt(line, "RATE"),
+                  txt(batch, "GODOWNNAME"), txt(batch, "BATCHNAME"), txt(batch, "TRACKINGNUMBER"),
+                  actual, unit, billed, billed_unit, num(txt(batch, "AMOUNT")))] += 1
+    return rows
+
+
+def normalized_tracking(node):
+    rows = defaultdict(lambda: [Decimal(0), Decimal(0), Decimal(0)])
+    for key, count in tracking_signature(node).items():
+        name, rate, godown, batch, tracking, actual, actual_unit, billed, billed_unit, amount = key
+        rate_number, rate_unit = rate.split("/", 1)
+        group = (name, num(rate_number), rate_unit.casefold(), godown, batch, tracking, actual_unit, billed_unit)
+        rows[group][0] += actual*count; rows[group][1] += billed*count; rows[group][2] += amount*count
+    return dict(rows)
+
+
+def verify_node(actual, expected, *, financial=False, stock_items=None):
+    checks = {"remote_id": identity(actual) == identity(expected), "active": active(actual)}
+    for tag in ("DATE", "VOUCHERTYPENAME", "PARTYLEDGERNAME", "REFERENCE", "NARRATION"):
+        checks[tag.lower()] = txt(actual, tag) == txt(expected, tag)
+    checks["tracking_godowns_batches_quantities_values"] = normalized_tracking(actual) == normalized_tracking(expected)
+    # Top-level and batch quantities both matter: an untracked extra line is never ignored.
+    def quantities(node):
+        totals = defaultdict(lambda: [Decimal(0), Decimal(0), Decimal(0)])
+        for line in node.findall("ALLINVENTORYENTRIES.LIST"):
+            actual, actual_unit = quantity(txt(line, "ACTUALQTY")); billed, billed_unit = quantity(txt(line, "BILLEDQTY"))
+            key = (txt(line, "STOCKITEMNAME").casefold(), txt(line, "ISDEEMEDPOSITIVE").lower(), actual_unit, billed_unit)
+            totals[key][0] += actual; totals[key][1] += billed; totals[key][2] += num(txt(line, "AMOUNT"))
+        return dict(totals)
+    checks["inventory_lines"] = quantities(actual) == quantities(expected)
+    if financial:
+        checks["invoice_reference_date"] = txt(actual, "REFERENCEDATE") == txt(expected, "REFERENCEDATE")
+        checks["item_mode"] = txt(actual, "ISINVOICE").lower() == "yes"
+        checks["stock_rates_units_cost_centres"] = verify_stock_readback(actual, stock_items)
+        def ledgers(node):
+            totals = defaultdict(Decimal)
+            bills = Counter()
+            for row in node.iter():
+                if row.tag in ("LEDGERENTRIES.LIST", "ALLLEDGERENTRIES.LIST", "ACCOUNTINGALLOCATIONS.LIST"):
+                    totals[txt(row, "LEDGERNAME").casefold()] += num(txt(row, "AMOUNT") or "0")
+                if row.tag == "BILLALLOCATIONS.LIST":
+                    bills[(txt(row, "NAME"), txt(row, "BILLTYPE"), num(txt(row, "AMOUNT")))] += 1
+            return dict(totals), bills
+        checks["signed_ledger_amounts_and_bill_allocations"] = ledgers(actual) == ledgers(expected)
+        checks["invoice_note_references"] = Counter((txt(n, "BASICSHIPDELIVERYNOTE"), txt(n, "BASICSHIPPINGDATE")) for n in actual.findall("INVOICEDELNOTES.LIST")) == Counter((txt(n, "BASICSHIPDELIVERYNOTE"), txt(n, "BASICSHIPPINGDATE")) for n in expected.findall("INVOICEDELNOTES.LIST"))
+        if expected.find("ADDRESS.LIST") is not None:
+            checks["party_address"] = [x.text or "" for x in actual.findall("ADDRESS.LIST/ADDRESS")] == [x.text or "" for x in expected.findall("ADDRESS.LIST/ADDRESS")]
+    else:
+        checks["no_financial_ledger_rows"] = not actual.findall("LEDGERENTRIES.LIST") and not actual.findall("ALLLEDGERENTRIES.LIST")
+        for tag in TRANSPORT_TAGS.values():
+            if txt(expected, tag): checks[tag.lower()] = txt(actual, tag) == txt(expected, tag)
+        if expected.find("BASICBUYERADDRESS.LIST") is not None:
+            checks["consignee_address"] = [x.text or "" for x in actual.findall("BASICBUYERADDRESS.LIST/BASICBUYERADDRESS")] == [x.text or "" for x in expected.findall("BASICBUYERADDRESS.LIST/BASICBUYERADDRESS")]
+    return {"verified": all(checks.values()), "checks": checks, "tally_master_id": txt(actual, "MASTERID"), "tally_voucher_number": txt(actual, "VOUCHERNUMBER")}
+
+
+class TallyGateway:
+    def __init__(self, client, company, first, last):
+        self.client, self.company, self.first, self.last = client, company, first, last
+
+    async def object(self, kind, name, fields):
+        xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>{kind}</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{self.first:%Y%m%d}</SVFROMDATE><SVTODATE>{self.last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST>' + ''.join(f'<FETCH>{f}</FETCH>' for f in fields) + '</FETCHLIST></DESC></BODY></ENVELOPE>'
+        root = xml_root(await route_tally_xml(self.client, xml))
+        result = next((n for n in root.iter(kind.upper()) if (n.get("NAME") or txt(n, "NAME")).strip() == name), None)
+        if result is None: raise LinkedPostingError(f"Tally did not return the requested {kind}: {name}")
+        return result
+
+    async def preflight(self, plan):
+        company = await self.object("Company", self.company, ["Name", "GUID", "IsTrackingOn"])
+        if txt(company, "ISTRACKINGON").lower() != "yes":
+            raise LinkedPostingError("Enable tracking numbers (Delivery/Receipt Notes) in the saved Tally company before posting")
+        guid = txt(company, "GUID")
+        if not guid: raise LinkedPostingError("Tally company identity could not be verified")
+        for location in sorted({i["godown"] for n in plan for i in n["items"]}):
+            await self.object("Godown", location, ["Name"])
+        return guid
+
+    async def _vouchers(self, first, last, fetch):
+        xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
+        root = xml_root(await route_tally_xml(self.client, xml))
+        if root.find(".//COLLECTION") is None:
+            raise LinkedPostingError("Tally export did not return a voucher collection; absence cannot be established safely")
+        return list(root.iter("VOUCHER"))
+
+    async def find(self, remote_id, source_number=None, voucher_type=None, party_name=None):
+        # Search identity headers across company history, not just expected dates: a
+        # manually moved voucher must never look absent and trigger another Create.
+        vouchers = await self._vouchers(date(1900,1,1), date(2099,12,31),
+            "GUID,RemoteID,Date,VoucherTypeName,VoucherNumber,Reference,PartyLedgerName,IsCancelled,IsOptional")
+        if source_number:
+            conflicts = [n for n in vouchers if active(n) and identity(n) != remote_id
+                and txt(n, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
+                and source_number.casefold() in (txt(n,"REFERENCE").casefold(),txt(n,"VOUCHERNUMBER").casefold())
+                and (not party_name or txt(n,"PARTYLEDGERNAME").casefold() == party_name.casefold())]
+            if conflicts:
+                raise LinkedPostingError("An active Tally record already uses this source number with a different identity. Review it instead of creating another movement")
+        matches = [n for n in vouchers if identity(n) == remote_id]
+        if len(matches) > 1: raise LinkedPostingError("Duplicate Tally remote identities require manual review; no further writes were sent")
+        if not matches: return None
+        actual_date = datetime.strptime(txt(matches[0], "DATE"), "%Y%m%d").date()
+        full = await self._vouchers(actual_date, actual_date,
+            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
+        matches = [n for n in full if identity(n) == remote_id]
+        if len(matches) != 1:
+            raise LinkedPostingError("Tally identity changed during export; no absence or matching record can be established safely")
+        return matches[0]
+
+    async def stock(self, items):
+        snapshot = {}
+        for name, unit in sorted({(i["name"], i["per"]) for i in items}):
+            node = await self.object("StockItem", name, ["Name", "BaseUnits", "ClosingBalance"])
+            value = txt(node, "CLOSINGBALANCE")
+            # Tally sometimes exports an explicit zero without its unit.
+            if node.find("CLOSINGBALANCE") is not None and value.replace(" ", "") in ("", "0", "0.00", "0.000000"):
+                qty, actual_unit = Decimal(0), txt(node, "BASEUNITS").casefold()
+            else: qty, actual_unit = quantity(value)
+            if actual_unit != unit.casefold(): raise LinkedPostingError(f"Stock unit mismatch for {name}")
+            snapshot[name] = str(qty)
+        return snapshot
+
+    async def write(self, xml):
+        root = xml_root(await route_tally_xml(self.client, xml))
+        if num(root.findtext(".//CREATED") or "0") != 1 or num(root.findtext(".//ERRORS") or "0") != 0:
+            raise LinkedPostingError("Tally did not confirm exactly one created voucher; recovery must read its identity before another write")
+
+
+@asynccontextmanager
+async def company_post_lock(client, company):
+    scope = f"clearbook-tally:{getattr(client, 'tenant_id', '')}:{company.strip()}"
+    async with engine.connect() as connection:
+        locked = (await connection.execute(text("SELECT pg_try_advisory_lock(hashtextextended(:scope, 0))"), {"scope": scope})).scalar_one()
+        if not locked: raise LinkedPostingError("Another Clearbook posting is running for this Tally company. Wait and retry")
+        try: yield
+        finally:
+            await connection.execute(text("SELECT pg_advisory_unlock(hashtextextended(:scope, 0))"), {"scope": scope})
+
+
+class PostingStore:
+    def __init__(self, v, company, attempt_id):
+        self.v, self.company, self.attempt_id = v, company, attempt_id
+
+    async def load(self):
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(Voucher).where(Voucher.id == self.v.id, Voucher.tenant_id == self.v.tenant_id))).scalar_one()
+            if row.tally_post_attempt_id != self.attempt_id or row.status != "posting_to_tally":
+                raise LinkedPostingError("Posting ownership changed; this worker must stop")
+            return copy.deepcopy(row.tally_linked_posting or {})
+
+    async def heartbeat(self):
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(update(Voucher).where(Voucher.id == self.v.id,
+                Voucher.tally_post_attempt_id == self.attempt_id, Voucher.status == "posting_to_tally")
+                .values(tally_post_started_at=utcnow()))
+            if result.rowcount != 1: raise LinkedPostingError("Posting ownership changed")
+            await db.commit()
+
+    async def save(self, state, event, step_id=None):
+        try:
+            await self._save(state, event, step_id)
+        except IntegrityError:
+            raise LinkedPostingError("A delivery/receipt note number is already reserved by another invoice for this client")
+
+    async def _save(self, state, event, step_id=None):
+        async with AsyncSessionLocal() as db:
+            claimed = await db.execute(update(Voucher).where(Voucher.id == self.v.id, Voucher.tenant_id == self.v.tenant_id,
+                Voucher.tally_post_attempt_id == self.attempt_id, Voucher.status == "posting_to_tally")
+                .values(tally_linked_posting=copy.deepcopy(state), tally_post_started_at=utcnow(), updated_at=utcnow()))
+            if claimed.rowcount != 1:
+                await db.rollback(); raise LinkedPostingError("Posting ownership changed; no further Tally writes are permitted")
+            if event == "linked_plan_prepared":
+                for note in state["notes"]:
+                    db.add(TallyStockNote(tenant_id=self.v.tenant_id, client_id=self.v.client_id, voucher_id=self.v.id,
+                        company=self.company, note_type=note["voucher_type"], number_key=note["number"].casefold(),
+                        remote_id=note["remote_id"], note_date=date.fromisoformat(note["details"]["date"]), state="prepared"))
+            if step_id and step_id != self.v.id:
+                await db.execute(update(TallyStockNote).where(TallyStockNote.remote_id == step_id,
+                    TallyStockNote.voucher_id == self.v.id).values(state=state["steps"][step_id]["state"], updated_at=utcnow()))
+            await audit_log(db, "voucher", self.v.id, event, client_id=self.v.client_id, tenant_id=self.v.tenant_id,
+                details={"company": self.company, "attempt_id": self.attempt_id, "step_id": step_id,
+                         "step": state["steps"].get(step_id) if step_id else None})
+            await db.commit()
+
+
+def stock_after(before, note, purchase):
+    expected = {k: num(v) for k, v in before.items()}
+    if note:
+        for item in note["items"]:
+            expected[item["name"]] += (1 if purchase else -1)*num(item["quantity"])
+    return {k: str(v) for k,v in expected.items()}
+
+
+async def run_workflow(v, company, gateway, store, now=utcnow):
+    """A gateway/store seam lets failure and crash recovery be tested without Tally."""
+    details = details_for(v); plan = linked_note_plan(v.id, details)
+    plan.sort(key=lambda n:(n["details"]["date"], n["number"]))
+    company_guid = await gateway.preflight(plan)
+    expected_invoice = invoice_xml(v, company, details, plan)
+    payload_hash = hashlib.sha256(json.dumps({"mapping": MAPPING_VERSION, "company": company, "guid": company_guid,
+        "notes": plan, "invoice_xml": expected_invoice}, sort_keys=True).encode()).hexdigest()
+    state = await store.load()
+    if state and state.get("payload_hash") != payload_hash:
+        raise LinkedPostingError("Approved data, mapping or Tally company identity changed. Reconcile the existing linked records before continuing")
+    if not state:
+        state = {"mapping_version": MAPPING_VERSION, "company": company, "company_guid": company_guid,
+                 "payload_hash": payload_hash, "notes": plan, "steps": {}, "verified": False}
+        for note in plan:
+            state["steps"][note["remote_id"]] = {"kind": note["voucher_type"], "number": note["number"], "date": note["details"]["date"], "state": "prepared"}
+        state["steps"][v.id] = {"kind": v.voucher_type, "number": v.bill_ref or "", "date": v.voucher_date.isoformat(), "state": "prepared"}
+        await store.save(state, "linked_plan_prepared")
+    else:
+        state["verified"] = False
+        await store.save(state, "linked_recovery_started")
+    all_items = [i for n in plan for i in n["items"]]
+    phases = [(n["remote_id"], note_xml(v, company, n), n) for n in plan] + [(v.id, expected_invoice, None)]
+    invoice_result = None
+    for remote_id, xml, note in phases:
+        step = state["steps"][remote_id]; expected = ET.fromstring(xml).find(".//VOUCHER")
+        try:
+            find_args = {"source_number": note["number"] if note else v.bill_ref,
+                         "voucher_type": note["voucher_type"] if note else v.voucher_type,
+                         "party_name": None if note else v.party_name}
+            actual = await gateway.find(remote_id, **find_args)
+            if actual is None:
+                if step["state"] == "verified":
+                    raise LinkedPostingError("A previously verified Tally record is missing; it will not be recreated automatically")
+                sent_at = datetime.fromisoformat(step["sent_at"]) if step.get("sent_at") else None
+                if sent_at and now()-sent_at < RECOVERY_COOLDOWN:
+                    raise LinkedPostingError("The previous write may still be finishing. Wait five minutes before recovery; do not create another voucher")
+                before = await gateway.stock(all_items)
+                step.update(state="sending", stock_before=before, sent_at=now().isoformat(), last_error=None)
+                await store.save(state, "linked_write_started", remote_id)
+                await gateway.write(xml)
+                actual = await gateway.find(remote_id, **find_args)
+                if actual is None: raise LinkedPostingError("Tally has not returned the submitted remote identity; reconcile before retrying")
+            elif step["state"] == "prepared":
+                raise LinkedPostingError("An unexpected Tally record already uses this remote identity; reconcile it before adopting it")
+            verification = verify_node(actual, expected, financial=note is None, stock_items=v.stock_items)
+            if not verification["verified"]:
+                step["verification"] = verification
+                raise LinkedPostingError("Tally read-back differs from the approved linked record; no later records were posted")
+            if not step.get("stock_verified"):
+                after = await gateway.stock(all_items)
+                wanted = stock_after(step["stock_before"], note, v.voucher_type.lower()=="purchase")
+                if {k:num(x) for k,x in after.items()} != {k:num(x) for k,x in wanted.items()}:
+                    step["stock_after"] = after; step["stock_expected"] = wanted
+                    raise LinkedPostingError("Stock continuity failed or another user changed stock. Review the recorded movement; no automatic duplicate write was sent")
+                step["stock_after"] = after
+                step["stock_verified"] = True
+            step.update(state="verified", verification=verification, verified_at=now().isoformat(), last_error=None)
+            await store.save(state, "linked_record_verified", remote_id)
+            if note is None: invoice_result = verification
+        except Exception as exc:
+            # Preserve 'sending' uncertainty. Persisted verified steps remain immutable evidence.
+            step["last_error"] = str(exc)[:500]
+            if step["state"] != "verified": step["state"] = "verification_required" if step.get("sent_at") else "prepared"
+            await store.save(state, "linked_recovery_required", remote_id)
+            raise
+    # Linking the invoice must not erase or change the original per-delivery details.
+    for note in plan:
+        rid = note["remote_id"]
+        actual = await gateway.find(rid, source_number=note["number"], voucher_type=note["voucher_type"])
+        expected = ET.fromstring(note_xml(v, company, note)).find(".//VOUCHER")
+        result = verify_node(actual, expected) if actual is not None else {"verified": False}
+        if not result["verified"]:
+            state["steps"][rid].update(state="verification_required", verification=result,
+                last_error="Final read-back of a linked note failed after invoice posting")
+            await store.save(state, "linked_recovery_required", rid)
+            raise LinkedPostingError("Final linked-note verification failed; review the existing records before retrying")
+    state["verified"] = True
+    state["verified_at"] = now().isoformat()
+    await store.save(state, "linked_workflow_verified")
+    return {"success": True, "verified": True, "tally_voucher_id": invoice_result["tally_master_id"] or invoice_result["tally_voucher_number"],
+            "verification": {"verified": True, "checks": {"all_native_notes_verified": True, "invoice_tracking_verified": True,
+                "stock_moved_once": True}, "notes": [{"remote_id": n["remote_id"], **state["steps"][n["remote_id"]]} for n in plan],
+                "invoice": state["steps"][v.id]}, "linked_posting": state}
+
+
+async def post_linked(v, company, client, attempt_id):
+    if not attempt_id:
+        return {"success": False, "error": "A persisted posting claim is required before sending linked stock notes"}
+    store = PostingStore(v, company, attempt_id)
+    try:
+        details = details_for(v)
+        first = min(n.date for n in details.delivery_notes + details.receipt_notes)
+        if client.period_locked_until and first <= client.period_locked_until:
+            raise LinkedPostingError("A delivery/receipt date falls in a locked period")
+        gateway = TallyGateway(client, company, first, v.voucher_date)
+        async def keepalive():
+            while True:
+                await asyncio.sleep(30)
+                await store.heartbeat()
+        lease = asyncio.create_task(keepalive())
+        try:
+            return await run_workflow(v, company, gateway, store)
+        finally:
+            lease.cancel()
+            try: await lease
+            except asyncio.CancelledError: pass
+    except Exception as exc:
+        # Once a plan is reserved, all errors go through read-before-retry recovery.
+        try: state = await store.load()
+        except Exception:
+            return {"success": False, "ambiguous": True, "error": "Posting ownership changed or recovery state is unavailable. Refresh before retrying"}
+        if not state and isinstance(exc, ConnectionError):
+            return {"success": False, "offline": True, "error": str(exc)}
+        return {"success": False, "ambiguous": bool(state), "error": str(exc), "linked_posting": state}
+
+
+async def verify_cancellation(v, client):
+    state = v.tally_linked_posting or {}
+    first = min(date.fromisoformat(n["details"]["date"]) for n in state["notes"])
+    gateway = TallyGateway(client, state["company"], first, v.voucher_date)
+    if await gateway.preflight(state["notes"]) != state["company_guid"]:
+        raise LinkedPostingError("The Tally company identity changed")
+    for remote_id, step in state["steps"].items():
+        node = await gateway.find(remote_id)
+        if node is None and step["state"] != "verified":
+            sent_at = datetime.fromisoformat(step["sent_at"]) if step.get("sent_at") else None
+            if not sent_at or utcnow()-sent_at >= RECOVERY_COOLDOWN: continue
+        if node is None or txt(node, "ISCANCELLED").lower() != "yes":
+            raise LinkedPostingError("Cancel the invoice and every created linked note in Tally first; records may not be silently discarded")
+    return True
