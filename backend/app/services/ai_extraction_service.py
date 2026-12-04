@@ -65,6 +65,8 @@ Extract structured data from this document. Return a JSON object with ALL of the
             "unit": "pcs|kg|hrs|nos|box|set or null",
             "unit_price": numeric or null,
             "per": "unit label as printed on invoice e.g. Nos, Pcs, KG or null",
+            "godown": "stock godown/warehouse for this specific goods line when explicitly printed, or null",
+            "batch": "stock batch/lot for this specific goods line when explicitly printed, or null",
             "vat_rate": numeric percentage or null,
             "amount": numeric or null,
             "cost_centre": "cost centre / cost center / department name if shown on the line item, or null"
@@ -105,7 +107,7 @@ RULES:
 - For Arabic handwriting, overall_confidence should rarely exceed 0.75
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
 - On a delivery_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
-- On a delivery_note, extract related_invoice_number only when explicitly printed, plus godown and batch only when explicitly printed. Never infer quantities, godowns or batches
+- On a delivery_note, extract related_invoice_number only when explicitly printed. For each goods line, extract its godown and batch when explicitly printed; use the document-level godown/batch only when clearly applying to all goods lines. Never infer quantities, godowns or batches
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
 - vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here. For a CREDIT NOTE, vendor_name is the company that ISSUED the document (the letterhead or header at the top of the page), and buyer_name is the party it is addressed to (under Party, Bill to or Customer).

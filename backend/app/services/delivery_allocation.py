@@ -153,7 +153,9 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
             godown = item.get("godown") or data.get("godown")
             batch = item.get("batch") or data.get("batch")
             if not godown or not batch:
-                return [], False, f"Delivery note {note['delivery_note_no']} is missing a godown or batch. Fill those details before linked posting."
+                return [], False, (f"Clearbook could not read a godown or batch for a goods line on delivery note "
+                                   f"{note['delivery_note_no']}. Re-extract the source note or review its extracted fields; "
+                                   "Clearbook will not guess stock locations or batches.")
             allocations.append({"stock_line_index": index, "quantity": str(quantity),
                                 "godown": str(godown).strip(), "batch": str(batch).strip()})
             totals[index] += quantity
