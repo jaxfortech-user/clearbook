@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type Stock = { name: string; quantity: string; unit_price: string; per: string; amount: string; ledger_name: string; cost_centre: string };
 type Allocation = { stock_line_index: number; quantity: string; godown: string; batch: string };
@@ -13,6 +13,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   const [taxAmount, setTaxAmount] = useState("");
   const [logisticsMode, setLogisticsMode] = useState("references_only"), [plan, setPlan] = useState<any>(null);
   const [allocating, setAllocating] = useState(false), [allocationMessage, setAllocationMessage] = useState("");
+  const autoAllocationAttemptedFor = useRef<string | null>(null);
   const purchase = (voucher.voucher_type || "").toLowerCase() === "purchase";
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [dirty, setDirty] = useState(false);
   useEffect(() => { onDirtyChange(dirty || busy); }, [dirty, busy, onDirtyChange]);
@@ -29,6 +30,35 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     setAllocationMessage("");
     setDirty(false);
   }, [voucher.id, voucher.updated_at]);
+  const fillDeliveryQuantities = useCallback(async () => {
+    setAllocating(true); setAllocationMessage(""); setError("");
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/auto-allocate-deliveries`, { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not match the delivery note documents");
+      onSaved(result); setLogisticsMode("linked_notes"); setDirty(false); setAllocationMessage("Delivery quantities were filled from the matching source documents. Review them before saving or approval.");
+    } catch (e) {
+      setAllocationMessage(e instanceof Error ? e.message : "Could not match delivery note documents");
+    } finally {
+      setAllocating(false);
+    }
+  }, [voucher.id, onSaved]);
+  useEffect(() => {
+    const notes = voucher.delivery_notes || [];
+    const datedMovements = new Set(notes.map((note: any) => note.date).filter(Boolean));
+    const hasAllocations = notes.some((note: any) => (note.allocations || []).length > 0);
+    const status = voucher.raw_status || voucher.status;
+    if (autoAllocationAttemptedFor.current === voucher.id ||
+        (voucher.voucher_type || "").toLowerCase() !== "sales" ||
+        voucher.invoice_subtype !== "item_invoice" ||
+        !["draft", "pending_approval"].includes(status) ||
+        voucher.tally_linked_posting || datedMovements.size < 2 || hasAllocations) return;
+
+    autoAllocationAttemptedFor.current = voucher.id;
+    setLogisticsMode("linked_notes");
+    setAllocationMessage("Checking source delivery notes for item quantities, godown and batch…");
+    void fillDeliveryQuantities();
+  }, [voucher.id, voucher.voucher_type, voucher.invoice_subtype, voucher.delivery_notes, voucher.raw_status, voucher.status, voucher.tally_linked_posting, fillDeliveryQuantities]);
   if (!["sales", "purchase", "credit note", "debit note"].includes((voucher.voucher_type || "").toLowerCase())) return null;
   const editable = ["draft", "pending_approval"].includes(voucher.raw_status || voucher.status);
   const input = { padding: "9px 11px", border: "1px solid #d1d5db", borderRadius: 7, width: "100%", minWidth: 0, maxWidth: "100%", marginTop: 5, background: "#fff", color: "#111827", font: "inherit", boxSizing: "border-box" as const };
@@ -57,16 +87,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       <div style={{ margin: "24px 0 12px", paddingTop: 18, borderTop: "1px solid #e5e7eb" }}><h3 style={{ margin: 0 }}>{purchase ? "Purchase receipt details" : "Sales delivery details"}</h3><p style={{ color: "#6b7280", margin: "5px 0 12px" }}>Review the movement dates, references and dispatch information from the source documents.</p></div>
       <label style={{ display: "block", maxWidth: 520, fontWeight: 600, color: "#374151" }}>Tally note workflow<select style={input} value={logisticsMode} onChange={e => { setLogisticsMode(e.target.value); setDirty(true); }}><option value="references_only">Invoice references only (no stock movement)</option><option value="linked_notes">Separate linked Tally stock notes (stock movement)</option></select></label>
       {logisticsMode === "linked_notes" && dispatch.length > 1 && dispatch.every(d => d.allocations.length > 0) && <p style={{ padding: 12, borderRadius: 8, background: "#eff6ff", color: "#1d4ed8", lineHeight: 1.5 }}>Delivery quantities were filled from matching source notes. Review the movement quantities and dispatch details before saving.</p>}
-      {mode === "item_invoice" && !purchase && dispatch.length > 0 && dispatch.every(d => d.allocations.length === 0) && <div style={{ marginTop: 12 }}><button type="button" style={primaryButton} disabled={!editable || dirty || allocating || busy} onClick={async () => {
-        setAllocating(true); setAllocationMessage(""); setError("");
-        try {
-          const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/auto-allocate-deliveries`, { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
-          const result = await response.json();
-          if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not match the delivery note documents");
-          onSaved(result); setDirty(false); setAllocationMessage("Delivery quantities were filled from the matching source documents. Review them before saving or approval.");
-        } catch (e) { setAllocationMessage(e instanceof Error ? e.message : "Could not match delivery note documents"); }
-        finally { setAllocating(false); }
-      }}>{allocating ? "Finding source notes…" : "Fill quantities from source delivery notes"}</button><p role="status" style={{ color: allocationMessage.startsWith("Delivery quantities") ? "#166534" : "#6b7280", lineHeight: 1.5, margin: "8px 0" }}>{allocationMessage || "Clearbook matches uploaded delivery notes to this invoice and fills item quantities, godown and batch. It will stop if a source detail is missing or totals do not match."}</p></div>}
+      {mode === "item_invoice" && !purchase && dispatch.length > 0 && dispatch.every(d => d.allocations.length === 0) && <div style={{ marginTop: 12 }}><button type="button" style={primaryButton} disabled={!editable || dirty || allocating || busy} onClick={() => void fillDeliveryQuantities()}>{allocating ? "Finding source notes…" : "Fill quantities from source delivery notes"}</button><p role="status" style={{ color: allocationMessage.startsWith("Delivery quantities") ? "#166534" : "#6b7280", lineHeight: 1.5, margin: "8px 0" }}>{allocationMessage || "Clearbook matches uploaded delivery notes to this invoice and fills item quantities, godown and batch. It will stop if a source detail is missing or totals do not match."}</p></div>}
       <p style={{ color: "#6b7280", lineHeight: 1.5 }}>{logisticsMode === "linked_notes" ? "Each delivery or receipt will be posted and checked in Tally before the invoice. Review the source-matched quantities and godown for each movement; Clearbook will prevent the invoice from moving stock a second time." : "Choose this only when the document contains references without separate stock movements. Multiple deliveries require linked notes."}</p>
       <div style={{ display: "grid", gap: 12 }}>{dispatch.map((d, i) => <details key={i} open={dispatch.length === 1} style={{ border: "1px solid #e5e7eb", borderRadius: 9, padding: "12px 14px", background: "#fff" }}><summary style={{ cursor: "pointer", fontWeight: 700, color: "#374151" }}>{purchase ? "Receipt" : "Delivery"} {i + 1}{d.delivery_note_no ? ` · ${d.delivery_note_no}` : ""}{d.date ? ` · ${d.date}` : ""}</summary><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 12, marginTop: 14 }}>{(Object.keys(emptyDispatchFields) as (keyof typeof emptyDispatchFields)[]).map(k => <label key={k} style={{ display: "block", fontWeight: 500, color: "#4b5563" }}>{dispatchLabels[k]}<input style={input} type={k === "date" || k === "bill_of_lading_date" ? "date" : "text"} value={d[k] || ""} onChange={e => setDispatch(dispatch.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} /></label>)}</div>
         {logisticsMode === "linked_notes" && <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid #eef0f3" }}><h4 style={{ margin: "0 0 10px" }}>Stock in this movement</h4>{d.allocations.map((a, j) => <div key={j} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
