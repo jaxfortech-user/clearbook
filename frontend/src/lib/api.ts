@@ -295,6 +295,7 @@ export interface VoucherFilters {
   client?: string;
   voucher_type?: string;
   client_id?: number;
+  include_voided?: boolean;
 }
 
 export function getVouchers(filters?: VoucherFilters) {
@@ -303,12 +304,17 @@ export function getVouchers(filters?: VoucherFilters) {
   if (filters?.client) params.set("client", filters.client);
   if (filters?.voucher_type) params.set("voucher_type", filters.voucher_type);
   if (filters?.client_id) params.set("client_id", String(filters.client_id));
+  if (filters?.include_voided) params.set("include_voided", "true");
   const q = params.toString();
   return api.get<Voucher[]>(`/api/v1/vouchers/${q ? `?${q}` : ""}`);
 }
 
 export function getVoucherById(id: string) {
   return api.get<Voucher>(`/api/v1/vouchers/${id}`);
+}
+
+export function deleteVoucher(id: string) {
+  return api.delete<{ deleted: string; status: string; retained: boolean }>(`/api/v1/vouchers/${id}`);
 }
 
 export function createVoucher(payload: CreateVoucherPayload) {

@@ -17,7 +17,7 @@ from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func, update, or_
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, tenant_filter
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 POSTING_STALE_AFTER = timedelta(minutes=5)
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
+
+VOIDED_BEFORE_TALLY_REASON = "Voided before Tally posting by user request."
 
 import re
 
@@ -127,6 +129,7 @@ async def pending_approval(
 async def list_vouchers(
     client_id: str = Query(None),
     status: str = Query(None),
+    include_voided: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -138,6 +141,8 @@ async def list_vouchers(
         q = q.filter(Voucher.client_id == client_id)
     if status:
         q = q.filter(Voucher.status == status)
+    if not include_voided:
+        q = q.filter(or_(Voucher.rejection_reason.is_(None), Voucher.rejection_reason != VOIDED_BEFORE_TALLY_REASON))
     q = q.order_by(Voucher.created_at.desc()).limit(100)
     result = await db.execute(q)
     return [_voucher_to_dict(v) for v in result.scalars().all()]
@@ -1615,7 +1620,7 @@ async def delete_draft_voucher(voucher_id: str, db: AsyncSession = Depends(get_d
     # cancellation instead of physically deleting accounting evidence.
     previous_status = v.status
     v.status = "rejected"
-    v.rejection_reason = "Voided before Tally posting by user request."
+    v.rejection_reason = VOIDED_BEFORE_TALLY_REASON
     v.updated_at = datetime.utcnow()
     await audit_log(db, "voucher", v.id, "voided_before_posting", client_id=v.client_id, actor=actor,
                     tenant_id=v.tenant_id, details={"previous_status": previous_status,

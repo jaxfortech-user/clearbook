@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
-import { AlertCircle, CheckCircle, Loader2, X } from "lucide-react";
-import { getVouchers, getClients, createVoucher, approveVoucher, type Voucher, type Client } from "@/lib/api";
+import { AlertCircle, CheckCircle, Loader2, Trash2, X } from "lucide-react";
+import { getVouchers, getClients, createVoucher, approveVoucher, deleteVoucher, type Voucher, type Client } from "@/lib/api";
 
 const statusStyle: Record<string, { bg: string; color: string }> = {
   approved:         { bg: "#d1fae5", color: "#059669" },
@@ -45,6 +45,9 @@ export default function VouchersPage() {
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [showVoided, setShowVoided] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
 
   // Modal state
   const [showModal, setShowModal] = useState(false);
@@ -55,11 +58,11 @@ export default function VouchersPage() {
     type: "Expense", date: "", reference: "", narration: "",
   });
 
-  const fetchData = () => {
+  const fetchData = (includeVoided = showVoided) => {
     setLoading(true);
     setLoadError("");
     Promise.all([
-      getVouchers(),
+      getVouchers({ include_voided: includeVoided }),
       getClients().catch(() => [] as Client[]),
     ])
       .then(([vouchersData, clientsData]) => {
@@ -123,6 +126,21 @@ export default function VouchersPage() {
       setVouchers(prev => prev.map(v => v.id === id ? updated : v));
     } catch {
       setVouchers(prev => prev.map(v => v.id === id ? { ...v, status: "approved" as const } : v));
+    }
+  }
+
+  async function handleDeleteVoucher(v: Voucher) {
+    const reference = v.description || v.narration || v.id;
+    if (!confirm(`Remove this voucher from the active list?\n\n${reference}\n\nThis voids it before Tally posting and keeps the audit/source record. Vouchers already posted to Tally cannot be deleted.`)) return;
+    setDeletingId(v.id);
+    setDeleteError("");
+    try {
+      await deleteVoucher(v.id);
+      setVouchers(prev => prev.filter(item => item.id !== v.id));
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : "Could not remove voucher.");
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -192,11 +210,13 @@ export default function VouchersPage() {
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
                 <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>All Vouchers</span>
-                <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}>
-                  <CheckCircle size={12} color="#059669" />
-                  {vouchers.filter(v => v.status === "approved").length} approved
-                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                  <button onClick={() => { const next = !showVoided; setShowVoided(next); fetchData(next); }} style={{ border: "none", background: "none", color: "#5266eb", cursor: "pointer", fontSize: 12, fontFamily: "var(--font-family-sans)" }}>{showVoided ? "Hide removed" : "Show removed"}</button>
+                  <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}><CheckCircle size={12} color="#059669" />{vouchers.filter(v => v.status === "approved").length} approved</span>
+                </div>
               </div>
+
+              {deleteError && <div role="alert" style={{ margin: "12px 20px 0", padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 7, color: "#b91c1c", fontSize: 12 }}>{deleteError}</div>}
 
               {vouchers.length === 0 ? (
                 <div style={{ padding: "60px 20px", textAlign: "center" }}>
@@ -241,6 +261,7 @@ export default function VouchersPage() {
                             </span>
                           </td>
                           <td style={{ padding: "12px 24px 12px 20px", whiteSpace: "nowrap", textAlign: "right" }}>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                             {(v.status === "pending" || v.status === "pending_approval") ? (
                               <button onClick={() => handleApprove(v.id)} style={{ height: "28px", padding: "0 12px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
                                 onMouseEnter={e => (e.currentTarget.style.background = "#4254d4")}
@@ -254,6 +275,10 @@ export default function VouchersPage() {
                                 onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#ebebeb"; }}
                               >View</button>
                             )}
+                            {!["posted_to_tally", "synced_to_tally", "cancelled_in_tally"].includes(vAny.raw_status || v.status) && !vAny.tally_linked_posting && !vAny.tally_voucher_id && ["draft", "pending_approval", "approved", "rejected"].includes(vAny.raw_status || v.status) && (
+                              <button aria-label="Remove voucher" title="Remove voucher" disabled={deletingId === v.id} onClick={() => handleDeleteVoucher(v)} style={{ height: 28, width: 30, display: "inline-flex", alignItems: "center", justifyContent: "center", color: "#b91c1c", background: "#fff", border: "1px solid #fecaca", borderRadius: 6, cursor: deletingId === v.id ? "wait" : "pointer", opacity: deletingId === v.id ? .6 : 1 }}><Trash2 size={14} /></button>
+                            )}
+                            </div>
                           </td>
                         </tr>
                       );
