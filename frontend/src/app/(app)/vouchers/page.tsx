@@ -190,7 +190,7 @@ export default function VouchersPage() {
           <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{loadError}</span>
-            <button onClick={fetchData} style={{ marginLeft: "auto", fontSize: "12px", color: "#5266eb", background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Retry</button>
+            <button onClick={() => fetchData()} style={{ marginLeft: "auto", fontSize: "12px", color: "#5266eb", background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Retry</button>
           </div>
         )}
 
