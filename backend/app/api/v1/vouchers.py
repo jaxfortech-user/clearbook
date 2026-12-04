@@ -457,6 +457,8 @@ async def auto_allocate_deliveries(voucher_id: str, db: AsyncSession = Depends(g
 
     voucher.delivery_notes = notes
     voucher.logistics_mode = "linked_notes"
+    voucher.review_flags = [flag for flag in (voucher.review_flags or [])
+                            if flag.get("code") != "delivery_allocation_review"]
     voucher.status = "draft"
     voucher.approved_entries = None
     voucher.tally_verified_at = None
@@ -1130,6 +1132,30 @@ async def submit_voucher(
         raise HTTPException(404, "Voucher not found")
     if voucher.status != "draft":
         raise HTTPException(400, f"Cannot submit voucher with status '{voucher.status}'")
+    # A multi-delivery sales item invoice represents physical stock movements.
+    # Do not let it enter approval until the source delivery notes have been
+    # matched and their quantities reconcile to the invoice.
+    if (voucher.voucher_type or "").lower() == "sales" and voucher.invoice_subtype == "item_invoice" and voucher.document_id:
+        source = (await db.execute(select(Document).where(
+            Document.id == voucher.document_id,
+            Document.tenant_id == voucher.tenant_id,
+            Document.client_id == voucher.client_id,
+        ))).scalar_one_or_none()
+        extracted = (source.extracted_data or {}) if source else {}
+        headers = extracted.get("delivery_notes") or []
+        if len(headers) > 1:
+            notes = voucher.delivery_notes or []
+            complete = (voucher.logistics_mode == "linked_notes" and notes and
+                        all(note.get("allocations") for note in notes))
+            if not complete:
+                expected = [str(note.get("delivery_note_no") or note.get("number") or "").strip()
+                            for note in headers if isinstance(note, dict)]
+                expected = [number for number in expected if number]
+                detail = "Upload or link the delivery note documents before approval"
+                if expected:
+                    detail += ": " + ", ".join(expected)
+                detail += ". Clearbook will read and allocate the delivered quantities automatically."
+                raise HTTPException(409, detail)
     voucher.status = "pending_approval"
     voucher.updated_at = datetime.utcnow()
     await db.commit()

@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { uploadDocument } from "@/lib/api";
 
 type Stock = { name: string; quantity: string; unit_price: string; per: string; amount: string; ledger_name: string; cost_centre: string };
 type Allocation = { stock_line_index: number; quantity: string; godown: string; batch: string };
@@ -13,6 +14,8 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   const [taxAmount, setTaxAmount] = useState("");
   const [logisticsMode, setLogisticsMode] = useState("references_only"), [plan, setPlan] = useState<any>(null);
   const [allocating, setAllocating] = useState(false), [allocationMessage, setAllocationMessage] = useState("");
+  const [supportingUploadBusy, setSupportingUploadBusy] = useState(false);
+  const supportingFilesRef = useRef<HTMLInputElement>(null);
   const autoAllocationAttemptedFor = useRef<string | null>(null);
   const purchase = (voucher.voucher_type || "").toLowerCase() === "purchase";
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [dirty, setDirty] = useState(false);
@@ -43,6 +46,38 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       setAllocating(false);
     }
   }, [voucher.id, onSaved]);
+  const uploadSupportingDocuments = useCallback(async (files: FileList | null) => {
+    if (!files?.length) return;
+    const clientId = voucher.client_id || voucher.client;
+    if (!clientId) { setAllocationMessage("This voucher has no linked client. Link a client before uploading supporting documents."); return; }
+    setSupportingUploadBusy(true);
+    setAllocationMessage(`Uploading ${files.length} supporting document${files.length === 1 ? "" : "s"}…`);
+    try {
+      for (const file of Array.from(files)) await uploadDocument(file, clientId);
+      setAllocationMessage("Documents uploaded. Clearbook is extracting them and will match the delivery references and quantities automatically…");
+      // Extraction runs asynchronously. Poll the safe server-side allocator so
+      // the user does not have to return later and press a manual-fill action.
+      for (let attempt = 0; attempt < 24; attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 3000));
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/auto-allocate-deliveries`, {
+          method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` },
+        });
+        const result = await response.json();
+        if (response.ok) {
+          onSaved(result); setLogisticsMode("linked_notes"); setDirty(false);
+          setAllocationMessage("Supporting notes matched. Quantities, godown and batch were filled from the extracted documents. Review before saving or approval.");
+          return;
+        }
+        if (response.status !== 422 || attempt === 23) throw new Error(typeof result.detail === "string" ? result.detail : "Clearbook could not safely match the uploaded documents.");
+        setAllocationMessage(typeof result.detail === "string" ? `${result.detail} Clearbook will retry while extraction completes.` : "Clearbook is waiting for document extraction to finish…");
+      }
+    } catch (e) {
+      setAllocationMessage(e instanceof Error ? e.message : "Supporting documents could not be matched. Review the uploaded files and retry.");
+    } finally {
+      setSupportingUploadBusy(false);
+      if (supportingFilesRef.current) supportingFilesRef.current.value = "";
+    }
+  }, [voucher.id, voucher.client_id, voucher.client, onSaved]);
   useEffect(() => {
     const notes = voucher.delivery_notes || [];
     const datedMovements = new Set(notes.map((note: any) => note.date).filter(Boolean));
@@ -86,8 +121,19 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       {mode === "item_invoice" && <><div style={{ margin: "22px 0 10px" }}><h3 style={{ margin: 0 }}>Stock lines</h3><p style={{ margin: "4px 0", color: "#6b7280" }}>Check item, quantity, rate and ledger against the invoice.</p></div><div style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}><table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}><thead><tr>{["Item", "Quantity", "Rate", "Per / unit", "Amount", "Ledger", "Cost centre", ""].map((l, i) => <th key={i} style={{ textAlign: "left", padding: 8, color: "#6b7280", fontSize: 12 }}>{l}</th>)}</tr></thead><tbody>{stock.map((s, i) => <tr key={i}>{(["name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre"] as const).map(k => <td key={k} style={{ padding: 4 }}><input aria-label={`${k} row ${i + 1}`} style={input} type={["quantity", "unit_price", "amount"].includes(k) ? "number" : "text"} step={k === "amount" ? ".01" : ".000001"} min={0} value={s[k]} onChange={e => setStock(stock.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} /></td>)}<td><button type="button" style={dangerButton} onClick={() => { setStock(stock.filter((_, n) => n !== i)); setDispatch(dispatch.map(d => ({ ...d, allocations: d.allocations.filter(a => a.stock_line_index !== i).map(a => ({ ...a, stock_line_index: a.stock_line_index > i ? a.stock_line_index - 1 : a.stock_line_index })) }))); setDirty(true); }}>Remove</button></td></tr>)}</tbody></table></div><button type="button" style={button} onClick={() => { setStock([...stock, { name: "", quantity: "", unit_price: "", per: "", amount: "", ledger_name: "", cost_centre: "" }]); setDirty(true); }}>Add stock line</button></>}
       <div style={{ margin: "24px 0 12px", paddingTop: 18, borderTop: "1px solid #e5e7eb" }}><h3 style={{ margin: 0 }}>{purchase ? "Purchase receipt details" : "Sales delivery details"}</h3><p style={{ color: "#6b7280", margin: "5px 0 12px" }}>Review the movement dates, references and dispatch information from the source documents.</p></div>
       <label style={{ display: "block", maxWidth: 520, fontWeight: 600, color: "#374151" }}>Tally note workflow<select style={input} value={logisticsMode} onChange={e => { setLogisticsMode(e.target.value); setDirty(true); }}><option value="references_only">Invoice references only (no stock movement)</option><option value="linked_notes">Separate linked Tally stock notes (stock movement)</option></select></label>
+      {!purchase && mode === "item_invoice" && dispatch.length > 0 && <div style={{ marginTop: 14, padding: 14, border: "1px solid #bfdbfe", borderRadius: 9, background: "#eff6ff" }}>
+        <strong style={{ color: "#1e3a8a" }}>Supporting documents needed</strong>
+        <p style={{ margin: "6px 0 10px", color: "#334155", lineHeight: 1.5 }}>Upload the delivery note files referenced by this invoice. Clearbook will extract the per-note item quantities, delivery details, godown and batch, then match totals to the invoice. It will stop for review if any detail is missing or inconsistent.</p>
+        <p style={{ margin: "0 0 10px", color: "#334155" }}>Expected delivery notes: {dispatch.map((d, i) => d.delivery_note_no || `Delivery ${i + 1}`).join(", ")}</p>
+        <input ref={supportingFilesRef} type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp" disabled={!editable || dirty || supportingUploadBusy || busy} onChange={e => void uploadSupportingDocuments(e.target.files)} style={{ display: "none" }} />
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <button type="button" style={primaryButton} disabled={!editable || dirty || supportingUploadBusy || busy} onClick={() => supportingFilesRef.current?.click()}>{supportingUploadBusy ? "Processing documents…" : "Upload delivery notes"}</button>
+          <button type="button" style={button} disabled={!editable || allocating || dirty || busy} onClick={() => void fillDeliveryQuantities()}>{allocating ? "Checking documents…" : "Match already uploaded notes"}</button>
+        </div>
+        {allocationMessage && <p role="status" style={{ margin: "9px 0 0", color: allocationMessage.includes("filled") || allocationMessage.includes("matched") ? "#166534" : "#334155", lineHeight: 1.5 }}>{allocationMessage}</p>}
+      </div>}
       {logisticsMode === "linked_notes" && dispatch.length > 1 && dispatch.every(d => d.allocations.length > 0) && <p style={{ padding: 12, borderRadius: 8, background: "#eff6ff", color: "#1d4ed8", lineHeight: 1.5 }}>Delivery quantities were filled from matching source notes. Review the movement quantities and dispatch details before saving.</p>}
-      {mode === "item_invoice" && !purchase && dispatch.length > 0 && dispatch.every(d => d.allocations.length === 0) && <div style={{ marginTop: 12 }}><button type="button" style={primaryButton} disabled={!editable || dirty || allocating || busy} onClick={() => void fillDeliveryQuantities()}>{allocating ? "Finding source notes…" : "Fill quantities from source delivery notes"}</button><p role="status" style={{ color: allocationMessage.startsWith("Delivery quantities") ? "#166534" : "#6b7280", lineHeight: 1.5, margin: "8px 0" }}>{allocationMessage || "Clearbook matches uploaded delivery notes to this invoice and fills item quantities, godown and batch. It will stop if a source detail is missing or totals do not match."}</p></div>}
+      {mode === "item_invoice" && !purchase && dispatch.length === 1 && dispatch.every(d => d.allocations.length === 0) && <div style={{ marginTop: 12 }}><button type="button" style={primaryButton} disabled={!editable || dirty || allocating || busy} onClick={() => void fillDeliveryQuantities()}>{allocating ? "Finding source notes…" : "Match uploaded delivery note"}</button><p role="status" style={{ color: allocationMessage.startsWith("Delivery quantities") ? "#166534" : "#6b7280", lineHeight: 1.5, margin: "8px 0" }}>{allocationMessage || "Clearbook reads the uploaded delivery note and fills its quantities, godown and batch. It will stop if source details are missing or totals do not match."}</p></div>}
       <p style={{ color: "#6b7280", lineHeight: 1.5 }}>{logisticsMode === "linked_notes" ? "Each delivery or receipt will be posted and checked in Tally before the invoice. Review the source-matched quantities and godown for each movement; Clearbook will prevent the invoice from moving stock a second time." : "Choose this only when the document contains references without separate stock movements. Multiple deliveries require linked notes."}</p>
       <div style={{ display: "grid", gap: 12 }}>{dispatch.map((d, i) => <details key={i} open={dispatch.length === 1} style={{ border: "1px solid #e5e7eb", borderRadius: 9, padding: "12px 14px", background: "#fff" }}><summary style={{ cursor: "pointer", fontWeight: 700, color: "#374151" }}>{purchase ? "Receipt" : "Delivery"} {i + 1}{d.delivery_note_no ? ` · ${d.delivery_note_no}` : ""}{d.date ? ` · ${d.date}` : ""}</summary><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 12, marginTop: 14 }}>{(Object.keys(emptyDispatchFields) as (keyof typeof emptyDispatchFields)[]).map(k => <label key={k} style={{ display: "block", fontWeight: 500, color: "#4b5563" }}>{dispatchLabels[k]}<input style={input} type={k === "date" || k === "bill_of_lading_date" ? "date" : "text"} value={d[k] || ""} onChange={e => setDispatch(dispatch.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} /></label>)}</div>
         {logisticsMode === "linked_notes" && <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid #eef0f3" }}><h4 style={{ margin: "0 0 10px" }}>Stock in this movement</h4>{d.allocations.map((a, j) => <div key={j} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
