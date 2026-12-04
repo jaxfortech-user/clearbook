@@ -19,6 +19,7 @@ from app.models.client import Client
 from app.models.party import Party
 from app.models.document import Document
 from app.services.audit_service import log
+from app.services.party_resolution import resolve_side
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -103,6 +104,30 @@ def document_party_draft(doc, client):
         raise HTTPException(422, "First select the document side. Only customer/supplier documents can create party masters")
     prefix, kind = sides[doc.declared_side]
     data = doc.extracted_data or {}
+    # For tax invoices, never trust the model's buyer/vendor labels as the
+    # source of party identity. Resolve the roles from the document text using
+    # this client's TRN, the same control used by voucher preparation.
+    invoice_sides = {"our_sales_invoice": "issuer", "supplier_invoice": "buyer",
+                     "our_credit_note": "issuer", "supplier_credit_note": "buyer"}
+    if doc.declared_side in invoice_sides:
+        our_trn = getattr(client, "trn", None)
+        if not our_trn:
+            raise HTTPException(422, "Set this client's TRN before reviewing a party from an invoice")
+        resolved = resolve_side(data.get("source_text") or "", our_trn)
+        expected_role = invoice_sides[doc.declared_side]
+        if resolved.get("role") != expected_role:
+            raise HTTPException(422, "Invoice party roles could not be verified against this client's TRN. Check the document type, source text and client TRN before creating a party")
+        counterparty = (resolved.get("counterparty_name") or "").strip()
+        if not counterparty:
+            raise HTTPException(422, "The invoice text does not identify the counterparty. A party master cannot be proposed from this document")
+        data = dict(data)
+        counter_prefix = "buyer" if expected_role == "issuer" else "vendor"
+        for field in ("name", "trn", "address", "city", "country", "email", "phone"):
+            resolved_value = resolved.get("counterparty_" + field)
+            if field == "name":
+                resolved_value = counterparty
+            if resolved_value:
+                data[counter_prefix + "_" + field] = resolved_value
     snapshot = {"document_id": doc.id, "client_id": doc.client_id, "side": doc.declared_side, "data": data}
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
     draft = {field: str(data.get(f"{prefix}_{field}") or "").strip() for field in ("name", "address", "city", "country", "trn", "email", "phone")}
