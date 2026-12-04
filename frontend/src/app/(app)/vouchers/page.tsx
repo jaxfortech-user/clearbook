@@ -17,7 +17,7 @@ const statusStyle: Record<string, { bg: string; color: string }> = {
 
 const fallbackStyle = { bg: "#f5f5f5", color: "#737373" };
 
-const cols = ["ID", "Client", "Description", "Amount", "Type", "Status", ""];
+const cols = ["ID", "Client", "Description", "Amount", "Type", "Status", "Actions"];
 
 const VOUCHER_TYPES = ["Expense", "Income", "Journal", "Payment", "Receipt", "Contra"];
 
@@ -223,7 +223,12 @@ export default function VouchersPage() {
                   <p style={{ fontSize: "13px", fontWeight: 500, color: "#a3a3a3" }}>No vouchers yet. Create your first voucher to get started.</p>
                 </div>
               ) : (
-                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <div style={{ width: "100%", overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 1120, tableLayout: "fixed", borderCollapse: "collapse" }}>
+                  <colgroup>
+                    <col style={{ width: "18%" }} /><col style={{ width: "22%" }} /><col style={{ width: "15%" }} />
+                    <col style={{ width: "11%" }} /><col style={{ width: "8%" }} /><col style={{ width: "14%" }} /><col style={{ width: "12%" }} />
+                  </colgroup>
                   <thead>
                     <tr style={{ borderBottom: "1px solid #ebebeb" }}>
                       {cols.map(h => <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>)}
@@ -245,28 +250,28 @@ export default function VouchersPage() {
                           onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
                           onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
                         >
-                          <td style={{ padding: "12px 20px", fontSize: "11px", fontFamily: "monospace", color: "#a3a3a3", whiteSpace: "nowrap" }}>{v.id}</td>
-                          <td style={{ padding: "12px 20px", fontSize: "13px", fontWeight: 500, color: "#0a0a0a", whiteSpace: "nowrap" }}>
+                          <td title={v.id} style={{ padding: "12px 14px", fontSize: "11px", fontFamily: "monospace", color: "#a3a3a3", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{v.id}</td>
+                          <td title={displayClient} style={{ padding: "12px 14px", fontSize: "13px", fontWeight: 500, color: "#0a0a0a", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                             {displayClient}
                           </td>
-                          <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <td style={{ padding: "12px 14px", fontSize: "13px", color: "#525252", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {v.description || "—"}
                           </td>
-                          <td style={{ padding: "12px 20px", fontSize: "13px", fontWeight: 600, color: "#0a0a0a", whiteSpace: "nowrap" }}>
+                          <td style={{ padding: "12px 14px", fontSize: "13px", fontWeight: 600, color: "#0a0a0a", whiteSpace: "nowrap" }}>
                             {Number(v.amount).toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
-                          <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
+                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap" }}>
                             <span style={{ display: "inline-flex", fontSize: "11px", fontWeight: 500, padding: "2px 8px", borderRadius: "9999px", background: vAny.type === "Income" ? "#eef0fd" : "#f5f5f5", color: vAny.type === "Income" ? "#5266eb" : "#525252" }}>
                               {vAny.type || "—"}
                             </span>
                           </td>
-                          <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
+                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 500, padding: "2px 8px", borderRadius: "9999px", background: style.bg, color: style.color }}>
                               <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: style.color, flexShrink: 0 }} />
                               {v.status.replace(/_/g, " ")}
                             </span>
                           </td>
-                          <td style={{ padding: "12px 24px 12px 20px", whiteSpace: "nowrap", textAlign: "right" }}>
+                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap", textAlign: "right", overflow: "visible" }}>
                             <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                             {(v.status === "pending" || v.status === "pending_approval") ? (
                               <button onClick={() => handleApprove(v.id)} style={{ height: "28px", padding: "0 12px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
@@ -291,6 +296,7 @@ export default function VouchersPage() {
                     })}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
           </>
