@@ -11,11 +11,11 @@ falling back to the other side of the letterhead / bill-to pair.
 import re
 
 TRN_RE = re.compile(r"TRN[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
-BILL_TO_RE = re.compile(r"^\s*bill\s+to\s*:?\s*(.*)$", re.IGNORECASE)
+BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to)\s*:?\s*(.*)$", re.IGNORECASE)
 PARTY_LABEL_RE = re.compile(
-    r"^\s*(party|issued\s+to|customer|sold\s+to|supplier|vendor|bill\s+from|received\s+from|paid\s+to)\s*:?\s*(.*)$",
+    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*issuer)?|vendor|seller|bill\s+from|received\s+from|paid\s+to)\s*:?\s*(.*)$",
     re.IGNORECASE)
-LABEL_WORDS = {"party", "bill to", "issued to", "customer", "supplier", "vendor", "sold to", "bill from",
+LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
                "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note"}
 MAX_TEXT = 20000
 
@@ -57,13 +57,19 @@ def _labelled_blocks(lines: list) -> list:
         if not m:
             continue
         inline = (m.group(m.lastindex) if m.lastindex else "").strip()
-        window = [inline] + lines[i + 1:i + 4]
+        # Address blocks put name, street and emirate between the party label
+        # and TRN. Search the complete block instead of only the next 3 lines.
+        window = [inline] + lines[i + 1:i + 9]
         for j, cand in enumerate(window):
             t = TRN_RE.search(cand)
             if t:
                 name = _name_from_line(cand) if j == 0 else ""
                 if not name:
-                    for prev in reversed(window[:j]):
+                    # The first non-empty line after a block label is the
+                    # party name. Reversing here picked the emirate/address
+                    # line for PDFs that place several address lines before
+                    # the TRN.
+                    for prev in window[:j]:
                         if prev.strip() and not _is_label(prev) and not TRN_RE.search(prev):
                             name = _name_from_line(prev)
                             break
