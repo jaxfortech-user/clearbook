@@ -13,6 +13,10 @@ docker build --build-arg "RELEASE_SHA=$release" -t "$image" .
 docker run --rm --network host --env-file .env --user 0 -v "$backup_dir:/release-backups" "$image" python -m scripts.release_backup
 docker run --rm --network host --env-file .env "$image" alembic upgrade head
 export ECR_IMAGE="$image"
+# A failed prior release may have restored the API with `docker run`, leaving
+# the fixed container name unmanaged by Compose. Preserve its image above, then
+# remove that container so Compose can create the replacement under the same name.
+docker rm -f clearbook_api 2>/dev/null || true
 docker compose up -d --no-deps api
 for attempt in $(seq 1 60); do
   if docker exec clearbook_api python -c "import json,urllib.request; r=json.load(urllib.request.urlopen('http://localhost:8000/health/ready',timeout=3)); assert r['release']=='$release'" 2>/dev/null; then
