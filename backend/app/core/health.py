@@ -14,6 +14,9 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from sqlalchemy import text
 from fastapi import HTTPException
+from pathlib import Path
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 router = APIRouter()
 
@@ -32,9 +35,12 @@ async def readiness():
     try:
         async with AsyncSessionLocal() as db:
             await db.execute(text("SELECT 1"))
-            revision = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        if revision != "023_linked_tally_stock_notes":
+            revisions = set((await db.execute(text("SELECT version_num FROM alembic_version"))).scalars().all())
+        alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
+        expected_revisions = set(ScriptDirectory.from_config(Config(str(alembic_ini))).get_heads())
+        if not revisions or revisions != expected_revisions:
             raise ValueError("Database schema is not current")
-        return {"status": "ready", "release": settings.RELEASE_SHA, "database_revision": revision}
+        return {"status": "ready", "release": settings.RELEASE_SHA,
+                "database_revision": ",".join(sorted(revisions))}
     except Exception:
         raise HTTPException(503, "Database readiness check failed")
