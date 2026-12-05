@@ -323,10 +323,10 @@ class TallyGateway:
         for note in plan:
             for item in note["items"]:
                 if item["godown"].casefold() not in godowns:
-                    raise LinkedPostingError(f"Tally does not have the godown '{item['godown']}'. Available godowns: {', '.join(catalog['godowns']) or 'none'}")
+                    raise LinkedPostingError(f"No safe Tally godown match was found for '{item['godown']}'. Choose its equivalent in Inventory matching; Clearbook will remember it for this company. Available godowns: {', '.join(catalog['godowns']) or 'none'}")
                 master = stock.get(item["name"].casefold())
                 if not master:
-                    raise LinkedPostingError(f"Tally does not have the stock item '{item['name']}'. Sync the company inventory and map it before posting")
+                    raise LinkedPostingError(f"No safe Tally stock item match was found for '{item['name']}'. Choose its equivalent in Inventory matching; Clearbook will remember it for this company. If no equivalent exists, add the stock item to Tally before posting")
                 if master["unit"] and master["unit"].casefold() != item["per"].casefold():
                     raise LinkedPostingError(f"Unit mismatch for '{item['name']}': invoice uses {item['per']}, Tally uses {master['unit']}")
                 known_batches = catalog["batches"].get(item["name"], [])
