@@ -308,6 +308,18 @@ class TallyGateway:
             unit_nodes = []
         godowns = sorted({txt(n, "NAME") or n.get("NAME", "") for n in godown_nodes if txt(n, "NAME") or n.get("NAME")})
         stock_groups = sorted({txt(n, "NAME") or n.get("NAME", "") for n in group_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
+        # Tally's reserved top-level Primary stock group is not consistently
+        # included in exported StockGroup collections. Verify it as an object
+        # before exposing it as a selectable group; never assume it exists.
+        if not any(name.casefold() == "primary" for name in stock_groups):
+            try:
+                primary_group = await self.object("StockGroup", "Primary", ["Name", "Parent"])
+                verified_name = txt(primary_group, "NAME") or primary_group.get("NAME", "")
+                if verified_name and verified_name.casefold() == "primary":
+                    stock_groups.append(verified_name)
+                    stock_groups.sort(key=str.casefold)
+            except LinkedPostingError:
+                pass
         units = sorted({txt(n, "NAME") or n.get("NAME", "") for n in unit_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
         stock_items = []
         for node in item_nodes:
