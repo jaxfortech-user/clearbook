@@ -156,7 +156,8 @@ def invoice_entries(v):
 def invoice_xml(v, company, details, plan):
     from app.api.v1.tally import _build_voucher_xml
     root = ET.fromstring(_build_voucher_xml(company, v.voucher_type, v.voucher_date, v.narration or "",
-        invoice_entries(v), stock_items=v.stock_items, invoice_subtype="item_invoice", reference=v.bill_ref or ""))
+        invoice_entries(v), stock_items=[item.model_dump(mode="json") for item in details.stock_items],
+        invoice_subtype="item_invoice", reference=v.bill_ref or ""))
     node = root.find(".//VOUCHER"); node.set("REMOTEID", v.id); put(node, "GUID", v.id)
     put(node, "REFERENCEDATE", v.voucher_date.strftime("%Y%m%d"))
     if v.party_address:
@@ -256,15 +257,139 @@ class TallyGateway:
         if result is None: raise LinkedPostingError(f"Tally did not return the requested {kind}: {name}")
         return result
 
-    async def preflight(self, plan):
+    async def collection(self, name, entity, fields):
+        """Read a bounded master collection from the explicitly selected company."""
+        fetch = "<FETCH>" + escape(",".join(fields)) + "</FETCH>"
+        xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
+               f'<TYPE>Collection</TYPE><ID>CB{escape(name)}</ID></HEADER><BODY><DESC>'
+               f'<STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY>'
+               f'<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>'
+               f'<COLLECTION NAME="CB{escape(name)}"><TYPE>{escape(entity)}</TYPE>{fetch}</COLLECTION>'
+               f'</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
+        root = xml_root(await route_tally_xml(self.client, xml))
+        collection = root.find(".//COLLECTION")
+        if collection is None:
+            raise LinkedPostingError(f"Tally did not return the {name} master list; no names were assumed")
+        return list(collection)
+
+    async def inventory_masters(self, stock_names=()):
+        """Fetch the live company inventory catalog; never create or infer masters."""
         company = await self.object("Company", self.company, ["Name", "GUID", "IsTrackingOn"])
-        if txt(company, "ISTRACKINGON").lower() != "yes":
-            raise LinkedPostingError("Enable tracking numbers (Delivery/Receipt Notes) in the saved Tally company before posting")
         guid = txt(company, "GUID")
-        if not guid: raise LinkedPostingError("Tally company identity could not be verified")
-        for location in sorted({i["godown"] for n in plan for i in n["items"]}):
-            await self.object("Godown", location, ["Name"])
-        return guid
+        if not guid:
+            raise LinkedPostingError("Tally company identity could not be verified")
+        godown_nodes, item_nodes = await asyncio.gather(
+            self.collection("Godowns", "Godown", ["Name", "Parent"]),
+            self.collection("StockItems", "StockItem", ["Name", "BaseUnits", "IsBatchwiseOn"]))
+        godowns = sorted({txt(n, "NAME") or n.get("NAME", "") for n in godown_nodes if txt(n, "NAME") or n.get("NAME")})
+        stock_items = []
+        for node in item_nodes:
+            name = txt(node, "NAME") or node.get("NAME", "")
+            if name:
+                stock_items.append({"name": name, "unit": txt(node, "BASEUNITS"),
+                                    "batchwise": txt(node, "ISBATCHWISEON").lower() == "yes"})
+        stock_items.sort(key=lambda row: row["name"].casefold())
+        # Batches are transaction allocations, not globally unique masters. Fetch the
+        # batches actually used by each invoice item, scoped to this company/item.
+        batches = {}
+        for name in sorted(set(stock_names)):
+            try:
+                node = await self.object("StockItem", name, ["Name", "BaseUnits", "IsBatchwiseOn", "BatchAllocations.List"])
+                batches[name] = sorted({txt(b, "NAME") for b in node.findall(".//BATCHALLOCATIONS.LIST") if txt(b, "NAME")}, key=str.casefold)
+            except LinkedPostingError:
+                batches[name] = []
+        return {"company_guid": guid, "company": self.company,
+                "tracking_enabled": txt(company, "ISTRACKINGON").lower() == "yes",
+                "godowns": godowns, "stock_items": stock_items, "batches": batches,
+                "synced_at": utcnow().isoformat()}
+
+    async def batch_masters(self, stock_names):
+        result = {}
+        for name in sorted(set(stock_names)):
+            try:
+                node = await self.object("StockItem", name, ["Name", "IsBatchwiseOn", "BatchAllocations.List"])
+                result[name] = sorted({txt(batch, "NAME") for batch in node.findall(".//BATCHALLOCATIONS.LIST") if txt(batch, "NAME")}, key=str.casefold)
+            except LinkedPostingError:
+                result[name] = []
+        return result
+
+    async def preflight(self, plan, catalog=None):
+        catalog = catalog or await self.inventory_masters({i["name"] for n in plan for i in n["items"]})
+        if not catalog["tracking_enabled"]:
+            raise LinkedPostingError("Enable tracking numbers (Delivery/Receipt Notes) in the saved Tally company before posting")
+        godowns = {name.casefold(): name for name in catalog["godowns"]}
+        stock = {row["name"].casefold(): row for row in catalog["stock_items"]}
+        for note in plan:
+            for item in note["items"]:
+                if item["godown"].casefold() not in godowns:
+                    raise LinkedPostingError(f"Tally does not have the godown '{item['godown']}'. Available godowns: {', '.join(catalog['godowns']) or 'none'}")
+                master = stock.get(item["name"].casefold())
+                if not master:
+                    raise LinkedPostingError(f"Tally does not have the stock item '{item['name']}'. Sync the company inventory and map it before posting")
+                if master["unit"] and master["unit"].casefold() != item["per"].casefold():
+                    raise LinkedPostingError(f"Unit mismatch for '{item['name']}': invoice uses {item['per']}, Tally uses {master['unit']}")
+                known_batches = catalog["batches"].get(item["name"], [])
+                if master["batchwise"] and not known_batches:
+                    raise LinkedPostingError(f"Clearbook could not verify Tally batches for '{item['name']}'. Refresh the Tally inventory catalog before posting")
+                if master["batchwise"] and item["batch"].casefold() not in {b.casefold() for b in known_batches}:
+                    raise LinkedPostingError(f"Tally does not have batch '{item['batch']}' for '{item['name']}'. Available batches: {', '.join(known_batches)}")
+        return catalog["company_guid"]
+
+
+def inventory_key(value):
+    return " ".join(str(value or "").split()).casefold()
+
+
+def apply_inventory_mappings(details, catalog, mappings):
+    """Resolve explicit company-scoped aliases and unique normalized exact matches."""
+    godowns = {inventory_key(name): name for name in catalog.get("godowns", [])}
+    items = {inventory_key(row["name"]): row for row in catalog.get("stock_items", [])}
+    item_aliases = mappings.get("stock_items", {})
+    unit_aliases = mappings.get("units", {})
+    godown_aliases = mappings.get("godowns", {})
+    batch_aliases = mappings.get("batches", {})
+    source_names = [row.name for row in details.stock_items]
+    resolved_items = []
+    for row in details.stock_items:
+        source_name = row.name
+        target = item_aliases.get(inventory_key(source_name))
+        if isinstance(target, dict):
+            tally_name, tally_unit = target.get("name"), target.get("unit")
+        else:
+            match = items.get(inventory_key(source_name))
+            tally_name, tally_unit = (match or {}).get("name"), (match or {}).get("unit")
+        changes = {}
+        if tally_name:
+            changes["name"] = tally_name
+        source_unit = row.per
+        mapped_unit = unit_aliases.get(inventory_key(source_unit))
+        if isinstance(target, dict) and target.get("unit"):
+            mapped_unit = target["unit"]
+        if mapped_unit:
+            changes["per"] = mapped_unit
+        elif tally_unit and inventory_key(tally_unit) == inventory_key(source_unit):
+            changes["per"] = tally_unit
+        resolved_items.append(row.model_copy(update=changes))
+    details.stock_items = resolved_items
+    for note in details.delivery_notes + details.receipt_notes:
+        for allocation in note.allocations:
+            source_item_name = source_names[allocation.stock_line_index]
+            tally_item_name = details.stock_items[allocation.stock_line_index].name
+            raw_godown = allocation.godown
+            target_godown = godown_aliases.get(inventory_key(raw_godown)) or godowns.get(inventory_key(raw_godown))
+            if target_godown:
+                allocation.godown = target_godown
+            raw_batch_key = f"{inventory_key(source_item_name)}::{inventory_key(allocation.batch)}"
+            canonical_batch_key = f"{inventory_key(tally_item_name)}::{inventory_key(allocation.batch)}"
+            target_batch = batch_aliases.get(raw_batch_key) or batch_aliases.get(canonical_batch_key)
+            if target_batch:
+                allocation.batch = target_batch
+            else:
+                item_batches = catalog.get("batches", {}).get(tally_item_name, [])
+                canonical_batch = next((batch for batch in item_batches if inventory_key(batch) == inventory_key(allocation.batch)), None)
+                if canonical_batch:
+                    allocation.batch = canonical_batch
+    return details
 
     async def _vouchers(self, first, last, fetch):
         xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
@@ -382,9 +507,20 @@ def stock_after(before, note, purchase):
 
 async def run_workflow(v, company, gateway, store, now=utcnow):
     """A gateway/store seam lets failure and crash recovery be tested without Tally."""
-    details = details_for(v); plan = linked_note_plan(v.id, details)
+    details = details_for(v)
+    catalog = None
+    if hasattr(gateway, "inventory_masters"):
+        catalog = await gateway.inventory_masters({i.name for i in details.stock_items})
+        company_mappings = (getattr(gateway.client, "tally_inventory_mappings", None) or {}).get(catalog["company_guid"], {})
+        mapped_stock_names = [value.get("name") for value in company_mappings.get("stock_items", {}).values()
+                              if isinstance(value, dict) and value.get("name")]
+        if mapped_stock_names:
+            catalog["batches"].update(await gateway.batch_masters(mapped_stock_names))
+        details = apply_inventory_mappings(details, catalog, company_mappings)
+        catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
+    plan = linked_note_plan(v.id, details)
     plan.sort(key=lambda n:(n["details"]["date"], n["number"]))
-    company_guid = await gateway.preflight(plan)
+    company_guid = await gateway.preflight(plan, catalog) if catalog is not None else await gateway.preflight(plan)
     expected_invoice = invoice_xml(v, company, details, plan)
     payload_hash = hashlib.sha256(json.dumps({"mapping": MAPPING_VERSION, "company": company, "guid": company_guid,
         "notes": plan, "invoice_xml": expected_invoice}, sort_keys=True).encode()).hexdigest()
@@ -425,7 +561,8 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
                 if actual is None: raise LinkedPostingError("Tally has not returned the submitted remote identity; reconcile before retrying")
             elif step["state"] == "prepared":
                 raise LinkedPostingError("An unexpected Tally record already uses this remote identity; reconcile it before adopting it")
-            verification = verify_node(actual, expected, financial=note is None, stock_items=v.stock_items)
+            verification = verify_node(actual, expected, financial=note is None,
+                stock_items=[item.model_dump(mode="json") for item in details.stock_items])
             if not verification["verified"]:
                 step["verification"] = verification
                 raise LinkedPostingError("Tally read-back differs from the approved linked record; no later records were posted")

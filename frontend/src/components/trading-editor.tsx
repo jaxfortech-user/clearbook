@@ -7,16 +7,19 @@ type Allocation = { stock_line_index: number; quantity: string; godown: string; 
 const emptyDispatchFields = { delivery_note_no: "", date: "", dispatch_doc_no: "", dispatched_through: "", destination: "", carrier_name: "", bill_of_lading_no: "", bill_of_lading_date: "", motor_vehicle_no: "", consignee_name: "", consignee_address: "", consignee_state: "", consignee_country: "", notes: "" };
 type Dispatch = typeof emptyDispatchFields & { allocations: Allocation[] };
 const emptyDispatch: Dispatch = { ...emptyDispatchFields, allocations: [] };
+const inventoryMappingKey = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
 const dispatchLabels: Record<keyof typeof emptyDispatchFields, string> = { delivery_note_no: "Delivery / receipt note number", date: "Delivery / receipt date", dispatch_doc_no: "Dispatch document number", dispatched_through: "Dispatched through", destination: "Destination", carrier_name: "Carrier / agent", bill_of_lading_no: "Bill of lading / LR-RR number", bill_of_lading_date: "Bill of lading / LR-RR date", motor_vehicle_no: "Vehicle number", consignee_name: "Consignee name", consignee_address: "Consignee address", consignee_state: "Consignee state / emirate", consignee_country: "Consignee country", notes: "Additional notes" };
 export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: any; onSaved: (value: any) => void; onDirtyChange: (value: boolean) => void }) {
   const [mode, setMode] = useState("accounting_invoice"), [stock, setStock] = useState<Stock[]>([]), [dispatch, setDispatch] = useState<Dispatch[]>([]), [address, setAddress] = useState("");
   const [amount, setAmount] = useState("");
   const [taxAmount, setTaxAmount] = useState("");
   const [logisticsMode, setLogisticsMode] = useState("references_only"), [plan, setPlan] = useState<any>(null);
+  const [tallyInventory, setTallyInventory] = useState<any>(null), [inventoryBusy, setInventoryBusy] = useState(false);
   const [allocating, setAllocating] = useState(false), [allocationMessage, setAllocationMessage] = useState("");
   const [supportingUploadBusy, setSupportingUploadBusy] = useState(false);
   const supportingFilesRef = useRef<HTMLInputElement>(null);
   const autoAllocationAttemptedFor = useRef<string | null>(null);
+  const autoInventoryAttemptedFor = useRef<string | null>(null);
   const purchase = (voucher.voucher_type || "").toLowerCase() === "purchase";
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [dirty, setDirty] = useState(false);
   useEffect(() => { onDirtyChange(dirty || busy); }, [dirty, busy, onDirtyChange]);
@@ -31,6 +34,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     setLogisticsMode(voucher.logistics_mode || "references_only");
     setDispatch(normalizedNotes); setPlan(null);
     setAllocationMessage("");
+    setTallyInventory(null);
     setDirty(false);
   }, [voucher.id, voucher.updated_at]);
   const fillDeliveryQuantities = useCallback(async () => {
@@ -97,6 +101,21 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     setAllocationMessage("Checking source delivery notes for item quantities, godown and batch…");
     void fillDeliveryQuantities();
   }, [voucher.id, voucher.voucher_type, voucher.invoice_subtype, voucher.delivery_notes, voucher.raw_status, voucher.status, voucher.tally_linked_posting, fillDeliveryQuantities]);
+  useEffect(() => {
+    if (logisticsMode !== "linked_notes" || autoInventoryAttemptedFor.current === voucher.id ||
+        !["draft", "pending_approval"].includes(voucher.raw_status || voucher.status)) return;
+    autoInventoryAttemptedFor.current = voucher.id;
+    void (async () => {
+      setInventoryBusy(true);
+      try {
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
+        const result = await response.json();
+        if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not sync Tally inventory");
+        setTallyInventory(result);
+      } catch (e) { setError(e instanceof Error ? e.message : "Could not sync Tally inventory"); }
+      finally { setInventoryBusy(false); }
+    })();
+  }, [voucher.id, logisticsMode, voucher.raw_status, voucher.status]);
   if (!["sales", "purchase", "credit note", "debit note"].includes((voucher.voucher_type || "").toLowerCase())) return null;
   const editable = ["draft", "pending_approval"].includes(voucher.raw_status || voucher.status);
   const supportingNotesMatched = !purchase && mode === "item_invoice" && dispatch.length > 0 &&
@@ -105,6 +124,50 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   const button = { padding: "9px 13px", border: "1px solid #d1d5db", borderRadius: 7, background: "#fff", color: "#374151", fontWeight: 600, cursor: "pointer" };
   const primaryButton = { ...button, border: "1px solid #4f5fe8", background: "#4f5fe8", color: "#fff" };
   const dangerButton = { ...button, border: "1px solid #fecaca", color: "#b91c1c", background: "#fff" };
+  async function loadTallyInventory() {
+    setInventoryBusy(true); setError("");
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
+      const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not sync Tally inventory");
+      setTallyInventory(result);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not sync Tally inventory"); }
+    finally { setInventoryBusy(false); }
+  }
+  async function saveInventoryMapping(sourceKind: "godowns" | "stock_items" | "batches", sourceName: string, tallyName: string, stockItemName?: string, tallyUnit?: string) {
+    if (!tallyInventory?.company_guid || !sourceName.trim() || !tallyName.trim()) return;
+    const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory-mapping`, {
+      method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` },
+      body: JSON.stringify({ company_guid: tallyInventory.company_guid, source_kind: sourceKind, source_name: sourceName, tally_name: tallyName, stock_item_name: stockItemName || null, tally_unit: tallyUnit || null })
+    });
+    const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not save the company mapping");
+    setTallyInventory((previous: any) => ({ ...previous, mappings: { ...(previous?.mappings || {}), [sourceKind]: { ...(previous?.mappings?.[sourceKind] || {}), [sourceName.trim().replace(/\s+/g, " ").toLowerCase()]: result.tally_name } } }));
+  }
+  async function chooseStockMaster(index: number, tallyName: string) {
+    const source = stock[index]?.name || "";
+    const master = tallyInventory?.stock_items?.find((row: any) => row.name === tallyName);
+    if (!master) return;
+    try {
+      if (source && (source !== master.name || stock[index]?.per !== master.unit)) await saveInventoryMapping("stock_items", source, master.name, undefined, master.unit);
+      setStock(rows => rows.map((row, i) => i === index ? { ...row, name: master.name, per: master.unit || row.per } : row));
+      setDirty(true);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not save the stock item mapping"); }
+  }
+  async function chooseGodown(source: string, tallyName: string) {
+    if (!tallyName) return;
+    try {
+      if (source && source !== tallyName) await saveInventoryMapping("godowns", source, tallyName);
+      setDispatch(rows => rows.map(note => ({ ...note, allocations: note.allocations.map(a => a.godown === source ? { ...a, godown: tallyName } : a) })));
+      setDirty(true);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not save the godown mapping"); }
+  }
+  async function chooseBatch(stockIndex: number, source: string, tallyName: string) {
+    if (!tallyName) return;
+    try {
+      if (source && source !== tallyName) await saveInventoryMapping("batches", source, tallyName, stock[stockIndex]?.name);
+      setDispatch(rows => rows.map(note => ({ ...note, allocations: note.allocations.map(a => a.stock_line_index === stockIndex && a.batch === source ? { ...a, batch: tallyName } : a) })));
+      setDirty(true);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not save the batch mapping"); }
+  }
   async function save() {
     setBusy(true); setError("");
     try {
@@ -123,9 +186,10 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       <label style={{ display: "block", fontWeight: 600, color: "#374151" }}>VAT amount<input style={input} type="number" min="0" step="0.01" value={taxAmount} onChange={e => setTaxAmount(e.target.value)} /></label>
       <label style={{ display: "block", fontWeight: 600, color: "#374151" }}>Party address<textarea style={input} value={address} onChange={e => setAddress(e.target.value)} /></label>
       </div>
-      {mode === "item_invoice" && <><div style={{ margin: "22px 0 10px" }}><h3 style={{ margin: 0 }}>Stock lines</h3><p style={{ margin: "4px 0", color: "#6b7280" }}>Check item, quantity, rate and ledger against the invoice.</p></div><div style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}><table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}><thead><tr>{["Item", "Quantity", "Rate", "Per / unit", "Amount", "Ledger", "Cost centre", ""].map((l, i) => <th key={i} style={{ textAlign: "left", padding: 8, color: "#6b7280", fontSize: 12 }}>{l}</th>)}</tr></thead><tbody>{stock.map((s, i) => <tr key={i}>{(["name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre"] as const).map(k => <td key={k} style={{ padding: 4 }}><input aria-label={`${k} row ${i + 1}`} style={input} type={["quantity", "unit_price", "amount"].includes(k) ? "number" : "text"} step={k === "amount" ? ".01" : ".000001"} min={0} value={s[k]} onChange={e => setStock(stock.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} /></td>)}<td><button type="button" style={dangerButton} onClick={() => { setStock(stock.filter((_, n) => n !== i)); setDispatch(dispatch.map(d => ({ ...d, allocations: d.allocations.filter(a => a.stock_line_index !== i).map(a => ({ ...a, stock_line_index: a.stock_line_index > i ? a.stock_line_index - 1 : a.stock_line_index })) }))); setDirty(true); }}>Remove</button></td></tr>)}</tbody></table></div><button type="button" style={button} onClick={() => { setStock([...stock, { name: "", quantity: "", unit_price: "", per: "", amount: "", ledger_name: "", cost_centre: "" }]); setDirty(true); }}>Add stock line</button></>}
+      {mode === "item_invoice" && <><div style={{ margin: "22px 0 10px" }}><h3 style={{ margin: 0 }}>Stock lines</h3><p style={{ margin: "4px 0", color: "#6b7280" }}>Check item, quantity, rate and ledger against the invoice.</p></div><div style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}><table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}><thead><tr>{["Item", "Quantity", "Rate", "Per / unit", "Amount", "Ledger", "Cost centre", ""].map((l, i) => <th key={i} style={{ textAlign: "left", padding: 8, color: "#6b7280", fontSize: 12 }}>{l}</th>)}</tr></thead><tbody>{stock.map((s, i) => { const itemMap = tallyInventory?.mappings?.stock_items?.[inventoryMappingKey(s.name)]; const selectedItem = typeof itemMap === "string" ? itemMap : itemMap?.name || s.name; return <tr key={i}>{(["name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre"] as const).map(k => <td key={k} style={{ padding: 4 }}>{k === "name" && tallyInventory ? <select aria-label={`Tally stock item row ${i + 1}`} style={input} value={tallyInventory.stock_items.some((r: any) => r.name === selectedItem) ? selectedItem : ""} onChange={e => void chooseStockMaster(i, e.target.value)}><option value="">Choose a matching Tally item…</option>{selectedItem && !tallyInventory.stock_items.some((r: any) => r.name === selectedItem) && <option value={selectedItem} disabled>{selectedItem} (not in Tally)</option>}{tallyInventory.stock_items.map((r: any) => <option key={r.name} value={r.name}>{r.name}{r.unit ? ` · ${r.unit}` : ""}</option>)}</select> : <input aria-label={`${k} row ${i + 1}`} style={input} type={["quantity", "unit_price", "amount"].includes(k) ? "number" : "text"} step={k === "amount" ? ".01" : ".000001"} min={0} value={s[k]} onChange={e => setStock(stock.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} />}</td>)}<td><button type="button" style={dangerButton} onClick={() => { setStock(stock.filter((_, n) => n !== i)); setDispatch(dispatch.map(d => ({ ...d, allocations: d.allocations.filter(a => a.stock_line_index !== i).map(a => ({ ...a, stock_line_index: a.stock_line_index > i ? a.stock_line_index - 1 : a.stock_line_index })) }))); setDirty(true); }}>Remove</button></td></tr>; })}</tbody></table></div><button type="button" style={button} onClick={() => { setStock([...stock, { name: "", quantity: "", unit_price: "", per: "", amount: "", ledger_name: "", cost_centre: "" }]); setDirty(true); }}>Add stock line</button></>}
       <div style={{ margin: "24px 0 12px", paddingTop: 18, borderTop: "1px solid #e5e7eb" }}><h3 style={{ margin: 0 }}>{purchase ? "Purchase receipt details" : "Sales delivery details"}</h3><p style={{ color: "#6b7280", margin: "5px 0 12px" }}>Review the movement dates, references and dispatch information from the source documents.</p></div>
       <label style={{ display: "block", maxWidth: 520, fontWeight: 600, color: "#374151" }}>Tally note workflow<select style={input} value={logisticsMode} onChange={e => { setLogisticsMode(e.target.value); setDirty(true); }}><option value="references_only">Invoice references only (no stock movement)</option><option value="linked_notes">Separate linked Tally stock notes (stock movement)</option></select></label>
+      {logisticsMode === "linked_notes" && <div style={{ marginTop: 12, padding: 12, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8 }}><button type="button" style={button} disabled={!editable || inventoryBusy || busy} onClick={() => void loadTallyInventory()}>{inventoryBusy ? "Syncing Tally inventory…" : tallyInventory ? "Refresh Tally inventory" : "Sync Tally inventory"}</button>{tallyInventory && <p role="status" style={{ margin: "8px 0 0", color: "#475569" }}>Connected company: {tallyInventory.company} · {tallyInventory.godowns.length} godowns · {tallyInventory.stock_items.length} stock items · Synced {new Date(tallyInventory.synced_at).toLocaleString()}</p>}<p style={{ margin: "6px 0 0", color: "#64748b", lineHeight: 1.45 }}>Clearbook reads the live company masters. Confirmed name mappings are saved for this Tally company only.</p></div>}
       {!purchase && mode === "item_invoice" && dispatch.length > 0 && <div style={{ marginTop: 14, padding: 14, border: `1px solid ${supportingNotesMatched ? "#a7f3d0" : "#bfdbfe"}`, borderRadius: 9, background: supportingNotesMatched ? "#ecfdf5" : "#eff6ff" }}>
         <strong style={{ color: supportingNotesMatched ? "#166534" : "#1e3a8a" }}>{supportingNotesMatched ? "Supporting documents matched" : "Supporting documents needed"}</strong>
         <p style={{ margin: "6px 0 10px", color: "#334155", lineHeight: 1.5 }}>{supportingNotesMatched ? "Clearbook matched the delivery notes and filled the movement allocations from their extracted quantities, godown and batch. Review the movement details before saving or approval." : "Upload the delivery note files referenced by this invoice. Clearbook will extract the per-note item quantities, delivery details, godown and batch, then match totals to the invoice. It will stop for review if any detail is missing or inconsistent."}</p>
@@ -145,7 +209,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       <div style={{ display: "grid", gap: 12 }}>{dispatch.map((d, i) => <details key={i} open={dispatch.length === 1} style={{ border: "1px solid #e5e7eb", borderRadius: 9, padding: "12px 14px", background: "#fff" }}><summary style={{ cursor: "pointer", fontWeight: 700, color: "#374151" }}>{purchase ? "Receipt" : "Delivery"} {i + 1}{d.delivery_note_no ? ` · ${d.delivery_note_no}` : ""}{d.date ? ` · ${d.date}` : ""}</summary><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 12, marginTop: 14 }}>{(Object.keys(emptyDispatchFields) as (keyof typeof emptyDispatchFields)[]).map(k => <label key={k} style={{ display: "block", fontWeight: 500, color: "#4b5563" }}>{dispatchLabels[k]}<input style={input} type={k === "date" || k === "bill_of_lading_date" ? "date" : "text"} value={d[k] || ""} onChange={e => setDispatch(dispatch.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} /></label>)}</div>
         {logisticsMode === "linked_notes" && <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid #eef0f3" }}><h4 style={{ margin: "0 0 10px" }}>Stock in this movement</h4>{d.allocations.map((a, j) => <div key={j} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
           <label>Invoice line<select style={input} value={a.stock_line_index} onChange={e => { setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: r.allocations.map((x, k) => k === j ? { ...x, stock_line_index: Number(e.target.value) } : x) } : r)); setDirty(true); }} >{stock.map((s, n) => <option key={n} value={n}>{n + 1}. {s.name} ({s.quantity} {s.per})</option>)}</select></label>
-          {(["quantity", "godown", "batch"] as const).map(k => <label key={k}>{k === "quantity" ? "Movement quantity" : k === "godown" ? "Tally godown" : "Tally batch"}<input style={input} type={k === "quantity" ? "number" : "text"} min="0.000001" step="0.000001" value={a[k]} onChange={e => setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: r.allocations.map((x, m) => m === j ? { ...x, [k]: e.target.value } : x) } : r))} /></label>)}
+          {(["quantity", "godown", "batch"] as const).map(k => { const itemName = stock[a.stock_line_index]?.name || ""; const sourceBatchKey = `${inventoryMappingKey(itemName)}::${inventoryMappingKey(a.batch)}`; const mappedGodown = tallyInventory?.mappings?.godowns?.[inventoryMappingKey(a.godown)] || a.godown; const mappedBatch = tallyInventory?.mappings?.batches?.[sourceBatchKey] || a.batch; const itemBatches = tallyInventory?.batches?.[itemName] || []; return <label key={k}>{k === "quantity" ? "Movement quantity" : k === "godown" ? "Tally godown" : "Tally batch"}{k === "godown" && tallyInventory ? <select style={input} value={tallyInventory.godowns.includes(mappedGodown) ? mappedGodown : ""} onChange={e => void chooseGodown(a.godown, e.target.value)}><option value="">Choose a Tally godown…</option>{mappedGodown && !tallyInventory.godowns.includes(mappedGodown) && <option value={mappedGodown} disabled>{mappedGodown} (not in Tally)</option>}{tallyInventory.godowns.map((name: string) => <option key={name} value={name}>{name}</option>)}</select> : k === "batch" && itemBatches.length ? <select style={input} value={itemBatches.includes(mappedBatch) ? mappedBatch : ""} onChange={e => void chooseBatch(a.stock_line_index, a.batch, e.target.value)}><option value="">Choose a Tally batch…</option>{mappedBatch && !itemBatches.includes(mappedBatch) && <option value={mappedBatch} disabled>{mappedBatch} (not in Tally)</option>}{itemBatches.map((name: string) => <option key={name} value={name}>{name}</option>)}</select> : <input style={input} type={k === "quantity" ? "number" : "text"} min="0.000001" step="0.000001" value={a[k]} onChange={e => setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: r.allocations.map((x, m) => m === j ? { ...x, [k]: e.target.value } : x) } : r))} />}</label>; })}
           <button type="button" style={dangerButton} onClick={() => { setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: r.allocations.filter((_, m) => m !== j) } : r)); setDirty(true); }}>Remove allocation</button>
         </div>)}<button type="button" style={button} disabled={!stock.length} onClick={() => { setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: [...r.allocations, { stock_line_index: 0, quantity: "", godown: "", batch: "" }] } : r)); setDirty(true); }}>Allocate stock line</button></div>}
         <div style={{ marginTop: 14 }}><button type="button" style={dangerButton} onClick={() => { setDispatch(dispatch.filter((_, n) => n !== i)); setDirty(true); }}>Remove note</button></div></details>)}</div>
@@ -154,7 +218,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     {logisticsMode === "linked_notes" && <><button type="button" style={{ ...button, marginTop: 14 }} disabled={dirty || busy} onClick={async () => {
       setBusy(true); setError(""); try {
         const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/logistics-plan?check_tally=true`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
-        const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : JSON.stringify(result.detail)); setPlan(result);
+        const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : JSON.stringify(result.detail)); setPlan(result); if (result.tally_inventory) setTallyInventory(result.tally_inventory);
       } catch (e) { setError(e instanceof Error ? e.message : "Could not load movement plan"); } finally { setBusy(false); }
     }}>Check Tally &amp; review saved plan</button>{plan && <div><p role="status">{plan.tally_readiness?.ready ? "Tally tracking, godowns and stock units checked. The normal review and approval steps are still required." : plan.tally_readiness?.reason || plan.requirements}</p>{plan.notes.map((n: any) => <div key={n.remote_id}><strong>{n.voucher_type} {n.number} — {n.details.date}</strong><p>Tracking reference: {n.tracking_number}</p><ul>{n.items.map((item: any) => <li key={item.stock_line_index}>{item.name}: {item.quantity} {item.per}; godown {item.godown}; batch {item.batch}</li>)}</ul></div>)}</div>}</>}
     {voucher.tally_linked_posting && <div style={{ marginTop: 16 }}><h3>Linked posting progress</h3><p>{voucher.tally_linked_posting.cancelled_at ? "Linked records were checked as cancelled." : voucher.tally_linked_posting.verified && ["synced_to_tally", "posted_to_tally"].includes(voucher.raw_status || voucher.status) ? "All notes and the invoice passed read-back and stock continuity checks." : "Posting is incomplete. Keep this invoice and recover its existing records."}</p><table style={{ width: "100%" }}><thead><tr><th>Record</th><th>Date</th><th>Status</th><th>Review needed</th></tr></thead><tbody>{Object.entries(voucher.tally_linked_posting.steps || {}).map(([id, s]: [string, any]) => <tr key={id}><td>{s.kind} {s.number}</td><td>{s.date}</td><td>{s.state.replaceAll("_", " ")}</td><td>{s.last_error || "—"}</td></tr>)}</tbody></table><p>To replace this invoice after a partial posting, first cancel every created note and the invoice in Tally. Clearbook checks their cancellation before allowing a replacement.</p></div>}
