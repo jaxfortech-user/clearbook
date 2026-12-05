@@ -308,18 +308,13 @@ class TallyGateway:
             unit_nodes = []
         godowns = sorted({txt(n, "NAME") or n.get("NAME", "") for n in godown_nodes if txt(n, "NAME") or n.get("NAME")})
         stock_groups = sorted({txt(n, "NAME") or n.get("NAME", "") for n in group_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
-        # Tally's reserved top-level Primary stock group is not consistently
-        # included in exported StockGroup collections. Verify it as an object
-        # before exposing it as a selectable group; never assume it exists.
-        if not any(name.casefold() == "primary" for name in stock_groups):
-            try:
-                primary_group = await self.object("StockGroup", "Primary", ["Name", "Parent"])
-                verified_name = txt(primary_group, "NAME") or primary_group.get("NAME", "")
-                if verified_name and verified_name.casefold() == "primary":
-                    stock_groups.append(verified_name)
-                    stock_groups.sort(key=str.casefold)
-            except LinkedPostingError:
-                pass
+        # Primary is Tally's reserved root, not a stored StockGroup object.
+        # Offer it explicitly after a successful company-scoped group export.
+        # Never select it for the user, and never offer it on a failed export.
+        if not isinstance(master_results[2], Exception) and not any(
+                name.casefold() == "primary" for name in stock_groups):
+            stock_groups.append("Primary")
+            stock_groups.sort(key=str.casefold)
         units = sorted({txt(n, "NAME") or n.get("NAME", "") for n in unit_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
         stock_items = []
         for node in item_nodes:
@@ -375,6 +370,55 @@ class TallyGateway:
                 if master["batchwise"] and item["batch"].casefold() not in {b.casefold() for b in known_batches}:
                     raise LinkedPostingError(f"Tally does not have batch '{item['batch']}' for '{item['name']}'. Available batches: {', '.join(known_batches)}")
         return catalog["company_guid"]
+
+
+    async def _vouchers(self, first, last, fetch):
+        xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
+        root = xml_root(await route_tally_xml(self.client, xml))
+        if root.find(".//COLLECTION") is None:
+            raise LinkedPostingError("Tally export did not return a voucher collection; absence cannot be established safely")
+        return list(root.iter("VOUCHER"))
+
+    async def find(self, remote_id, source_number=None, voucher_type=None, party_name=None):
+        # Search identity headers across company history, not just expected dates: a
+        # manually moved voucher must never look absent and trigger another Create.
+        vouchers = await self._vouchers(date(1900,1,1), date(2099,12,31),
+            "GUID,RemoteID,Date,VoucherTypeName,VoucherNumber,Reference,PartyLedgerName,IsCancelled,IsOptional")
+        if source_number:
+            conflicts = [n for n in vouchers if active(n) and identity(n) != remote_id
+                and txt(n, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
+                and source_number.casefold() in (txt(n,"REFERENCE").casefold(),txt(n,"VOUCHERNUMBER").casefold())
+                and (not party_name or txt(n,"PARTYLEDGERNAME").casefold() == party_name.casefold())]
+            if conflicts:
+                raise LinkedPostingError("An active Tally record already uses this source number with a different identity. Review it instead of creating another movement")
+        matches = [n for n in vouchers if identity(n) == remote_id]
+        if len(matches) > 1: raise LinkedPostingError("Duplicate Tally remote identities require manual review; no further writes were sent")
+        if not matches: return None
+        actual_date = datetime.strptime(txt(matches[0], "DATE"), "%Y%m%d").date()
+        full = await self._vouchers(actual_date, actual_date,
+            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
+        matches = [n for n in full if identity(n) == remote_id]
+        if len(matches) != 1:
+            raise LinkedPostingError("Tally identity changed during export; no absence or matching record can be established safely")
+        return matches[0]
+
+    async def stock(self, items):
+        snapshot = {}
+        for name, unit in sorted({(i["name"], i["per"]) for i in items}):
+            node = await self.object("StockItem", name, ["Name", "BaseUnits", "ClosingBalance"])
+            value = txt(node, "CLOSINGBALANCE")
+            # Tally sometimes exports an explicit zero without its unit.
+            if node.find("CLOSINGBALANCE") is not None and value.replace(" ", "") in ("", "0", "0.00", "0.000000"):
+                qty, actual_unit = Decimal(0), txt(node, "BASEUNITS").casefold()
+            else: qty, actual_unit = quantity(value)
+            if actual_unit != unit.casefold(): raise LinkedPostingError(f"Stock unit mismatch for {name}")
+            snapshot[name] = str(qty)
+        return snapshot
+
+    async def write(self, xml):
+        root = xml_root(await route_tally_xml(self.client, xml))
+        if num(root.findtext(".//CREATED") or "0") != 1 or num(root.findtext(".//ERRORS") or "0") != 0:
+            raise LinkedPostingError("Tally did not confirm exactly one created voucher; recovery must read its identity before another write")
 
 
 def inventory_key(value):
@@ -512,53 +556,6 @@ def apply_inventory_mappings(details, catalog, mappings):
     """Compatibility wrapper; applies shared conservative resolver to all callers."""
     return resolve_inventory_mappings(details, catalog, mappings)[0]
 
-    async def _vouchers(self, first, last, fetch):
-        xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
-        root = xml_root(await route_tally_xml(self.client, xml))
-        if root.find(".//COLLECTION") is None:
-            raise LinkedPostingError("Tally export did not return a voucher collection; absence cannot be established safely")
-        return list(root.iter("VOUCHER"))
-
-    async def find(self, remote_id, source_number=None, voucher_type=None, party_name=None):
-        # Search identity headers across company history, not just expected dates: a
-        # manually moved voucher must never look absent and trigger another Create.
-        vouchers = await self._vouchers(date(1900,1,1), date(2099,12,31),
-            "GUID,RemoteID,Date,VoucherTypeName,VoucherNumber,Reference,PartyLedgerName,IsCancelled,IsOptional")
-        if source_number:
-            conflicts = [n for n in vouchers if active(n) and identity(n) != remote_id
-                and txt(n, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
-                and source_number.casefold() in (txt(n,"REFERENCE").casefold(),txt(n,"VOUCHERNUMBER").casefold())
-                and (not party_name or txt(n,"PARTYLEDGERNAME").casefold() == party_name.casefold())]
-            if conflicts:
-                raise LinkedPostingError("An active Tally record already uses this source number with a different identity. Review it instead of creating another movement")
-        matches = [n for n in vouchers if identity(n) == remote_id]
-        if len(matches) > 1: raise LinkedPostingError("Duplicate Tally remote identities require manual review; no further writes were sent")
-        if not matches: return None
-        actual_date = datetime.strptime(txt(matches[0], "DATE"), "%Y%m%d").date()
-        full = await self._vouchers(actual_date, actual_date,
-            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
-        matches = [n for n in full if identity(n) == remote_id]
-        if len(matches) != 1:
-            raise LinkedPostingError("Tally identity changed during export; no absence or matching record can be established safely")
-        return matches[0]
-
-    async def stock(self, items):
-        snapshot = {}
-        for name, unit in sorted({(i["name"], i["per"]) for i in items}):
-            node = await self.object("StockItem", name, ["Name", "BaseUnits", "ClosingBalance"])
-            value = txt(node, "CLOSINGBALANCE")
-            # Tally sometimes exports an explicit zero without its unit.
-            if node.find("CLOSINGBALANCE") is not None and value.replace(" ", "") in ("", "0", "0.00", "0.000000"):
-                qty, actual_unit = Decimal(0), txt(node, "BASEUNITS").casefold()
-            else: qty, actual_unit = quantity(value)
-            if actual_unit != unit.casefold(): raise LinkedPostingError(f"Stock unit mismatch for {name}")
-            snapshot[name] = str(qty)
-        return snapshot
-
-    async def write(self, xml):
-        root = xml_root(await route_tally_xml(self.client, xml))
-        if num(root.findtext(".//CREATED") or "0") != 1 or num(root.findtext(".//ERRORS") or "0") != 0:
-            raise LinkedPostingError("Tally did not confirm exactly one created voucher; recovery must read its identity before another write")
 
 
 @asynccontextmanager

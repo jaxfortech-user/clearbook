@@ -213,7 +213,8 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       });
       const result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not create the Tally stock item");
-      setTallyInventory(result);
+      setTallyInventory((previous: any) => ({ ...result, mappings: previous?.company_guid === result.company_guid ? previous.mappings : {} }));
+      setPlan(null);
       setInventoryNotice(result.message || `Stock item '${source.name}' was created and verified in Tally.`);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not create and verify the Tally stock item"); }
     finally { setMappingBusy(false); }
@@ -297,11 +298,11 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
             <div style={{ color: matched ? "#166534" : "#9a3412", fontSize: 13 }}>{matched ? (mappedName ? "Saved for this Tally company" : "Exact Tally match") : selectedMaster && !unitOk ? `Unit mismatch: invoice uses ${s.per || "unspecified"}; Tally uses ${selectedMaster.unit}. Choose an equivalent item with a compatible unit.` : tallyInventory.stock_items.length ? "No safe match yet. Choose once to remember it." : "No stock items were returned by Tally. Check that Tally is connected to the expected company."}</div>
             {!matched && !sameNameExists && <div style={{ gridColumn: "1 / -1", padding: 12, border: "1px solid #e2e8f0", borderRadius: 8, background: "#fff" }}>
               <strong style={{ display: "block", marginBottom: 5 }}>Create missing item in Tally</strong>
-              <p style={{ margin: "0 0 10px", color: "#475569", lineHeight: 1.45 }}>Only create this after confirming that none of the listed Tally items is equivalent. Confirm the source item and invoice unit below, then choose its Tally stock group. If this unit is not already in Tally, Clearbook will create that exact simple unit as part of this action.</p>
+              <p style={{ margin: "0 0 10px", color: "#475569", lineHeight: 1.45 }}>Only create this after confirming that none of the listed Tally items is equivalent. Confirm the source item and invoice unit below, then choose its Tally stock group. Primary is Tally's built-in root for items without a custom group. If this unit is not already in Tally, Clearbook will create that exact simple unit as part of this action.</p>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 10, alignItems: "end" }}>
                 <label>Stock item name<input style={{ ...input, background: "#f8fafc" }} value={s.name} readOnly /></label>
                 <label>Invoice unit<input style={{ ...input, background: "#f8fafc" }} value={s.per} readOnly /></label>
-                <label>Tally stock group<select style={input} value={setup.parent_group} disabled={!editable || mappingBusy || !tallyInventory.stock_groups?.length} onChange={e => setStockSetup(previous => ({ ...previous, [i]: { ...setup, parent_group: e.target.value } }))}><option value="">Choose a stock group…</option>{(tallyInventory.stock_groups || []).map((group: string) => <option key={group} value={group}>{group}</option>)}</select></label>
+                <label>Tally stock group<select style={input} value={setup.parent_group} disabled={!editable || mappingBusy || !tallyInventory.stock_groups?.length} onChange={e => setStockSetup(previous => ({ ...previous, [i]: { ...setup, parent_group: e.target.value } }))}><option value="">Choose a stock group…</option>{(tallyInventory.stock_groups || []).map((group: string) => <option key={group} value={group}>{group === "Primary" ? "Primary (Tally built-in root)" : group}</option>)}</select></label>
                 <button type="button" style={primaryButton} disabled={!editable || mappingBusy || !setup.parent_group || !s.name || !s.per || !tallyInventory.company_guid || !tallyInventory.stock_groups?.length} onClick={() => void createStockMaster(i)}>{mappingBusy ? "Creating and verifying…" : "Create and verify in Tally"}</button>
               </div>
               {!tallyInventory.stock_groups?.length && <p role="status" style={{ margin: "8px 0 0", color: "#9a3412" }}>{tallyInventory.master_warnings?.find((warning: string) => warning.toLowerCase().includes("stock groups")) || "No stock groups were returned for this Tally company."} Clearbook will not guess a group. Refresh inventory; if the company has no stock groups, create the appropriate group in Tally first.</p>}
