@@ -53,3 +53,11 @@ async def root():
         "version": settings.APP_VERSION,
         "status": "running",
     }
+
+
+from app.services.linked_tally import LinkedPostingError
+from fastapi.responses import JSONResponse
+
+@app.exception_handler(LinkedPostingError)
+async def tally_operation_conflict(request, exc):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})

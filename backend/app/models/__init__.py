@@ -12,3 +12,5 @@ from app.models.tally_connector import TallyConnector
 from app.models.logistics import LogisticsRecord
 from app.models.party import Party
 from app.models.tally_stock_note import TallyStockNote
+
+from app.models.tally_setup_job import TallySetupJob

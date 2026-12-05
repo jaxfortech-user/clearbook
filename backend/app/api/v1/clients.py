@@ -11,7 +11,9 @@ from app.models.client import Client
 from app.models.user import User
 from app.schemas.client import ClientCreate, ClientUpdate
 
-router = APIRouter(prefix="/clients", tags=["Clients"])
+from app.core.tally_access import tally_access
+
+router = APIRouter(dependencies=[Depends(tally_access)], prefix="/clients", tags=["Clients"])
 
 
 def _client_to_dict(c: Client) -> dict:
@@ -34,7 +36,8 @@ def _client_to_dict(c: Client) -> dict:
         "tally_company": c.tally_company,
         "tally_edu_mode": c.tally_edu_mode,
         "tally_last_sync": c.tally_last_sync.isoformat() if c.tally_last_sync else None,
-        "tally_connected": bool(c.tally_company),
+        "tally_connected": bool((c.tally_setup or {}).get("company_guid")),
+        "tally_setup_status": (c.tally_setup or {}).get("status", "not_verified"),
         "opening_balances_posted_at": c.opening_balances_posted_at.isoformat() if c.opening_balances_posted_at else None,
         "period_locked_until": c.period_locked_until.isoformat() if getattr(c, "period_locked_until", None) else None,
         "is_active": c.is_active,
@@ -137,22 +140,10 @@ async def update_tally_mapping(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
 
-    for field in ("tally_host", "tally_port", "tally_company", "tally_edu_mode"):
-        if field in payload:
-            setattr(client, field, payload[field])
-    client.updated_at = datetime.utcnow()
-    await db.flush()
-    await db.refresh(client)
-    data = _client_to_dict(client)
-    # Onboarding: push the standard masters to this company as soon as it is mapped.
-    # A sync failure is reported in the response; it does not undo the mapping.
-    if client.tally_company:
-        from app.api.v1.tally_masters import push_standard_masters
-        try:
-            data["masters"] = await push_standard_masters(client_id=client.id, db=db, current_user=user)
-        except Exception as exc:
-            data["masters"] = {"error": str(exc)}
-    return data
+    from app.api.v1.tally import TallySettingsUpdate, update_tally_settings
+    allowed = {key: value for key, value in payload.items() if key in ("tally_host", "tally_port", "tally_company", "connector_id")}
+    await update_tally_settings(client.id, TallySettingsUpdate(**allowed), db)
+    return _client_to_dict(client)
 
 
 @router.delete("/{client_id}")
@@ -212,22 +203,5 @@ async def set_period_lock(
 
 @router.post("/{client_id}/test-tally-connection")
 async def test_tally_connection(client_id: str, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Client).where(Client.id == client_id))
-    client = result.scalar_one_or_none()
-    if not client:
-        raise HTTPException(status_code=404, detail="Client not found")
-    if not client.tally_company:
-        raise HTTPException(status_code=400, detail="No Tally company mapped for this client")
-
-    from app.api.v1.tally import route_tally_xml
-    import xml.etree.ElementTree as ET
-    xml = """<ENVELOPE><HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
-<BODY><EXPORTDATA><REQUESTDESC><REPORTNAME>List of Companies</REPORTNAME>
-</REQUESTDESC></EXPORTDATA></BODY></ENVELOPE>"""
-    try:
-        response = await route_tally_xml(client, xml)
-        root = ET.fromstring(response)
-        companies = [c.text for c in root.iter("BASICCOMPANYNAME") if c.text]
-        return {"connected": True, "company_list": companies}
-    except Exception as e:
-        return {"connected": False, "company_list": [], "error": str(e)}
+    from app.api.v1.tally import test_tally_connection as verify_company
+    return await verify_company(client_id, db)

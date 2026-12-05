@@ -121,19 +121,23 @@ class DeliveryAllocationTests(unittest.TestCase):
         self.assertEqual(notes, [])
         self.assertIn("total 99", message)
 
-    def test_missing_stock_location_is_not_inferred(self):
-        rows = [
-            source_note("DN-A", "2026-05-06", 40, 20, godown=None),
-            source_note("DN-B", "2026-05-12", 35, 20),
-            source_note("DN-C", "2026-05-19", 25, 20),
-        ]
-
+    def test_missing_stock_location_is_left_for_live_company_review(self):
+        rows = [source_note("DN-A","2026-05-06",40,20,godown=None,batch=None),
+                source_note("DN-B","2026-05-12",35,20),source_note("DN-C","2026-05-19",25,20)]
         notes, ready, message = self.allocate(rows)
+        self.assertTrue(ready, message)
+        self.assertEqual(notes[0]["allocations"][0]["godown"], "")
+        self.assertEqual(notes[0]["allocations"][0]["batch"], "")
 
-        self.assertFalse(ready)
-        self.assertEqual(notes, [])
-        self.assertIn("missing a godown or batch", message)
+    def test_purchase_receipts_use_the_same_quantity_reconciliation(self):
+        row = source_note("RN-A","2026-05-06",100,60)
+        row.document_type = "receipt_note"
+        row.extracted_data["document_type"] = "receipt_note"
+        row.extracted_data["receipt_note_number"] = "RN-A"
+        data = {"document_number":"INV-1", "receipt_notes":[{"receipt_note_no":"RN-A","date":"2026-05-06"}]}
+        notes,ready,message = asyncio.run(allocate_delivery_notes(FakeDb([row]),self.invoice,data,self.stock_items,purchase=True))
+        self.assertTrue(ready,message)
+        self.assertEqual(notes[0]["receipt_note_no"],"RN-A")
+        self.assertNotIn("delivery_note_no",notes[0])
 
-
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()

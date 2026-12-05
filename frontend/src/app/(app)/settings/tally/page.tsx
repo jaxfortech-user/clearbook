@@ -1,4 +1,5 @@
 "use client";
+import { CompanyTallySetup } from "@/components/company-tally-setup";
 
 import { useEffect, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
@@ -139,11 +140,12 @@ function TallySettingsInner() {
   }, [clientId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleSave() {
+    if (!clientId) { setTestError("Open Tally settings from the company you want to configure."); return; }
     if (!company.trim()) return;
     setSaving(true);
     if (clientId) {
       try {
-        await fetch(`${API}/api/v1/tally/settings/${clientId}`, {
+        const response = await fetch(`${API}/api/v1/tally/settings/${clientId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json", ...authHeader() },
           body: JSON.stringify({
@@ -153,9 +155,18 @@ function TallySettingsInner() {
             connector_id:  connectorId,
           }),
         });
-      } catch {}
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(typeof result.detail === "string" ? result.detail : "Could not save company settings");
+        }
+      } catch (error) {
+        setTestError(error instanceof Error ? error.message : "Could not save company settings");
+        setSaving(false);
+        return;
+      }
     }
     setSaving(false);
+    window.dispatchEvent(new CustomEvent("clearbook:tally-settings-saved", { detail: { clientId } }));
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
   }
@@ -175,7 +186,7 @@ function TallySettingsInner() {
       });
       if (res.ok) {
         const data = await res.json();
-        setTestResult({ ok: true, message: data?.message || "Connected to Tally successfully." });
+        setTestResult({ ok: data.connected === true, message: data?.message || data?.error || "Company connection was not verified." });
       } else {
         const err = await res.json().catch(() => ({}));
         const msg = Array.isArray(err?.detail)
@@ -430,6 +441,7 @@ function TallySettingsInner() {
 
       </div>
 
+      {clientId && <CompanyTallySetup clientId={clientId} />}
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>
   );

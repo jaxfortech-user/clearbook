@@ -34,11 +34,14 @@ async def _direct_http(host: str, port: int, xml_payload: str) -> str:
     """Send XML directly to Tally over HTTP (development / direct mode)."""
     url = f"http://{host}:{port}"
     async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            url,
-            content=xml_payload.encode("utf-8"),
-            headers={"Content-Type": "text/xml;charset=utf-8"},
-        )
+        try:
+            response = await client.post(
+                url,
+                content=xml_payload.encode("utf-8"),
+                headers={"Content-Type": "text/xml;charset=utf-8"},
+            )
+        except httpx.TimeoutException as exc:
+            raise ConnectionError("Tally did not respond within 30 seconds. Check that Tally is responsive and the company is open, then retry. Any pending posting must be read back before another send.") from exc
         response.raise_for_status()
         return response.text
 

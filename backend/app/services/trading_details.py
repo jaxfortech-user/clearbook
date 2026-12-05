@@ -53,8 +53,8 @@ class NoteAllocation(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     stock_line_index: int = Field(ge=0, le=499)
     quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
-    godown: str = Field(min_length=1, max_length=255)
-    batch: str = Field(min_length=1, max_length=255)
+    godown: str = Field(default="", max_length=255)
+    batch: str = Field(default="", max_length=255)
 
     @model_validator(mode="after")
     def xml_text(self):
@@ -126,7 +126,7 @@ class TradingDetails(BaseModel):
             totals = [Decimal(0) for _ in self.stock_items]
             for note in notes:
                 if not note.allocations:
-                    raise ValueError("Every linked note needs stock quantities, godown and batch")
+                    raise ValueError("Every linked note needs stock quantities")
                 indices = [a.stock_line_index for a in note.allocations]
                 if len(indices) != len(set(indices)):
                     raise ValueError("Allocate each stock line only once per note")

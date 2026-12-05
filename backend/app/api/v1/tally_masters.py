@@ -17,7 +17,9 @@ from app.models.client import Client
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+from app.core.tally_access import tally_access
+
+router = APIRouter(dependencies=[Depends(tally_access)])
 
 # Standard ledgers required for UAE VAT bookkeeping in TallyPrime.
 # Format: (ledger_name, parent_group)

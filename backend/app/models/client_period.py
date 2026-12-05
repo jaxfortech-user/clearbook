@@ -67,6 +67,7 @@ class ClientPeriod(Base):
     opened_at = mapped_column(DateTime(timezone=True), server_default=func.now())
     closed_at = mapped_column(DateTime(timezone=True), nullable=True)
     filed_at = mapped_column(DateTime(timezone=True), nullable=True)
+    close_evidence = mapped_column(JSON, nullable=False, default=dict)
     expected_figures = mapped_column(JSON, nullable=False, default=dict)
 
     checklist_items = relationship(
@@ -139,6 +140,8 @@ class VATReturn(Base):
         default=VATReturnStatus.DRAFT,
     )
 
+    evidence = mapped_column(JSON, nullable=False, default=dict)
+
     # Box 1 — Standard rated supplies (Emirates)
     box1_amount = mapped_column(Numeric(15, 2), default=0)
     box1_vat = mapped_column(Numeric(15, 2), default=0)
@@ -164,16 +167,16 @@ class VATReturn(Base):
     # Box 10 — Supplies subject to domestic reverse charge (purchases)
     box10_amount = mapped_column(Numeric(15, 2), default=0)
     box10_vat = mapped_column(Numeric(15, 2), default=0)
-    # Box 11 — Other inputs deductible
+    # Box 11 — Total inputs (derived)
     box11_amount = mapped_column(Numeric(15, 2), default=0)
     box11_vat = mapped_column(Numeric(15, 2), default=0)
-    # Box 12 — Input tax adjustments
+    # Box 12 — Total tax due (derived)
     box12_amount = mapped_column(Numeric(15, 2), default=0)
     box12_vat = mapped_column(Numeric(15, 2), default=0)
 
     # Computed fields (derived — not user-entered)
-    box8_total_output_vat = mapped_column(Numeric(15, 2), default=0)   # sum boxes 1-3 VAT
-    box13_total_input_vat = mapped_column(Numeric(15, 2), default=0)   # sum boxes 9-12 VAT
+    box8_total_output_vat = mapped_column(Numeric(15, 2), default=0)   # sum output VAT boxes 1-7
+    box13_total_input_vat = mapped_column(Numeric(15, 2), default=0)   # total input VAT boxes 9-10
     box14_net_vat_due = mapped_column(Numeric(15, 2), default=0)        # box8 - box13
 
     # EmaraTax filing fields
@@ -193,16 +196,14 @@ class VATReturn(Base):
     period = relationship("ClientPeriod", back_populates="vat_return")
 
     def recalculate(self):
-        """Recompute derived boxes 8, 13, 14."""
-        self.box8_total_output_vat = (
-            (self.box1_vat or 0)
-            + (self.box2_vat or 0)
-            + (self.box3_vat or 0)
-        )
-        self.box13_total_input_vat = (
-            (self.box9_vat or 0)
-            + (self.box10_vat or 0)
-            + (self.box11_vat or 0)
-            + (self.box12_vat or 0)
-        )
-        self.box14_net_vat_due = self.box8_total_output_vat - self.box13_total_input_vat
+        """FTA VAT201: editable outputs 1-7, inputs 9-10; remaining boxes are totals."""
+        from decimal import Decimal
+        def total(fields):
+            return sum((Decimal(str(getattr(self, field, 0) or 0)) for field in fields), Decimal(0))
+        self.box8_total_output_vat = total([f"box{i}_vat" for i in (1,2,3,6,7)])
+        self.box11_amount = total(["box9_amount", "box10_amount"])
+        self.box11_vat = total(["box9_vat", "box10_vat"])
+        self.box12_amount = total([f"box{i}_amount" for i in (1,2,3,4,5,6,7)])
+        self.box12_vat = self.box8_total_output_vat
+        self.box13_total_input_vat = self.box11_vat
+        self.box14_net_vat_due = self.box12_vat - self.box13_total_input_vat

@@ -71,11 +71,16 @@ def _source_note(data):
     return note
 
 
-async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
+async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False):
     """Return (notes, ready, message); only ready plans are suitable for linked posting."""
     if not stock_items:
         return [], False, "The invoice has no extracted stock lines."
 
+    if purchase:
+        invoice_data = {**invoice_data, "delivery_notes": [
+            {**note, "delivery_note_no": note.get("receipt_note_no") or note.get("number")}
+            for note in invoice_data.get("receipt_notes", []) if isinstance(note, dict)],
+            "delivery_note_number": invoice_data.get("receipt_note_number")}
     invoice_number = _key(invoice_data.get("document_number") or invoice_data.get("invoice_number"))
     headers = _invoice_note_headers(invoice_data)
     query = select(Document).where(
@@ -88,8 +93,11 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
     candidates = []
     for row in rows:
         data = row.extracted_data or {}
-        if data.get("document_type") != "delivery_note" or row.document_type not in (None, "delivery_note"):
+        expected_type = "receipt_note" if purchase else "delivery_note"
+        if data.get("document_type") not in (("receipt_note", "grn") if purchase else ("delivery_note",)) or row.document_type not in ((None, "receipt_note", "grn") if purchase else (None, "delivery_note")):
             continue
+        if purchase:
+            data = {**data, "delivery_note_number": data.get("receipt_note_number") or data.get("document_number")}
         number = _note_number(data)
         number_key = _key(number)
         if not number_key:
@@ -152,12 +160,8 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
                 return [], False, f"A delivered quantity on {note['delivery_note_no']} is missing or invalid. Review its extraction."
             godown = item.get("godown") or data.get("godown")
             batch = item.get("batch") or data.get("batch")
-            if not godown or not batch:
-                return [], False, (f"Clearbook could not read a godown or batch for a goods line on delivery note "
-                                   f"{note['delivery_note_no']}. Re-extract the source note or review its extracted fields; "
-                                   "Clearbook will not guess stock locations or batches.")
             allocations.append({"stock_line_index": index, "quantity": str(quantity),
-                                "godown": str(godown).strip(), "batch": str(batch).strip()})
+                                "godown": str(godown or "").strip(), "batch": str(batch or "").strip()})
             totals[index] += quantity
         if len({a["stock_line_index"] for a in allocations}) != len(allocations):
             return [], False, f"Delivery note {note['delivery_note_no']} repeats an invoice item. Review its extracted lines."
@@ -172,4 +176,7 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items):
         if totals[index] != expected:
             return [], False, (f"Delivery quantities for {stock.get('name')} total {totals[index]} "
                                f"but the invoice has {expected}. Review the delivery documents; quantities were not auto-filled.")
+    if purchase:
+        result = [{**{k: v for k, v in note.items() if k != "delivery_note_no"},
+                   "receipt_note_no": note["delivery_note_no"]} for note in result]
     return result, True, None

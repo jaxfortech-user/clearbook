@@ -197,7 +197,8 @@ class NativeMappingTests(unittest.TestCase):
             v=voucher(); v.delivery_notes[0][field]=value
             with self.assertRaises(ValidationError): details_for(v)
         v=voucher(); v.delivery_notes[0]['allocations'][0]['godown']='   '
-        with self.assertRaises(ValidationError): details_for(v)
+        # Unresolved draft locations can be saved; live readiness rejects them.
+        self.assertEqual(details_for(v).delivery_notes[0].allocations[0].godown, "")
     def test_item_credit_and_debit_notes_move_stock_in_the_return_direction(self):
         from app.api.v1.tally import _build_voucher_xml
         for kind,stock_ledger,inward in [('Credit Note','Sales Returns',True),('Debit Note','Purchase Returns',False)]:

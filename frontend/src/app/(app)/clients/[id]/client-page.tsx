@@ -1,9 +1,13 @@
 "use client"
+import { OpeningCutoverSetup } from "@/components/opening-cutover-setup";
+import { PeriodReadiness } from "@/components/period-readiness";
+import { VatWorkpaper } from "@/components/vat-workpaper";
+import { CompanyTallySetup } from "@/components/company-tally-setup";
 import ManualVoucherModal from "@/components/ManualVoucherModal";
 
 import { Suspense } from "react";
 import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,7 +72,10 @@ function ClientDetailInner() {
   const router = useRouter();
   const id = params.id as string;
 
-  const [tab, setTab] = useState<Tab>("overview");
+  const searchParams=useSearchParams();
+  const initialTab=searchParams.get("tab");
+  const [tab, setTab] = useState<Tab>(["overview","documents","vouchers","tally","periods","ledgers","outstanding"].includes(initialTab||"") ? initialTab as Tab : "overview");
+  const [workflowError,setWorkflowError]=useState("");
   const [periods, setPeriods] = useState<Period[]>([]);
   const [periodsLoading, setPeriodsLoading] = useState(false);
   const [expandedPeriod, setExpandedPeriod] = useState<string | null>(null);
@@ -166,6 +173,7 @@ function ClientDetailInner() {
         else if (m.errors?.length) setMastersResult({ ok: false, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist. ${m.errors.length} failed: ${m.errors.slice(0, 3).join("; ")}` });
         else setMastersResult({ ok: true, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist in Tally` });
       }
+      window.dispatchEvent(new CustomEvent("clearbook:tally-settings-saved", { detail: { clientId: String(id) } }));
       setTallySaved(true);
       setTimeout(() => setTallySaved(false), 3000);
     } catch (e: unknown) {
@@ -336,17 +344,17 @@ function ClientDetailInner() {
     } catch {} finally { setVatSaving(false); }
   }
 
-  async function handleTickItem(periodId: string, itemKey: string, currentStatus: string) {
-    const nextStatus = currentStatus === "COMPLETE" ? "PENDING" : "COMPLETE";
+  async function handleTickItem(periodId: string, itemKey: string, currentStatus: string, notApplicable = false) {
+    const nextStatus = notApplicable ? "NOT_APPLICABLE" : currentStatus === "COMPLETE" ? "PENDING" : "COMPLETE";
+    const notes = notApplicable ? window.prompt("Explain why this step does not apply") : undefined;
+    if(notApplicable && !notes?.trim()) return;
+    setWorkflowError("");
     try {
-      const updated = await tickChecklistItem(periodId, itemKey, nextStatus) as PeriodChecklistItem;
-      setPeriods((prev: any[]) => prev.map((p: any) =>
-        p.id === periodId
-          ? { ...p, checklist: p.checklist.map((i: PeriodChecklistItem) => i.item_key === itemKey ? { ...i, ...updated } : i) }
-          : p
-      ));
-    } catch { /* ignore */ }
+      await tickChecklistItem(periodId, itemKey, nextStatus, notes || undefined);
+      setPeriods(await getPeriods(id));
+    } catch (e) { setWorkflowError(e instanceof Error ? e.message : "The period needs attention"); }
   }
+
 
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: "overview", label: "Overview", icon: <Building2 size={13} /> },
@@ -395,6 +403,7 @@ function ClientDetailInner() {
 
       <div style={{ padding: "20px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
 
+        {workflowError && <ErrorBox message={workflowError} />}
         {/* Back + Delete */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <button
@@ -673,6 +682,7 @@ function ClientDetailInner() {
         {tab === "tally" && (
           <div style={{ maxWidth: "560px", display: "flex", flexDirection: "column", gap: "16px" }}>
 
+            <CompanyTallySetup clientId={String(id)} />
             {/* Status banner */}
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px" }}>
               <div style={{ width: "36px", height: "36px", borderRadius: "9px", background: client?.tally_connected ? "#d1fae5" : "#f5f5f5", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
@@ -682,7 +692,7 @@ function ClientDetailInner() {
               </div>
               <div>
                 <p style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", margin: 0 }}>
-                  {client?.tally_connected ? `Connected — ${client.tally_company}` : "Not connected to Tally"}
+                  {client?.tally_connected ? `Verified setup — ${client.tally_company}` : "Not connected to Tally"}
                 </p>
                 <p style={{ fontSize: "12px", color: "#a3a3a3", margin: "2px 0 0" }}>
                   {client?.tally_connected
@@ -818,90 +828,7 @@ function ClientDetailInner() {
 
 
 
-            {/* Opening balances: posted once to Tally */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-              <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb" }}>
-                <p style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", margin: 0 }}>Opening balances</p>
-                <p style={{ fontSize: "12px", color: "#a3a3a3", margin: "2px 0 0" }}>
-                  The books-beginning journal, posted to Tally once for this company.
-                </p>
-              </div>
-              <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
-                {client?.opening_balances_posted_at ? (
-                  <p style={{ fontSize: "12.5px", color: "#16a34a", margin: 0 }}>
-                    Posted on {new Date(client.opening_balances_posted_at).toLocaleDateString("en-AE")}. Opening balances are not posted twice.
-                  </p>
-                ) : !client?.tally_connected ? (
-                  <p style={{ fontSize: "12.5px", color: "#a3a3a3", margin: 0 }}>
-                    Save the Tally mapping above before entering opening balances.
-                  </p>
-                ) : (
-                  <>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#525252", maxWidth: "220px" }}>
-                      Books beginning from
-                      <input type="date" value={openingBooksBegin} onChange={e => setOpeningBooksBegin(e.target.value)}
-                        style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px" }} />
-                    </label>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                      {openingRows.map((r, i) => (
-                        <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 150px 64px 100px 24px", gap: "6px", alignItems: "center" }}>
-                          <input placeholder="Ledger name" value={r.ledger}
-                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, ledger: e.target.value } : x))}
-                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px" }} />
-                          <select value={r.group}
-                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, group: e.target.value } : x))}
-                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 6px", fontSize: "12.5px" }}>
-                            {OPENING_GROUPS.map(g => <option key={g} value={g}>{g}</option>)}
-                          </select>
-                          <select value={r.type}
-                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, type: e.target.value as "debit" | "credit" } : x))}
-                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 6px", fontSize: "12.5px" }}>
-                            <option value="debit">Dr</option>
-                            <option value="credit">Cr</option>
-                          </select>
-                          <input type="number" min="0" step="0.01" placeholder="0.00" value={r.amount}
-                            onChange={e => setOpeningRows(rows => rows.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))}
-                            style={{ height: "32px", border: "1px solid #d4d4d4", borderRadius: "7px", padding: "0 8px", fontSize: "12.5px", textAlign: "right" }} />
-                          <button type="button" aria-label="Remove line"
-                            onClick={() => setOpeningRows(rows => rows.filter((_, j) => j !== i))}
-                            style={{ background: "none", border: "none", cursor: "pointer", color: "#a3a3a3", padding: 0 }}>
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-
-                    {(() => {
-                      const dr = openingRows.filter(r => r.type === "debit").reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
-                      const cr = openingRows.filter(r => r.type === "credit").reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
-                      const balanced = Math.abs(dr - cr) < 0.005;
-                      return (
-                        <p style={{ fontSize: "12px", color: balanced ? "#16a34a" : "#dc2626", margin: 0 }}>
-                          Debits {dr.toFixed(2)} · Credits {cr.toFixed(2)}{balanced ? " · balanced" : ` · difference ${(dr - cr).toFixed(2)}`}
-                        </p>
-                      );
-                    })()}
-
-                    {openingError && <p style={{ fontSize: "12px", color: "#dc2626", margin: 0 }}>{openingError}</p>}
-                    {openingResult && <p style={{ fontSize: "12px", color: "#16a34a", margin: 0 }}>{openingResult}</p>}
-
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <button type="button"
-                        onClick={() => setOpeningRows(rows => [...rows, { ledger: "", group: "Sundry Debtors", type: "debit", amount: "" }])}
-                        style={{ height: "32px", padding: "0 12px", background: "none", border: "1px solid #d4d4d4", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: "pointer", display: "flex", alignItems: "center", gap: "6px" }}>
-                        <Plus size={12} /> Add line
-                      </button>
-                      <button type="button" onClick={handleOpeningPost} disabled={openingPosting}
-                        style={{ height: "32px", padding: "0 16px", background: openingPosting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: openingPosting ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: "6px" }}>
-                        {openingPosting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
-                        {openingPosting ? "Posting…" : "Post opening balances"}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
+            <OpeningCutoverSetup clientId={id} />
           </div>
         )}
 
@@ -1037,8 +964,8 @@ function ClientDetailInner() {
                               const isDone = (item.status as string) === "COMPLETE";
                               return (
                                 <div key={item.id} style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "9px 16px", borderBottom: "1px solid #f5f5f5", opacity: isNA ? 0.45 : 1 }}>
-                                  <input type="checkbox" checked={isDone} disabled={isNA}
-                                    onChange={() => !isNA && handleTickItem(period.id, item.item_key, item.status)}
+                                  <input type="checkbox" checked={isDone} disabled={period.status !== "OPEN" || item.phase === "FILING"}
+                                    onChange={() => handleTickItem(period.id, item.item_key, item.status)}
                                     style={{ marginTop: "1px", width: "14px", height: "14px", cursor: isNA ? "default" : "pointer", flexShrink: 0 }}
                                   />
                                   <div style={{ flex: 1 }}>
@@ -1054,6 +981,7 @@ function ClientDetailInner() {
                                       {new Date(item.completed_at).toLocaleDateString("en-AE")}
                                     </span>
                                   )}
+                                  {period.status === "OPEN" && item.item_key !== "ca_signoff" && <button onClick={()=>void handleTickItem(period.id,item.item_key,item.status,true)}>Review applicability</button>}
                                   {isNA && <span style={{ fontSize: "10.5px", color: "#a3a3a3", flexShrink: 0 }}>N/A</span>}
                                 </div>
                               );
@@ -1061,86 +989,8 @@ function ClientDetailInner() {
                           </div>
                         );
                       })}
-                {/* VAT Return Form */}
-                {period.is_vat_period && vatReturns[period.id] && (() => {
-                  const vr = vatReturns[period.id];
-                  const b = vr.boxes;
-                  const aed = (n: number) => "AED " + n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                  const inpStyle = { height: "30px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", width: "130px", textAlign: "right" as const, fontFamily: "var(--font-family-sans)" };
-                  const rowSt = { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 16px", borderBottom: "1px solid #f5f5f5", fontSize: "12.5px" };
-                  const lbl = { color: "#525252", flex: 1 };
-                  const autoVal = { fontSize: "12.5px", fontWeight: 600, color: "#0a0a0a", width: "130px", textAlign: "right" as const };
-                  const secHdr = { padding: "7px 16px 4px", fontSize: "11px", fontWeight: 700, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.06em", background: "#fafafa", borderBottom: "1px solid #f0f0f0", display: "flex", justifyContent: "space-between" };
-                  return (
-                    <div style={{ borderTop: "2px solid #5266eb" }}>
-                      <div style={{ padding: "10px 16px 6px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#5266eb" }}>UAE VAT Return (VAT 201)</span>
-                        <span style={{ fontSize: "11px", padding: "2px 8px", borderRadius: "4px", background: vr.status === "APPROVED" ? "#f0fdf4" : "#fef9c3", color: vr.status === "APPROVED" ? "#059669" : "#b45309", fontWeight: 600 }}>{vr.status}</span>
-                      </div>
-                      <div style={secHdr}><span>A — Sales &amp; All Other Outputs</span><span style={{ color: "#737373", fontWeight: 400 }}>Amount (AED) | VAT (AED)</span></div>
-                      <div style={rowSt}><span style={lbl}>Box 1 — Standard rated supplies (5%)</span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <input type="number" style={inpStyle} placeholder="Amount" value={b.box1.amount || ""} onChange={e => handleUpdateVat(period.id, "box1_amount", parseFloat(e.target.value)||0)} />
-                          <input type="number" style={inpStyle} placeholder="VAT" value={b.box1.vat || ""} onChange={e => handleUpdateVat(period.id, "box1_vat", parseFloat(e.target.value)||0)} />
-                        </div>
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 2 — Exempt supplies</span>
-                        <input type="number" style={inpStyle} placeholder="Amount" value={b.box2.amount || ""} onChange={e => handleUpdateVat(period.id, "box2_amount", parseFloat(e.target.value)||0)} />
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 3 — Zero-rated supplies</span>
-                        <input type="number" style={inpStyle} placeholder="Amount" value={b.box3.amount || ""} onChange={e => handleUpdateVat(period.id, "box3_amount", parseFloat(e.target.value)||0)} />
-                      </div>
-                      <div style={{ ...rowSt, background: "#fafafa" }}><span style={{ ...lbl, fontWeight: 600 }}>Box 4 — Total sales (auto)</span><span style={autoVal}>{aed(b.box4.amount)}</span></div>
-                      <div style={rowSt}><span style={lbl}>Box 5 — Reverse charge supplies</span>
-                        <input type="number" style={inpStyle} placeholder="Amount" value={b.box5.amount || ""} onChange={e => handleUpdateVat(period.id, "box5_amount", parseFloat(e.target.value)||0)} />
-                      </div>
-                      <div style={{ ...rowSt, background: "#eff6ff" }}><span style={{ ...lbl, fontWeight: 700, color: "#1d4ed8" }}>Box 8 — Total Output VAT</span><span style={{ ...autoVal, color: "#1d4ed8", fontSize: "14px" }}>{aed(b.box8_total_output_vat)}</span></div>
-                      <div style={secHdr}><span>B — Purchases &amp; All Other Inputs</span><span style={{ color: "#737373", fontWeight: 400 }}>Amount (AED) | VAT (AED)</span></div>
-                      <div style={rowSt}><span style={lbl}>Box 6 — Standard rated expenses (5%)</span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <input type="number" style={inpStyle} placeholder="Amount" value={b.box6.amount || ""} onChange={e => handleUpdateVat(period.id, "box6_amount", parseFloat(e.target.value)||0)} />
-                          <input type="number" style={inpStyle} placeholder="VAT" value={b.box6.vat || ""} onChange={e => handleUpdateVat(period.id, "box6_vat", parseFloat(e.target.value)||0)} />
-                        </div>
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 7 — Exempt purchases</span>
-                        <input type="number" style={inpStyle} placeholder="Amount" value={b.box7.amount || ""} onChange={e => handleUpdateVat(period.id, "box7_amount", parseFloat(e.target.value)||0)} />
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 9 — Goods imported into UAE</span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <input type="number" style={inpStyle} placeholder="Amount" value={b.box9.amount || ""} onChange={e => handleUpdateVat(period.id, "box9_amount", parseFloat(e.target.value)||0)} />
-                          <input type="number" style={inpStyle} placeholder="VAT" value={b.box9.vat || ""} onChange={e => handleUpdateVat(period.id, "box9_vat", parseFloat(e.target.value)||0)} />
-                        </div>
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 10 — Adjustments (output VAT)</span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <input type="number" style={inpStyle} placeholder="Amount" value={b.box10.amount || ""} onChange={e => handleUpdateVat(period.id, "box10_amount", parseFloat(e.target.value)||0)} />
-                          <input type="number" style={inpStyle} placeholder="VAT" value={b.box10.vat || ""} onChange={e => handleUpdateVat(period.id, "box10_vat", parseFloat(e.target.value)||0)} />
-                        </div>
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 11 — Adjustments (input VAT)</span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <input type="number" style={inpStyle} placeholder="Amount" value={b.box11.amount || ""} onChange={e => handleUpdateVat(period.id, "box11_amount", parseFloat(e.target.value)||0)} />
-                          <input type="number" style={inpStyle} placeholder="VAT" value={b.box11.vat || ""} onChange={e => handleUpdateVat(period.id, "box11_vat", parseFloat(e.target.value)||0)} />
-                        </div>
-                      </div>
-                      <div style={rowSt}><span style={lbl}>Box 12 — Output VAT due on imports</span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <input type="number" style={inpStyle} placeholder="Amount" value={b.box12.amount || ""} onChange={e => handleUpdateVat(period.id, "box12_amount", parseFloat(e.target.value)||0)} />
-                          <input type="number" style={inpStyle} placeholder="VAT" value={b.box12.vat || ""} onChange={e => handleUpdateVat(period.id, "box12_vat", parseFloat(e.target.value)||0)} />
-                        </div>
-                      </div>
-                      <div style={{ ...rowSt, background: "#eff6ff" }}><span style={{ ...lbl, fontWeight: 700, color: "#1d4ed8" }}>Box 13 — Total Input VAT recoverable</span><span style={{ ...autoVal, color: "#1d4ed8", fontSize: "14px" }}>{aed(b.box13_total_input_vat)}</span></div>
-                      <div style={{ margin: "12px 16px", padding: "14px 20px", background: b.box14_net_vat_due > 0 ? "#fef2f2" : "#f0fdf4", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <div>
-                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#737373", textTransform: "uppercase" as const, letterSpacing: "0.06em" }}>Box 14 — Net VAT Payable to FTA</div>
-                          <div style={{ fontSize: "10.5px", color: "#a3a3a3", marginTop: "2px" }}>Box 8 − Box 13</div>
-                        </div>
-                        <div style={{ fontSize: "22px", fontWeight: 800, color: b.box14_net_vat_due > 0 ? "#dc2626" : "#059669" }}>{aed(b.box14_net_vat_due)}</div>
-                      </div>
-                      {vatSaving && <div style={{ padding: "4px 16px 8px", fontSize: "11px", color: "#a3a3a3" }}>Saving…</div>}
-                    </div>
-                  );
-                })()}
+                <PeriodReadiness periodId={period.id} signedEvidence={(period as any).close_evidence} />
+                {period.is_vat_period && <VatWorkpaper periodId={period.id} clientId={id} start={period.period_start} end={period.period_end} onChange={()=>{void getPeriods(id).then(setPeriods).catch(e=>setWorkflowError(e.message));}} />}
                     </div>
                   )}
                 </div>

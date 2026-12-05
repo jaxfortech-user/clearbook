@@ -1,0 +1,201 @@
+"""One company-level entry point for inventory setup and recovery."""
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+from sqlalchemy import select
+from app.core.database import get_db
+from app.core.deps import get_current_user
+from app.models.client import Client
+from app.models.tally_setup_job import TallySetupJob
+from app.services.trading_details import require_xml_text
+from app.services.company_setup import refresh_company, requirements, create_master_job, execute_master_job, job_dict
+
+router = APIRouter()
+
+async def scoped_client(client_id, db, user, lock=False):
+    query = select(Client).where(Client.id == client_id)
+    if user.role != "super_admin":
+        query = query.where(Client.tenant_id == user.tenant_id)
+    if lock: query = query.with_for_update()
+    client = (await db.execute(query)).scalar_one_or_none()
+    if not client: raise HTTPException(404, "Client not found")
+    return client
+
+class MasterItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=255)
+    unit: str = Field(min_length=1, max_length=32)
+    parent_group: str = Field(min_length=1, max_length=255)
+    batchwise: bool = False
+    decimal_places: int = Field(default=6, ge=0, le=6)
+    @model_validator(mode="after")
+    def xml_safe(self):
+        require_xml_text((self.name, self.unit, self.parent_group))
+        return self
+
+class MasterApproval(BaseModel):
+    company_guid: str = Field(min_length=1, max_length=255)
+    items: list[MasterItem] = Field(min_length=1, max_length=500)
+
+@router.get("/{client_id}/tally-setup")
+async def get_setup(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user)
+    jobs = (await db.execute(select(TallySetupJob).where(TallySetupJob.client_id == client.id,
+        TallySetupJob.tenant_id == client.tenant_id).order_by(TallySetupJob.created_at.desc()).limit(30))).scalars().all()
+    catalog = (client.tally_setup or {}).get("catalog")
+    return {"configured": bool(client.tally_company), "setup": client.tally_setup or {}, "requirements": await requirements(db, client, catalog) if catalog else [],
+        "jobs": [job_dict(job) for job in jobs]}
+
+@router.post("/{client_id}/tally-setup/refresh")
+async def refresh_setup(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user)
+    try:
+        catalog = await refresh_company(db, client)
+    except HTTPException: raise
+    except Exception as exc: raise HTTPException(503, f"Company discovery failed: {exc}")
+    return {"setup": client.tally_setup, "requirements": await requirements(db, client, catalog)}
+
+
+async def live_bank_accounts(client):
+    from datetime import date
+    from app.services.linked_tally import TallyGateway, txt
+    gateway=TallyGateway(client,client.tally_company,date.today(),date.today())
+    company=await gateway.object("Company",client.tally_company,["Name","GUID"])
+    if not txt(company,"GUID") or txt(company,"GUID")!=(client.tally_setup or {}).get("company_guid"):
+        raise HTTPException(409,"Verify this company's identity in Tally setup first")
+    groups={n.get("NAME") or txt(n,"NAME"):txt(n,"PARENT") for n in
+        await gateway.collection("BankGroups","Group",["Name","Parent"])}
+    names=[]
+    for node in await gateway.collection("BankLedgers","Ledger",["Name","Parent"]):
+        parent=txt(node,"PARENT"); seen=set()
+        while parent and parent not in seen:
+            if parent in ("Bank Accounts","Bank OD A/c","Bank OCC A/c"):
+                names.append(node.get("NAME") or txt(node,"NAME"));break
+            seen.add(parent);parent=groups.get(parent)
+    return sorted(names)
+
+
+@router.get("/{client_id}/tally-setup/bank-accounts")
+async def bank_accounts(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client=await scoped_client(client_id,db,user)
+    try: return {"accounts":await live_bank_accounts(client)}
+    except HTTPException:raise
+    except Exception as exc:raise HTTPException(503,f"Bank account discovery failed: {exc}")
+
+@router.post("/{client_id}/tally-setup/approve")
+async def approve_setup(client_id: str, body: MasterApproval, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user, lock=True)
+    catalog = (client.tally_setup or {}).get("catalog", {})
+    if catalog.get("company_guid") != body.company_guid:
+        raise HTTPException(409, "Refresh and review the selected company's inventory first")
+    return await create_master_job(db, client, body.company_guid, [row.model_dump() for row in body.items], user.email)
+
+@router.post("/{client_id}/tally-setup/jobs/{job_id}/resume")
+async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user, lock=True)
+    job = (await db.execute(select(TallySetupJob).where(TallySetupJob.id == job_id,
+        TallySetupJob.client_id == client.id, TallySetupJob.tenant_id == client.tenant_id))).scalar_one_or_none()
+    if not job: raise HTTPException(404, "Setup operation not found")
+    if job.payload.get("kind") == "company_opening":
+        if user.role not in ("ca_admin", "super_admin"):
+            raise HTTPException(403, "Only a CA admin can resume an approved opening operation")
+        from app.services.opening_plan import execute
+        return await execute(db, client, job, user.email)
+    if job.payload.get("kind") == "inventory_opening":
+        from app.services.inventory_opening import execute_opening_job
+        return await execute_opening_job(db, client, job, user.email)
+    return await execute_master_job(db, client, job, user.email)
+
+
+from datetime import date
+from decimal import Decimal
+
+class OpeningInventoryLine(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=255)
+    unit: str = Field(min_length=1, max_length=32)
+    godown: str = Field(min_length=1, max_length=255)
+    batch: str = Field(default="", max_length=255)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
+    value: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    @model_validator(mode="after")
+    def xml_safe(self):
+        require_xml_text((self.name, self.unit, self.godown, self.batch))
+        return self
+
+class OpeningInventoryApproval(BaseModel):
+    company_guid: str = Field(min_length=1, max_length=255)
+    books_begin: date
+    source_document_id: str = Field(min_length=1, max_length=36)
+    lines: list[OpeningInventoryLine] = Field(min_length=1, max_length=500)
+    @model_validator(mode="after")
+    def unique_allocations(self):
+        keys = [(row.name, row.godown, row.batch) for row in self.lines]
+        if len(keys) != len(set(keys)): raise ValueError("Combine duplicate item/godown/batch opening allocations")
+        return self
+
+@router.post("/{client_id}/tally-setup/opening-inventory")
+async def approve_opening_inventory(client_id: str, body: OpeningInventoryApproval,
+        db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user, lock=True)
+    raise HTTPException(409, "Use the integrated company opening plan so stock, ledger totals and bill references reconcile together")
+
+
+class CompanyMapping(BaseModel):
+    source_name: str = Field(min_length=1, max_length=255)
+    source_unit: str = Field(min_length=1, max_length=32)
+    tally_name: str = Field(min_length=1, max_length=255)
+    company_guid: str = Field(min_length=1, max_length=255)
+
+@router.post("/{client_id}/tally-setup/mappings")
+async def company_mapping(client_id: str, body: CompanyMapping, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user, lock=True)
+    catalog = await refresh_company(db, client)
+    if catalog["company_guid"] != body.company_guid: raise HTTPException(409, "Company identity changed; refresh before confirming")
+    from app.services.linked_tally import inventory_key, _unit_equivalent
+    import copy
+    master = next((row for row in catalog["stock_items"] if row["name"] == body.tally_name), None)
+    if not master or not _unit_equivalent(body.source_unit, master["unit"]):
+        raise HTTPException(422, "Choose a live equivalent item with a compatible unit; quantity conversions require a separate review")
+    maps = copy.deepcopy(client.tally_inventory_mappings or {})
+    company = maps.setdefault(catalog["company_guid"], {})
+    company.setdefault("stock_items", {})[inventory_key(body.source_name)] = {"name": master["name"], "unit": master["unit"]}
+    client.tally_inventory_mappings = maps
+    from app.services.audit_service import log
+    await log(db, "client", client.id, "inventory_mapping_confirmed", tenant_id=client.tenant_id,
+        client_id=client.id, actor=user.email, details=body.model_dump())
+    await db.commit()
+    return {"saved": True}
+
+
+@router.get("/{client_id}/tally-setup/identity")
+async def inspect_company_identity(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user)
+    from app.services.linked_tally import TallyGateway, txt
+    from datetime import date
+    node = await TallyGateway(client, client.tally_company, date.today(), date.today()).object("Company", client.tally_company, ["Name", "GUID"])
+    return {"company": client.tally_company, "company_guid": txt(node, "GUID"),
+            "previous_guid": (client.tally_setup or {}).get("company_guid")}
+
+class ReconnectApproval(BaseModel):
+    previous_guid: str
+    company_guid: str = Field(min_length=1, max_length=255)
+
+@router.post("/{client_id}/tally-setup/reconnect")
+async def reconnect_company(client_id: str, body: ReconnectApproval, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await scoped_client(client_id, db, user, lock=True)
+    from app.models.voucher import Voucher
+    active_rows = (await db.execute(select(Voucher).where(Voucher.client_id == client.id,
+        Voucher.tenant_id == client.tenant_id))).scalars().all()
+    if any(row.status == "posting_to_tally" or ((row.tally_linked_posting or {}).get("steps") and
+        not (row.tally_linked_posting or {}).get("verified") and not (row.tally_linked_posting or {}).get("cancelled_at")) for row in active_rows):
+        raise HTTPException(409, "Reconcile the company's incomplete posting operations before reconnecting")
+    identity = await inspect_company_identity(client_id, db, user)
+    if identity["company_guid"] != body.company_guid or (identity["previous_guid"] or "") != body.previous_guid:
+        raise HTTPException(409, "Company identity changed again; inspect and review it first")
+    client.tally_setup = {}
+    from app.services.audit_service import log
+    await log(db, "client", client.id, "tally_company_reconnected", tenant_id=client.tenant_id,
+        client_id=client.id, actor=user.email, details=body.model_dump())
+    await db.commit()
+    await refresh_company(db, client)
+    return {"setup": client.tally_setup}

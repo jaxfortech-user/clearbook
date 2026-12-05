@@ -13,7 +13,7 @@ import re
 TRN_RE = re.compile(r"TRN[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
 BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to)\s*:?\s*(.*)$", re.IGNORECASE)
 PARTY_LABEL_RE = re.compile(
-    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*issuer)?|vendor|seller|bill\s+from|received\s+from|paid\s+to)\s*:?\s*(.*)$",
+    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*issuer)?|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
     re.IGNORECASE)
 LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
                "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note"}

@@ -469,7 +469,9 @@ async def resolve_tally_inventory(voucher_id: str, db: AsyncSession = Depends(ge
                 client_id=client.id, tenant_id=client.tenant_id,
                 details={"company_guid": catalog["company_guid"], "matches": learned})
             await db.commit()
-        return {**catalog, "mappings": company_maps, "auto_matched": learned,
+        from app.services.linked_tally import inventory_reviews
+        reviews = inventory_reviews(normalize_stock_items(voucher.stock_items, voucher.voucher_type), notes, catalog, company_maps)
+        return {**catalog, "reviews": reviews, "mappings": company_maps, "auto_matched": learned,
                 "client_id": client.id, "voucher_id": voucher.id}
     except Exception as exc:
         await db.rollback()
@@ -479,78 +481,7 @@ async def resolve_tally_inventory(voucher_id: str, db: AsyncSession = Depends(ge
 @router.post("/{voucher_id}/tally-inventory/stock-item")
 async def create_tally_stock_item(voucher_id: str, body: CreateTallyStockItemRequest,
         db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    """Create a reviewer-confirmed stock master, then read it back before returning."""
-    query = select(Voucher).where(Voucher.id == voucher_id).with_for_update()
-    if user.role != "super_admin": query = query.where(Voucher.tenant_id == user.tenant_id)
-    voucher = (await db.execute(query)).scalar_one_or_none()
-    if not voucher: raise HTTPException(404, "Voucher not found")
-    if voucher.status not in ("draft", "pending_approval") or voucher.tally_linked_posting:
-        raise HTTPException(409, "Stock master setup is locked after posting starts")
-    if (voucher.invoice_subtype or "").casefold() != "item_invoice":
-        raise HTTPException(409, "Stock items can only be created for item invoices")
-    source_items = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
-    source_item = next((row for row in source_items if _inventory_key(row["name"]) == _inventory_key(body.name)), None)
-    if not source_item:
-        raise HTTPException(422, "The stock item name must match an item on this invoice")
-    if body.name.strip() != source_item["name"].strip():
-        raise HTTPException(422, f"Use the exact invoice item name '{source_item['name']}'")
-    if _inventory_key(source_item.get("per")) != _inventory_key(body.unit):
-        raise HTTPException(422, f"Use the invoice unit '{source_item.get('per')}' for this item")
-    client = (await db.execute(select(Client).where(Client.id == voucher.client_id,
-        Client.tenant_id == voucher.tenant_id).with_for_update())).scalar_one_or_none()
-    if not client or not client.tally_company: raise HTTPException(409, "Configure the saved Tally company first")
-    from app.core.tally_routing import route_tally_xml
-    from app.services.linked_tally import TallyGateway, inventory_key, xml_root
-    from app.api.v1.tally import _create_stock_item_xml, _create_unit_xml
-    try:
-        notes = normalize_receipt_notes(voucher.receipt_notes or (voucher.delivery_notes if (voucher.voucher_type or "").lower() == "purchase" else [])) if (voucher.voucher_type or "").lower() == "purchase" else normalize_delivery_notes(voucher.delivery_notes)
-        first = min((n.get("date") for n in notes if n.get("date")), default=voucher.voucher_date)
-        first = first if isinstance(first, date) else date.fromisoformat(str(first))
-        gateway = TallyGateway(client, client.tally_company, first, voucher.voucher_date)
-        catalog = await gateway.inventory_masters({row["name"] for row in source_items})
-        if catalog["company_guid"] != body.company_guid:
-            raise HTTPException(409, "The connected Tally company changed. Refresh inventory and try again")
-        parent = next((name for name in catalog["stock_groups"]
-                       if inventory_key(name) == inventory_key(body.parent_group)), None)
-        if not parent:
-            raise HTTPException(422, f"Stock group '{body.parent_group}' is not in the live Tally group list")
-        existing = next((row for row in catalog["stock_items"]
-                         if inventory_key(row["name"]) == inventory_key(body.name)), None)
-        if existing:
-            if inventory_key(existing.get("unit")) != inventory_key(body.unit):
-                raise HTTPException(409, f"Tally already has '{existing['name']}' with unit '{existing.get('unit')}'. Choose that item or resolve the unit difference before creating anything")
-            return {**catalog, "created": False, "verified": True, "message": "This stock item already exists in Tally; no duplicate was created"}
-        unit_exists = any(inventory_key(unit) == inventory_key(body.unit) for unit in catalog["units"])
-        if not unit_exists:
-            if any("units could not be read" in warning.casefold() for warning in catalog.get("master_warnings", [])):
-                raise HTTPException(503, "Clearbook could not verify the Tally unit list, so it will not create a unit or stock item. Refresh inventory and try again")
-            # Unit creation is tied to the explicit confirmation button and uses the
-            # invoice's stated unit verbatim; no conversion or fallback is applied.
-            xml_root(await route_tally_xml(client, _create_unit_xml(client.tally_company, body.unit)))
-            catalog = await gateway.inventory_masters({row["name"] for row in source_items})
-            if not any(inventory_key(unit) == inventory_key(body.unit) for unit in catalog["units"]):
-                raise HTTPException(502, f"Tally did not verify the simple unit '{body.unit}'. The stock item was not created")
-        xml_root(await route_tally_xml(client, _create_stock_item_xml(client.tally_company, source_item["name"].strip(), body.unit, parent)))
-        catalog = await gateway.inventory_masters({row["name"] for row in source_items})
-        created = next((row for row in catalog["stock_items"]
-                        if inventory_key(row["name"]) == inventory_key(body.name)), None)
-        if not created:
-            raise HTTPException(502, f"Tally did not return the new stock item '{body.name}'. Refresh inventory before retrying")
-        if inventory_key(created.get("unit")) != inventory_key(body.unit) or inventory_key(created.get("parent")) != inventory_key(parent):
-            raise HTTPException(502, f"Tally created '{body.name}' but its unit or stock group does not match the confirmed details. Review the Tally master before posting")
-        await audit_log(db, "client", client.id, "tally_stock_item_created", client_id=client.id,
-            tenant_id=client.tenant_id, actor=user.email,
-            details={"company_guid": catalog["company_guid"], "name": created["name"],
-                     "unit": created["unit"], "parent_group": created["parent"]})
-        await db.commit()
-        return {**catalog, "created": True, "verified": True,
-                "message": f"Created and verified '{created['name']}' in Tally"}
-    except HTTPException:
-        await db.rollback()
-        raise
-    except Exception as exc:
-        await db.rollback()
-        raise HTTPException(503, f"Could not create and verify the stock item in Tally: {exc}")
+    raise HTTPException(410, "Use the company's Tally Setup page to review and create missing masters together")
 
 
 @router.put("/{voucher_id}/tally-inventory-mapping")
@@ -678,8 +609,8 @@ async def auto_allocate_deliveries(voucher_id: str, db: AsyncSession = Depends(g
         raise HTTPException(404, "Voucher not found")
     if voucher.status not in ("draft", "pending_approval") or voucher.tally_linked_posting:
         raise HTTPException(409, "Delivery allocations can only be filled on a draft that has not started posting")
-    if (voucher.voucher_type or "").lower() != "sales" or voucher.invoice_subtype != "item_invoice":
-        raise HTTPException(422, "Automatic delivery allocations require a sales item invoice")
+    if (voucher.voucher_type or "").lower() not in ("sales", "purchase") or voucher.invoice_subtype != "item_invoice":
+        raise HTTPException(422, "Automatic stock-note allocations require a sales or purchase item invoice")
     if not voucher.document_id:
         raise HTTPException(422, "This voucher has no source invoice document to match")
 
@@ -692,12 +623,15 @@ async def auto_allocate_deliveries(voucher_id: str, db: AsyncSession = Depends(g
 
     from app.services.delivery_allocation import allocate_delivery_notes
     notes, ready, reason = await allocate_delivery_notes(
-        db, invoice_doc, invoice_doc.extracted_data, voucher.stock_items or []
+        db, invoice_doc, invoice_doc.extracted_data, voucher.stock_items or [], purchase=(voucher.voucher_type or "").lower() == "purchase"
     )
     if not ready:
         raise HTTPException(422, reason or "Delivery note quantities could not be matched safely")
 
-    voucher.delivery_notes = notes
+    if (voucher.voucher_type or "").lower() == "purchase":
+        voucher.receipt_notes = notes
+    else:
+        voucher.delivery_notes = notes
     voucher.logistics_mode = "linked_notes"
     voucher.review_flags = [flag for flag in (voucher.review_flags or [])
                             if flag.get("code") != "delivery_allocation_review"]
@@ -731,6 +665,8 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
         raise HTTPException(422, str(exc))
     readiness = None
     inventory_catalog = None
+    company_mappings = {}
+    auto_matches = {}
     if check_tally and plan:
         from app.services.linked_tally import TallyGateway, details_for, resolve_inventory_mappings
         client = (await db.execute(select(Client).where(Client.id == v.client_id, Client.tenant_id == v.tenant_id))).scalar_one_or_none()
@@ -746,13 +682,22 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
             resolved_details, company_mappings, auto_matches_again = resolve_inventory_mappings(resolved_details, inventory_catalog, company_mappings)
             for kind, values in auto_matches_again.items(): auto_matches.setdefault(kind, {}).update(values)
             plan = linked_note_plan(v.id, resolved_details)
-            guid = await gateway.preflight(plan, inventory_catalog)
+            readiness = await gateway.readiness(plan, inventory_catalog, availability=not bool(v.tally_linked_posting))
+            from app.services.company_setup import accounting_issues
+            readiness["issues"].extend(await accounting_issues(db, client, v))
+            readiness["ready"] = not readiness["issues"]
+            readiness["reason"] = "; ".join(row["message"] for row in readiness["issues"])
+            guid = inventory_catalog["company_guid"]
             if v.tally_linked_posting and (guid != v.tally_linked_posting["company_guid"] or client.tally_company != v.tally_linked_posting["company"]):
                 raise ValueError("The Tally company identity differs from the original posting. Restore the original connection before recovery")
-            snapshot = await gateway.stock([i for n in plan for i in n["items"]])
-            readiness = {"ready": True, "company": client.tally_company, "company_guid": guid, "stock_balances": snapshot}
+
         except Exception as exc:
             readiness = {"ready": False, "reason": str(exc)}
+    if inventory_catalog:
+        from app.services.linked_tally import inventory_reviews
+        inventory_catalog["reviews"] = inventory_reviews(normalize_stock_items(v.stock_items, v.voucher_type),
+            v.receipt_notes if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
+            inventory_catalog, company_mappings)
     return {"voucher_id": v.id, "expected_updated_at": v.updated_at.isoformat(), "mode": details.logistics_mode,
             "notes": plan, "posting_enabled": bool(plan), "posting_state": v.tally_linked_posting,
             "blocking_reason": None, "tally_readiness": readiness,
@@ -1080,9 +1025,11 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
             from app.core.database import AsyncSessionLocal
             async with AsyncSessionLocal() as master_db:
                 party = (await master_db.execute(select(Party).where(Party.client_id == v.client_id, Party.name_key == " ".join((v.party_name or "").casefold().split()), Party.sync_status == "verified", Party.synced_company == company))).scalar_one_or_none()
-                if not party:
-                    return {"success": False, "error": "Party master must be synchronized and verified before posting this invoice"}
-        from app.api.v1.tally import _build_voucher_xml, _extract_voucher_number, _ensure_ledgers_via_tunnel, _ensure_stock_items_via_tunnel, _dispatch_payload
+                from app.services.company_setup import accounting_issues
+                issues = await accounting_issues(master_db, client_obj, v)
+                if issues:
+                    return {"success": False, "error": "; ".join(row["message"] for row in issues), "issues": issues}
+        from app.api.v1.tally import _build_voucher_xml, _extract_voucher_number, _ensure_ledgers_via_tunnel, _dispatch_payload
         from app.core.tally_routing import route_tally_xml
 
         entries = _normalize_entries(v.approved_entries or v.ledger_entries or [])
@@ -1092,6 +1039,19 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
         stock_items = _normalize_entries(v.stock_items) if getattr(v, "stock_items", None) else []
         invoice_subtype = getattr(v, "invoice_subtype", None) or "accounting_invoice"
         voucher_date = v.voucher_date
+
+        if stock_items and client_obj is not None and getattr(v, "logistics_mode", None) != "linked_notes":
+            from app.services.linked_tally import TallyGateway, resolve_inventory_mappings
+            from app.services.company_setup import refresh_company
+            from app.core.database import AsyncSessionLocal
+            async with AsyncSessionLocal() as setup_db:
+                saved_client = (await setup_db.execute(select(Client).where(Client.id == client_obj.id))).scalar_one()
+                catalog = await refresh_company(setup_db, saved_client)
+            details = TradingDetails.model_validate({"invoice_subtype": "item_invoice",
+                "stock_items": normalize_stock_items(stock_items, v.voucher_type)})
+            details, _, _ = resolve_inventory_mappings(details, catalog,
+                (client_obj.tally_inventory_mappings or {}).get(catalog["company_guid"], {}))
+            stock_items = [row.model_dump(mode="json") for row in details.stock_items]
 
         # Party line carries the bill reference: sales/purchase invoices open a New Ref;
         # credit/debit notes settle the invoice they reverse (Agst Ref).
@@ -1118,9 +1078,6 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
             if client_obj is None:
                 return {"success": False, "error": "Use the saved client Tally connection for linked notes"}
             await _ensure_ledgers_via_tunnel(company, client_obj, entries, v.voucher_type, party_data=party_data)
-            _, failed_items = await _ensure_stock_items_via_tunnel(company, client_obj, stock_items)
-            if failed_items:
-                return {"success": False, "error": "Stock master setup failed; linked notes were not posted"}
             from app.services.linked_tally import post_linked
             return await post_linked(v, company, client_obj, attempt_id)
 
@@ -1146,9 +1103,23 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
         await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment", party_data=party_data)
         if stock_items:
-            _, failed_items = await _ensure_stock_items_via_tunnel(company, _effective_client, stock_items)
-            if failed_items:
-                raise RuntimeError("Stock items could not be created in Tally, so the item invoice was not posted: " + str(failed_items) + ". Fix the stock item setup, then post again.")
+            from app.services.linked_tally import TallyGateway, inventory_key
+            gateway = TallyGateway(_effective_client, company, voucher_date, voucher_date)
+            catalog = await gateway.inventory_masters()
+            masters = {inventory_key(row["name"]): row for row in catalog["stock_items"]}
+            errors = []
+            for item in stock_items:
+                master = masters.get(inventory_key(item["name"]))
+                if not master: errors.append(f"Match or create {item['name']} in company Tally Setup")
+                elif inventory_key(master["unit"]) != inventory_key(item["per"]):
+                    errors.append(f"Resolve the unit for {item['name']} in company Tally Setup")
+            if errors: raise ValueError("; ".join(errors))
+            if (v.voucher_type or "").lower() in ("sales", "debit note"):
+                balances = await gateway.stock(stock_items)
+                for item in stock_items:
+                    if Decimal(balances[item["name"]]) < Decimal(str(item["quantity"])):
+                        errors.append(f"Insufficient stock for {item['name']}; import reviewed opening inventory or earlier receipts")
+            if errors: raise ValueError("; ".join(errors))
 
         if client_obj is None:
             class _TallyClient:
@@ -1447,47 +1418,16 @@ async def get_outstanding(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Return invoice balances calculated from explicit bill references."""
-    tid = tenant_filter(user)
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.tally_verified_at.is_not(None),
-    )
-    if tid:
-        q = q.where(Voucher.tenant_id == tid)
-    result = await db.execute(q.order_by(Voucher.voucher_date))
-    vouchers = result.scalars().all()
-    invoice_types = {"Purchase", "Sales", "purchase_invoice", "sales_invoice", "Purchase Invoice", "Sales Invoice"}
-    invoices: dict[tuple[str, str], tuple[Voucher, float]] = {}
-    for v in vouchers:
-        if v.voucher_type not in invoice_types or v.status not in ("approved", "synced_to_tally", "posted_to_tally"):
-            continue
-        ref = (v.bill_ref or v.voucher_number or "").strip().upper()
-        if ref:
-            invoices[(str(v.party_name or "").strip().casefold(), ref)] = (v, float(v.amount or 0))
-    balances = {key: amount for key, (_, amount) in invoices.items()}
-    for v in vouchers:
-        if v.status not in ("approved", "synced_to_tally", "posted_to_tally"):
-            continue
-        vtype = (v.voucher_type or "").lower()
-        if vtype not in {"receipt", "payment", "credit note", "credit_note"}:
-            continue
-        party = str(v.party_name or "").strip().casefold()
-        for entry in (v.approved_entries or v.ledger_entries or []):
-            if vtype in {"credit note", "credit_note"} and not entry.get("bill_ref") and str(entry.get("ledger_name") or "").strip().casefold() != party:
-                continue
-            ref = str(entry.get("bill_ref") or "").strip().upper()
-            if not ref and vtype in {"credit note", "credit_note"}:
-                ref = str(v.reference_invoice or v.bill_ref or "").strip().upper()
-            key = (party, ref)
-            if key in balances:
-                balances[key] = max(0.0, balances[key] - float(entry.get("amount") or 0))
-    rows = []
-    for key, (v, _) in invoices.items():
-        balance = balances[key]
-        if include_settled or balance > 0.005:
-            rows.append(_outstanding_dict(v, balance))
-    return rows
+    from app.services.bill_ledger import bill_rows
+    from app.api.v1.company_setup import scoped_client
+    client = await scoped_client(client_id, db, user)
+    rows = await bill_rows(db,client,date.today())
+    return [{"id":r["voucher_id"],"voucher_type":"Sales" if r["side"]=="ar" else "Purchase",
+        "voucher_number":r["reference"],"voucher_date":str(r["invoice_date"]),"party_name":r["party"],
+        "amount":float(r["amount"]),"outstanding":float(r["outstanding"]),"tax_amount":0,
+        "reference_number":r["reference"],"status":"verified", "source":r["source"],
+        "is_settled":abs(r["outstanding"])<=Decimal("0.005"),"narration":"Verified bill ledger",
+        "settled_ref":None,"settled_date":None} for r in rows if include_settled or abs(r["outstanding"])>Decimal("0.005")]
 
 
 @router.post("/{voucher_id}/settle")
@@ -1779,39 +1719,12 @@ async def create_from_template(
 
 
 async def _check_bank_statement_match(db, v):
-    """A payment/receipt through a bank ledger must match a bank statement line
-    (same amount, within 3 days) once a statement exists for this client."""
-    if (v.voucher_type or "").lower() not in ("payment", "receipt"):
-        return None
-    entries = v.ledger_entries or []
-    def _is_bank(name):
-        n = str(name or "").lower()
-        return "bank" in n and "charge" not in n
-    if not any(_is_bank(e.get("ledger_name")) for e in entries):
-        return None
-    from app.models.bank_reconciliation import BankReconciliation, BankTransaction
-    rec_ids = (await db.execute(
-        select(BankReconciliation.id).where(BankReconciliation.client_id == v.client_id, BankReconciliation.status != "archived")
-    )).scalars().all()
-    if not rec_ids:
-        return None  # no statement uploaded for this client yet
-    want_debit = (v.voucher_type or "").lower() == "payment"
-    amount = round(float(v.amount or 0), 2)
-    txns = (await db.execute(
-        select(BankTransaction).where(BankTransaction.reconciliation_id.in_(rec_ids))
-    )).scalars().all()
-    for t in txns:
-        side = float(t.debit or 0) if want_debit else float(t.credit or 0)
-        linked = t.is_matched and (
-            t.suggested_voucher_id == v.id
-            or t.tally_ref in {v.id, v.voucher_number, v.tally_voucher_id}
-        )
-        if (linked and abs(side - amount) < 0.01 and v.voucher_date and t.transaction_date
-                and abs((t.transaction_date - v.voucher_date).days) <= 3):
-            return None
-    side_name = "debit" if want_debit else "credit"
-    return (f"No bank statement line shows {amount:,.2f} as a {side_name} within 3 days of "
-            f"{v.voucher_date}. Check the amount and date against the statement before approving.")
+    """Clearance is a reconciliation outcome, never a prerequisite to a valid payment.
+
+    The bank reconciliation service independently validates verified postings,
+    statement matches and evidenced outstanding items before period sign-off.
+    """
+    return None
 
 
 DeliveryNoteItem = DeliveryNote

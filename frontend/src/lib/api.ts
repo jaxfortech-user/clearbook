@@ -20,7 +20,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Request failed" }));
-    throw new Error(err.detail ?? "Request failed");
+    const detail = err.detail;
+    const message = typeof detail === "string" ? detail : Array.isArray(detail)
+      ? detail.map((item: { loc?: string[]; msg?: string }) => `${item.loc?.slice(1).join(".") || "Request"}: ${item.msg || "Invalid value"}`).join("; ")
+      : detail?.message || "The request needs attention. Review the highlighted requirements.";
+    const blockers = detail?.blocking_issues || detail?.comparison?.blocking_issues;
+    throw new Error(Array.isArray(blockers) && blockers.length ? `${message}: ${blockers.join("; ")}` : message);
   }
 
   return res.json();
@@ -518,11 +523,11 @@ export interface Reconciliation {
   summary: ReconciliationSummary;
 }
 
-export async function uploadBankStatement(clientId: string, file: File): Promise<Reconciliation> {
+export async function uploadBankStatement(clientId: string, file: File, bankLedger?: string): Promise<Reconciliation> {
   const formData = new FormData();
   formData.append("file", file);
   const headers = authHeaders();
-  const res = await fetch(`${BASE}/api/v1/bank-reconciliation/upload?client_id=${clientId}`, {
+  const res = await fetch(`${BASE}/api/v1/bank-reconciliation/upload?client_id=${clientId}${bankLedger ? `&bank_ledger=${encodeURIComponent(bankLedger)}` : ""}`, {
     method: "POST", headers, body: formData,
   });
   if (!res.ok) {
@@ -551,10 +556,11 @@ export function deleteReconciliation(id: string) {
   return api.delete<{ ok: boolean }>(`/api/v1/bank-reconciliation/${id}`);
 }
 
-export function matchTransaction(recId: string, transactionId: string, tallyRef: string) {
+export function matchTransaction(recId: string, transactionId: string, tallyRef: string, reason?: string) {
   return api.post<Reconciliation>(`/api/v1/bank-reconciliation/${recId}/match`, {
     transaction_id: transactionId,
     tally_ref: tallyRef,
+    reason,
   });
 }
 

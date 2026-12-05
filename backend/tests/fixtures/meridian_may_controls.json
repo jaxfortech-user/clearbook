@@ -1,0 +1,1146 @@
+{
+  "company": "Meridian Coast Plumbing Trading LLC",
+  "tally_company": "Meridian Coast Plumbing Trading LLC - UAT MAY26",
+  "period_start": "2026-05-01",
+  "period_end": "2026-05-31",
+  "opening_capital": "69140.00",
+  "bank_statement_closing": "45218.20",
+  "bank_book_closing": "45029.20",
+  "unpresented_cheque": "189.00",
+  "cash_closing": "1937.50",
+  "receivables": "1409.25",
+  "payables": "1024.50",
+  "stock_closing": "17436.00",
+  "net_revenue": "10095.00",
+  "cost_of_goods_sold": "5970.00",
+  "expenses": "3580",
+  "profit": "545.00",
+  "may_input_vat": "802.30",
+  "may_output_vat": "504.75",
+  "may_net_vat_recoverable": "297.55",
+  "vat_control_net_recoverable": "197.55",
+  "total_assets": "71709.50",
+  "total_liabilities_and_equity": "71709.50",
+  "book_vouchers": [
+    {
+      "reference": "OPEN-2026-05",
+      "date": "2026-05-01",
+      "type": "Opening balances",
+      "party": "",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "50000",
+          "credit": "0"
+        },
+        {
+          "ledger": "Cash",
+          "debit": "1500",
+          "credit": "0"
+        },
+        {
+          "ledger": "Stock-in-Hand",
+          "debit": "9640.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Office Equipment",
+          "debit": "6000",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "300",
+          "credit": "0"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "400"
+        },
+        {
+          "ledger": "Harbor Build Facilities LLC",
+          "debit": "5250",
+          "credit": "0"
+        },
+        {
+          "ledger": "Palm Vista Maintenance LLC",
+          "debit": "3150",
+          "credit": "0"
+        },
+        {
+          "ledger": "Oasis Pipe & Fittings LLC",
+          "debit": "0",
+          "credit": "4200"
+        },
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "0",
+          "credit": "2100"
+        },
+        {
+          "ledger": "Owner Capital",
+          "debit": "0",
+          "credit": "69140.00"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-001",
+      "date": "2026-05-19",
+      "type": "Sales",
+      "party": "Harbor Build Facilities LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Harbor Build Facilities LLC",
+          "debit": "1585.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Sales Account",
+          "debit": "0",
+          "credit": "1510.00"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "75.50"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-002",
+      "date": "2026-05-08",
+      "type": "Sales",
+      "party": "Palm Vista Maintenance LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Palm Vista Maintenance LLC",
+          "debit": "2283.75",
+          "credit": "0"
+        },
+        {
+          "ledger": "Sales Account",
+          "debit": "0",
+          "credit": "2175"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "108.75"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-003",
+      "date": "2026-05-11",
+      "type": "Sales",
+      "party": "Creekside Mechanical LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Creekside Mechanical LLC",
+          "debit": "1134.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Sales Account",
+          "debit": "0",
+          "credit": "1080"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "54.00"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-004",
+      "date": "2026-05-21",
+      "type": "Sales",
+      "party": "North Quay Projects LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "North Quay Projects LLC",
+          "debit": "3507.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Sales Account",
+          "debit": "0",
+          "credit": "3340.00"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "167.00"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-005",
+      "date": "2026-05-23",
+      "type": "Sales",
+      "party": "Palm Vista Maintenance LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Palm Vista Maintenance LLC",
+          "debit": "1370.25",
+          "credit": "0"
+        },
+        {
+          "ledger": "Sales Account",
+          "debit": "0",
+          "credit": "1305"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "65.25"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-006",
+      "date": "2026-05-27",
+      "type": "Sales",
+      "party": "Creekside Mechanical LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Creekside Mechanical LLC",
+          "debit": "551.25",
+          "credit": "0"
+        },
+        {
+          "ledger": "Sales Account",
+          "debit": "0",
+          "credit": "525.00"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "26.25"
+        }
+      ]
+    },
+    {
+      "reference": "OP-2605-101",
+      "date": "2026-05-09",
+      "type": "Purchase",
+      "party": "Oasis Pipe & Fittings LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Purchase Account",
+          "debit": "5200",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "260.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Oasis Pipe & Fittings LLC",
+          "debit": "0",
+          "credit": "5460.00"
+        }
+      ]
+    },
+    {
+      "reference": "FV-2605-201",
+      "date": "2026-05-07",
+      "type": "Purchase",
+      "party": "Falcon Valve & Sanitary LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Purchase Account",
+          "debit": "5240",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "262.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "0",
+          "credit": "5502.00"
+        }
+      ]
+    },
+    {
+      "reference": "OP-2605-102",
+      "date": "2026-05-18",
+      "type": "Purchase",
+      "party": "Oasis Pipe & Fittings LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Purchase Account",
+          "debit": "1890.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "94.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Oasis Pipe & Fittings LLC",
+          "debit": "0",
+          "credit": "1984.50"
+        }
+      ]
+    },
+    {
+      "reference": "FV-2605-202",
+      "date": "2026-05-25",
+      "type": "Purchase",
+      "party": "Falcon Valve & Sanitary LLC",
+      "mode": "item_invoice",
+      "entries": [
+        {
+          "ledger": "Purchase Account",
+          "debit": "1490",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "74.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "0",
+          "credit": "1564.50"
+        }
+      ]
+    },
+    {
+      "reference": "BL-2605-301",
+      "date": "2026-05-15",
+      "type": "Purchase",
+      "party": "Bayline Logistics LLC",
+      "mode": "accounting_invoice",
+      "entries": [
+        {
+          "ledger": "Freight & Delivery Expenses",
+          "debit": "600",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "30.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Bayline Logistics LLC",
+          "debit": "0",
+          "credit": "630.00"
+        }
+      ]
+    },
+    {
+      "reference": "TF-2605-401",
+      "date": "2026-05-16",
+      "type": "Purchase",
+      "party": "TechFlow Services LLC",
+      "mode": "accounting_invoice",
+      "entries": [
+        {
+          "ledger": "Repairs & Maintenance",
+          "debit": "1200",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "60.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "TechFlow Services LLC",
+          "debit": "0",
+          "credit": "1260.00"
+        }
+      ]
+    },
+    {
+      "reference": "TF-2605-402",
+      "date": "2026-05-26",
+      "type": "Purchase",
+      "party": "TechFlow Services LLC",
+      "mode": "as_voucher",
+      "entries": [
+        {
+          "ledger": "Repairs & Maintenance",
+          "debit": "250",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "12.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "TechFlow Services LLC",
+          "debit": "0",
+          "credit": "262.50"
+        }
+      ]
+    },
+    {
+      "reference": "BL-2605-302",
+      "date": "2026-05-29",
+      "type": "Purchase",
+      "party": "Bayline Logistics LLC",
+      "mode": "accounting_invoice",
+      "entries": [
+        {
+          "ledger": "Freight & Delivery Expenses",
+          "debit": "180",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "9.00",
+          "credit": "0"
+        },
+        {
+          "ledger": "Bayline Logistics LLC",
+          "debit": "0",
+          "credit": "189.00"
+        }
+      ]
+    },
+    {
+      "reference": "MC-SI-2605-007",
+      "date": "2026-05-28",
+      "type": "Sales",
+      "party": "North Quay Projects LLC",
+      "mode": "accounting_invoice",
+      "entries": [
+        {
+          "ledger": "North Quay Projects LLC",
+          "debit": "472.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Service Income",
+          "debit": "0",
+          "credit": "450"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "0",
+          "credit": "22.50"
+        }
+      ]
+    },
+    {
+      "reference": "MC-CN-2605-001",
+      "date": "2026-05-26",
+      "type": "Credit Note",
+      "party": "Palm Vista Maintenance LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Sales Returns",
+          "debit": "290",
+          "credit": "0"
+        },
+        {
+          "ledger": "Output VAT 5%",
+          "debit": "14.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Palm Vista Maintenance LLC",
+          "debit": "0",
+          "credit": "304.50"
+        }
+      ]
+    },
+    {
+      "reference": "FV-CN-2605-001",
+      "date": "2026-05-20",
+      "type": "Debit Note",
+      "party": "Falcon Valve & Sanitary LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "56.70",
+          "credit": "0"
+        },
+        {
+          "ledger": "Purchase Returns",
+          "debit": "0",
+          "credit": "54"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "0",
+          "credit": "2.70"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-001",
+      "date": "2026-05-03",
+      "type": "Receipt",
+      "party": "Harbor Build Facilities LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "5250",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbor Build Facilities LLC",
+          "debit": "0",
+          "credit": "5250"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-002",
+      "date": "2026-05-05",
+      "type": "Receipt",
+      "party": "Palm Vista Maintenance LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "3150",
+          "credit": "0"
+        },
+        {
+          "ledger": "Palm Vista Maintenance LLC",
+          "debit": "0",
+          "credit": "3150"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-003",
+      "date": "2026-05-14",
+      "type": "Receipt",
+      "party": "Creekside Mechanical LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "1134",
+          "credit": "0"
+        },
+        {
+          "ledger": "Creekside Mechanical LLC",
+          "debit": "0",
+          "credit": "1134"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-004",
+      "date": "2026-05-22",
+      "type": "Receipt",
+      "party": "Harbor Build Facilities LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "1000",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbor Build Facilities LLC",
+          "debit": "0",
+          "credit": "1000"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-005",
+      "date": "2026-05-24",
+      "type": "Receipt",
+      "party": "North Quay Projects LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "2000",
+          "credit": "0"
+        },
+        {
+          "ledger": "North Quay Projects LLC",
+          "debit": "0",
+          "credit": "2000"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-006",
+      "date": "2026-05-28",
+      "type": "Receipt",
+      "party": "Palm Vista Maintenance LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "3349.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Palm Vista Maintenance LLC",
+          "debit": "0",
+          "credit": "3349.50"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-007",
+      "date": "2026-05-29",
+      "type": "Receipt",
+      "party": "North Quay Projects LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "1507",
+          "credit": "0"
+        },
+        {
+          "ledger": "North Quay Projects LLC",
+          "debit": "0",
+          "credit": "1507"
+        }
+      ]
+    },
+    {
+      "reference": "RC-2605-008",
+      "date": "2026-05-30",
+      "type": "Receipt",
+      "party": "Creekside Mechanical LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Cash",
+          "debit": "200",
+          "credit": "0"
+        },
+        {
+          "ledger": "Creekside Mechanical LLC",
+          "debit": "0",
+          "credit": "200"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-001",
+      "date": "2026-05-02",
+      "type": "Payment",
+      "party": "Oasis Pipe & Fittings LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Oasis Pipe & Fittings LLC",
+          "debit": "4200",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "4200"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-002",
+      "date": "2026-05-06",
+      "type": "Payment",
+      "party": "Falcon Valve & Sanitary LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "2100",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "2100"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-003",
+      "date": "2026-05-13",
+      "type": "Payment",
+      "party": "Oasis Pipe & Fittings LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Oasis Pipe & Fittings LLC",
+          "debit": "3000",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "3000"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-004",
+      "date": "2026-05-18",
+      "type": "Payment",
+      "party": "Bayline Logistics LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Bayline Logistics LLC",
+          "debit": "630",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "630"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-005",
+      "date": "2026-05-22",
+      "type": "Payment",
+      "party": "Falcon Valve & Sanitary LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "5445.30",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "5445.30"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-006",
+      "date": "2026-05-23",
+      "type": "Payment",
+      "party": "TechFlow Services LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "TechFlow Services LLC",
+          "debit": "800",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "800"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-007",
+      "date": "2026-05-27",
+      "type": "Payment",
+      "party": "Oasis Pipe & Fittings LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Oasis Pipe & Fittings LLC",
+          "debit": "4444.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "4444.50"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-008",
+      "date": "2026-05-28",
+      "type": "Payment",
+      "party": "Falcon Valve & Sanitary LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Falcon Valve & Sanitary LLC",
+          "debit": "1000",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "1000"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-009",
+      "date": "2026-05-30",
+      "type": "Payment",
+      "party": "TechFlow Services LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "TechFlow Services LLC",
+          "debit": "262.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Cash",
+          "debit": "0",
+          "credit": "262.50"
+        }
+      ]
+    },
+    {
+      "reference": "PAY-2605-010",
+      "date": "2026-05-31",
+      "type": "Payment",
+      "party": "Bayline Logistics LLC",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Bayline Logistics LLC",
+          "debit": "189",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "189"
+        }
+      ]
+    },
+    {
+      "reference": "CV-2605-001",
+      "date": "2026-05-10",
+      "type": "Contra",
+      "party": "",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Cash",
+          "debit": "500",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "500"
+        }
+      ]
+    },
+    {
+      "reference": "HTB-FEE-2605",
+      "date": "2026-05-31",
+      "type": "Payment",
+      "party": "",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Bank Charges",
+          "debit": "50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Input VAT 5%",
+          "debit": "2.50",
+          "credit": "0"
+        },
+        {
+          "ledger": "Harbour Test Bank - MC-TEST-001",
+          "debit": "0",
+          "credit": "52.50"
+        }
+      ]
+    },
+    {
+      "reference": "JV-2605-001",
+      "date": "2026-05-31",
+      "type": "Journal",
+      "party": "",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Warehouse Rent Expense",
+          "debit": "1000",
+          "credit": "0"
+        },
+        {
+          "ledger": "Accrued Expenses",
+          "debit": "0",
+          "credit": "1000"
+        }
+      ]
+    },
+    {
+      "reference": "JV-2605-002",
+      "date": "2026-05-31",
+      "type": "Journal",
+      "party": "",
+      "mode": null,
+      "entries": [
+        {
+          "ledger": "Depreciation Expense",
+          "debit": "300",
+          "credit": "0"
+        },
+        {
+          "ledger": "Accumulated Depreciation",
+          "debit": "0",
+          "credit": "300"
+        }
+      ]
+    }
+  ],
+  "bills": {
+    "HB-APR-041": {
+      "party": "C01",
+      "gross": "5250",
+      "remaining": "0",
+      "date": "2026-04-24",
+      "kind": "sales"
+    },
+    "PV-APR-028": {
+      "party": "C02",
+      "gross": "3150",
+      "remaining": "0",
+      "date": "2026-04-24",
+      "kind": "sales"
+    },
+    "OP-APR-081": {
+      "party": "S01",
+      "gross": "4200",
+      "remaining": "0",
+      "date": "2026-04-24",
+      "kind": "purchase"
+    },
+    "FV-APR-063": {
+      "party": "S02",
+      "gross": "2100",
+      "remaining": "0",
+      "date": "2026-04-24",
+      "kind": "purchase"
+    },
+    "MC-SI-2605-001": {
+      "party": "C01",
+      "gross": "1585.50",
+      "remaining": "585.50",
+      "date": "2026-05-19",
+      "kind": "sales"
+    },
+    "MC-SI-2605-002": {
+      "party": "C02",
+      "gross": "2283.75",
+      "remaining": "0.00",
+      "date": "2026-05-08",
+      "kind": "sales"
+    },
+    "MC-SI-2605-003": {
+      "party": "C03",
+      "gross": "1134.00",
+      "remaining": "0.00",
+      "date": "2026-05-11",
+      "kind": "sales"
+    },
+    "MC-SI-2605-004": {
+      "party": "C04",
+      "gross": "3507.00",
+      "remaining": "0.00",
+      "date": "2026-05-21",
+      "kind": "sales"
+    },
+    "MC-SI-2605-005": {
+      "party": "C02",
+      "gross": "1370.25",
+      "remaining": "0.00",
+      "date": "2026-05-23",
+      "kind": "sales"
+    },
+    "MC-SI-2605-006": {
+      "party": "C03",
+      "gross": "551.25",
+      "remaining": "351.25",
+      "date": "2026-05-27",
+      "kind": "sales"
+    },
+    "OP-2605-101": {
+      "party": "S01",
+      "gross": "5460.00",
+      "remaining": "0.00",
+      "date": "2026-05-09",
+      "kind": "purchase"
+    },
+    "FV-2605-201": {
+      "party": "S02",
+      "gross": "5502.00",
+      "remaining": "0.00",
+      "date": "2026-05-07",
+      "kind": "purchase"
+    },
+    "OP-2605-102": {
+      "party": "S01",
+      "gross": "1984.50",
+      "remaining": "0.00",
+      "date": "2026-05-18",
+      "kind": "purchase"
+    },
+    "FV-2605-202": {
+      "party": "S02",
+      "gross": "1564.50",
+      "remaining": "564.50",
+      "date": "2026-05-25",
+      "kind": "purchase"
+    },
+    "BL-2605-301": {
+      "party": "S03",
+      "gross": "630.00",
+      "remaining": "0.00",
+      "date": "2026-05-15",
+      "kind": "purchase"
+    },
+    "TF-2605-401": {
+      "party": "S04",
+      "gross": "1260.00",
+      "remaining": "460.00",
+      "date": "2026-05-16",
+      "kind": "purchase"
+    },
+    "TF-2605-402": {
+      "party": "S04",
+      "gross": "262.50",
+      "remaining": "0.00",
+      "date": "2026-05-26",
+      "kind": "purchase"
+    },
+    "BL-2605-302": {
+      "party": "S03",
+      "gross": "189.00",
+      "remaining": "0.00",
+      "date": "2026-05-29",
+      "kind": "purchase"
+    },
+    "MC-SI-2605-007": {
+      "party": "C04",
+      "gross": "472.50",
+      "remaining": "472.50",
+      "date": "2026-05-28",
+      "kind": "sales"
+    }
+  },
+  "closing_stock": [
+    {
+      "sku": "BV15",
+      "godown": "Main Warehouse",
+      "quantity": "142",
+      "unit": "Pcs",
+      "cost": "18",
+      "value": "2556"
+    },
+    {
+      "sku": "CLAMP25",
+      "godown": "Main Warehouse",
+      "quantity": "450",
+      "unit": "Pcs",
+      "cost": "1.50",
+      "value": "675.00"
+    },
+    {
+      "sku": "ELB25",
+      "godown": "Main Warehouse",
+      "quantity": "290",
+      "unit": "Pcs",
+      "cost": "2",
+      "value": "580"
+    },
+    {
+      "sku": "ELB25",
+      "godown": "Secondary Store",
+      "quantity": "150",
+      "unit": "Pcs",
+      "cost": "2",
+      "value": "300"
+    },
+    {
+      "sku": "HOSE60",
+      "godown": "Main Warehouse",
+      "quantity": "150",
+      "unit": "Pcs",
+      "cost": "7",
+      "value": "1050"
+    },
+    {
+      "sku": "MIX01",
+      "godown": "Main Warehouse",
+      "quantity": "67",
+      "unit": "Pcs",
+      "cost": "95",
+      "value": "6365"
+    },
+    {
+      "sku": "PTFE10",
+      "godown": "Main Warehouse",
+      "quantity": "50",
+      "unit": "Box",
+      "cost": "20",
+      "value": "1000"
+    },
+    {
+      "sku": "PVC25",
+      "godown": "Main Warehouse",
+      "quantity": "500",
+      "unit": "Metre",
+      "cost": "8",
+      "value": "4000"
+    },
+    {
+      "sku": "PVC25",
+      "godown": "Secondary Store",
+      "quantity": "20",
+      "unit": "Metre",
+      "cost": "8",
+      "value": "160"
+    },
+    {
+      "sku": "TEE25",
+      "godown": "Main Warehouse",
+      "quantity": "250",
+      "unit": "Pcs",
+      "cost": "3",
+      "value": "750"
+    },
+    {
+      "sku": "TEE25",
+      "godown": "Secondary Store",
+      "quantity": "0",
+      "unit": "Pcs",
+      "cost": "3",
+      "value": "0"
+    }
+  ]
+}

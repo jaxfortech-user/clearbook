@@ -1,0 +1,188 @@
+"""Company inventory discovery and durable, explicitly approved master setup."""
+import copy
+import hashlib
+import json
+import time
+from datetime import date, datetime
+from fastapi import HTTPException
+from sqlalchemy import select
+from app.models.voucher import Voucher
+from app.models.tally_setup_job import TallySetupJob
+from app.services.linked_tally import TallyGateway, inventory_key, company_post_lock, xml_root, _unit_equivalent
+from app.services.trading_details import normalize_stock_items, require_xml_text
+from app.services.audit_service import log as audit_log
+from app.core.tally_routing import route_tally_xml
+
+async def refresh_company(db, client):
+    if not client.tally_company:
+        raise HTTPException(409, "Select the Tally company first")
+    catalog = await TallyGateway(client, client.tally_company, date.today(), date.today()).inventory_masters()
+    previous = client.tally_setup or {}
+    if previous.get("company_guid") and previous["company_guid"] != catalog["company_guid"]:
+        raise HTTPException(409, "The Tally company identity changed. Review and explicitly reconnect this company before continuing")
+    client.tally_setup = {**previous, "company_guid": catalog["company_guid"], "company": catalog["company"],
+        "status": "needs_review" if catalog.get("master_warnings") else ("inventory_empty" if not catalog["stock_items"] else "inventory_discovered"),
+        "checked_at": catalog["synced_at"], "catalog": catalog}
+    client.tally_last_sync = datetime.utcnow()
+    await db.commit()
+    return catalog
+
+async def requirements(db, client, catalog):
+    vouchers = (await db.execute(select(Voucher).where(Voucher.client_id == client.id,
+        Voucher.tenant_id == client.tenant_id, Voucher.status.in_(["draft", "pending_approval", "approved"]),
+        Voucher.invoice_subtype == "item_invoice"))).scalars().all()
+    masters = {inventory_key(item["name"]): item for item in catalog["stock_items"]}
+    maps = (client.tally_inventory_mappings or {}).get(catalog["company_guid"], {})
+    result = {}
+    for voucher in vouchers:
+        for item in normalize_stock_items(voucher.stock_items, voucher.voucher_type):
+            key = inventory_key(item["name"])
+            alias = maps.get("stock_items", {}).get(key)
+            target = alias.get("name") if isinstance(alias, dict) else alias
+            master = masters.get(inventory_key(target or item["name"]))
+            entry = result.setdefault((key, item["per"]), {"name": item["name"], "unit": item["per"],
+                "status": "matched" if master else "missing", "tally_name": master["name"] if master else None,
+                "voucher_ids": []})
+            entry["voucher_ids"].append(voucher.id)
+            if master and not _unit_equivalent(master["unit"], item["per"]):
+                entry["status"] = "unit_review"
+    return list(result.values())
+
+def job_dict(job):
+    return {"id": job.id, "company_guid": job.company_guid, "state": job.state,
+        "payload": job.payload, "progress": job.progress, "updated_at": job.updated_at.isoformat()}
+
+async def execute_master_job(db, client, job, actor):
+    from app.api.v1.tally import _create_unit_xml, _create_stock_item_xml
+    async with company_post_lock(client, client.tally_company):
+        catalog = await refresh_company(db, client)
+        if catalog["company_guid"] != job.company_guid:
+            raise HTTPException(409, "Setup operation belongs to a different Tally company")
+        progress = copy.deepcopy(job.progress or {})
+        job.state = "running"
+        await db.commit()
+        started = time.monotonic()
+        try:
+            for item in job.payload["items"]:
+                name, unit, parent = item["name"], item["unit"], item["parent_group"]
+                step_key = inventory_key(name)
+                step = progress.setdefault(step_key, {})
+                existing = next((row for row in catalog["stock_items"] if inventory_key(row["name"]) == step_key), None)
+                if step.get("state") == "verified":
+                    if not existing or inventory_key(existing.get("unit")) != inventory_key(unit) or inventory_key(existing.get("parent")) != inventory_key(parent) or bool(existing.get("batchwise", False)) != bool(item.get("batchwise", False)):
+                        raise ValueError(f"Previously verified master {name} changed; review it before resuming")
+                    continue
+                if time.monotonic() - started > 15:
+                    job.state = "pending"
+                    job.progress = copy.deepcopy(progress)
+                    await db.commit()
+                    return job_dict(job)
+                if not existing:
+                    if parent not in catalog["stock_groups"]:
+                        raise ValueError(f"Stock group '{parent}' is no longer available")
+                    if catalog.get("master_warnings"):
+                        raise ValueError("Some company masters could not be read. Refresh the complete catalog before creating masters")
+                    if not any(inventory_key(u) == inventory_key(unit) for u in catalog["units"]):
+                        step.update(state="creating_unit", unit=unit)
+                        job.progress = copy.deepcopy(progress)
+                        await db.commit()
+                        xml_root(await route_tally_xml(client, _create_unit_xml(client.tally_company, unit, item.get("decimal_places", 6))))
+                        catalog = await refresh_company(db, client)
+                        unit_node = await TallyGateway(client, client.tally_company, date.today(), date.today()).object("Unit", unit, ["Name", "DecimalPlaces"])
+                        from app.services.linked_tally import txt
+                        if txt(unit_node, "DECIMALPLACES") != str(item.get("decimal_places", 6)):
+                            raise ValueError(f"Tally did not verify the approved unit precision for {unit}")
+                        if not any(inventory_key(u) == inventory_key(unit) for u in catalog["units"]):
+                            raise ValueError(f"Tally did not verify unit '{unit}'. Refresh before resuming")
+                    if step.get("unit"):
+                        from app.services.linked_tally import txt
+                        unit_node = await TallyGateway(client, client.tally_company, date.today(), date.today()).object("Unit", unit, ["Name", "DecimalPlaces"])
+                        if txt(unit_node, "DECIMALPLACES") != str(item.get("decimal_places", 6)):
+                            raise ValueError(f"Unit {unit} differs from the approved precision; review before creating {name}")
+                    step.update(state="creating_item")
+                    job.progress = copy.deepcopy(progress)
+                    await db.commit()
+                    xml_root(await route_tally_xml(client, _create_stock_item_xml(client.tally_company, name, unit, parent, item.get("batchwise", False))))
+                    catalog = await refresh_company(db, client)
+                    existing = next((row for row in catalog["stock_items"] if inventory_key(row["name"]) == step_key), None)
+                if not existing or inventory_key(existing.get("unit")) != inventory_key(unit) or inventory_key(existing.get("parent")) != inventory_key(parent) or bool(existing.get("batchwise", False)) != bool(item.get("batchwise", False)):
+                    raise ValueError(f"Item '{name}' has not been verified with the approved unit and group. Review its Tally master")
+                step.update(state="verified", tally_name=existing["name"], unit=existing["unit"], parent_group=existing["parent"])
+                job.progress = copy.deepcopy(progress)
+                await db.commit()
+            job.state = "verified"
+            await audit_log(db, "client", client.id, "tally_setup_verified", tenant_id=client.tenant_id,
+                client_id=client.id, actor=actor, details={"job_id": job.id, "company_guid": job.company_guid, "items": progress})
+        except Exception as exc:
+            job.state = "needs_attention"
+            progress["error"] = str(exc)[:700]
+            job.progress = copy.deepcopy(progress)
+            await db.commit()
+            return job_dict(job)
+        progress.pop("error", None)
+        job.progress = copy.deepcopy(progress)
+        await db.commit()
+        return job_dict(job)
+
+async def create_master_job(db, client, company_guid, items, actor):
+    for row in items:
+        require_xml_text((row["name"], row["unit"], row["parent_group"]))
+    canonical = sorted(items, key=lambda row: inventory_key(row["name"]))
+    if len({inventory_key(row["name"]) for row in canonical}) != len(canonical):
+        raise HTTPException(422, "Review duplicate item names before creating the setup operation")
+    unit_precisions = {}
+    for row in canonical:
+        key = inventory_key(row["unit"])
+        precision = row.get("decimal_places", 6)
+        if key in unit_precisions and unit_precisions[key] != precision:
+            raise HTTPException(422, f"Choose one consistent precision for unit {row['unit']}")
+        unit_precisions[key] = precision
+    payload = {"items": canonical, "version": 1}
+    key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    # Serialize reservation and execution by the client row in the API, with the
+    # company advisory lock guarding actual Tally writes across clients.
+    job = (await db.execute(select(TallySetupJob).where(TallySetupJob.client_id == client.id,
+        TallySetupJob.company_guid == company_guid, TallySetupJob.request_key == key))).scalar_one_or_none()
+    if not job:
+        job = TallySetupJob(tenant_id=client.tenant_id, client_id=client.id,
+            company_guid=company_guid, request_key=key, state="prepared", payload=payload, progress={})
+        db.add(job)
+        await db.flush()
+        await audit_log(db, "client", client.id, "tally_setup_approved", client_id=client.id,
+            tenant_id=client.tenant_id, actor=actor, details={"job_id": job.id, "payload": payload, "company_guid": company_guid})
+        await db.commit()
+    return await execute_master_job(db, client, job, actor)
+
+
+async def accounting_issues(db, client, voucher):
+    """Collect party, ledger and cost-centre blockers before inventory posting."""
+    from app.models.party import Party
+    issues = []
+    if (voucher.voucher_type or "").lower() in ("sales", "purchase"):
+        party = (await db.execute(select(Party).where(Party.client_id == client.id,
+            Party.tenant_id == client.tenant_id, Party.name_key == inventory_key(voucher.party_name),
+            Party.sync_status == "verified", Party.synced_company == client.tally_company))).scalar_one_or_none()
+        if not party:
+            issues.append({"code": "party_unverified", "message": "Synchronize and verify the invoice party before posting"})
+    entries = voucher.approved_entries or voucher.ledger_entries or []
+    if isinstance(entries, str): entries = json.loads(entries)
+    stock = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
+    gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
+    try:
+        nodes = await gateway.collection("LedgerReadiness", "Ledger", ["Name"])
+        from app.services.linked_tally import txt
+        names = {inventory_key(txt(node, "NAME") or node.get("NAME", "")) for node in nodes}
+        required = {str(row.get("ledger_name") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
+        for name in sorted(required):
+            if inventory_key(name) not in names:
+                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' is missing. Review and push the approved company ledgers in Tally Settings"})
+        centres = {str(row.get("cost_centre") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
+        if centres:
+            nodes = await gateway.collection("CostCentreReadiness", "CostCentre", ["Name"])
+            names = {inventory_key(txt(node, "NAME") or node.get("NAME", "")) for node in nodes}
+            for name in sorted(centres):
+                if inventory_key(name) not in names:
+                    issues.append({"code": "cost_centre_missing", "message": f"Cost centre '{name}' needs company setup before posting"})
+    except Exception as exc:
+        issues.append({"code": "accounting_catalog_unverified", "message": f"Accounting masters could not be verified: {exc}"})
+    return issues

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, date
 from decimal import Decimal
-from sqlalchemy import String, DateTime, Date, Numeric, Boolean, ForeignKey, Text, Index, text
+from sqlalchemy import String, DateTime, Date, Numeric, Boolean, ForeignKey, Text, Index, text, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -21,6 +21,7 @@ class BankReconciliation(Base):
     statement_balance: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=0)
     closing_balance: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=0)
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft / in_progress / completed
+    reconciling_items: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     notes: Mapped[str] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -32,9 +33,10 @@ class BankReconciliation(Base):
 
 class BankTransaction(Base):
     __tablename__ = "bank_transactions"
-    __table_args__ = (Index("uq_bank_matched_voucher", "suggested_voucher_id", unique=True, postgresql_where=text("is_matched = true AND suggested_voucher_id IS NOT NULL")),)
+    __table_args__ = (Index("uq_bank_matched_voucher_account", "suggested_voucher_id", "bank_account", unique=True, postgresql_where=text("is_matched = true AND suggested_voucher_id IS NOT NULL")),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    bank_account: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     reconciliation_id: Mapped[str] = mapped_column(String(36), ForeignKey("bank_reconciliations.id", ondelete="CASCADE"), nullable=False, index=True)
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     transaction_date: Mapped[date] = mapped_column(Date, nullable=False)

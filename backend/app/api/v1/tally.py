@@ -17,7 +17,9 @@ from app.models.tenant import Tenant
 from app.models.tally_connector import TallyConnector
 from app.core.tally_tunnel import tunnel_manager
 
-router = APIRouter()
+from app.core.tally_access import tally_access
+
+router = APIRouter(dependencies=[Depends(tally_access)])
 
 # Standard ledgers seeded into Clearbook's DB when a Tally company is first configured.
 # These are also pushed to TallyPrime by the /tally-masters/push-standard endpoint.
@@ -104,7 +106,6 @@ async def get_tally_settings(client_id: str, db: AsyncSession = Depends(get_db))
         "tally_connector_status": client.tally_connector_status or "not_installed",
         "connector_id": client.connector_id,
         "connector_name": connector.name if connector else None,
-        "connector_api_key": connector.api_key if connector else "",
     }
 
 
@@ -120,6 +121,7 @@ async def update_tally_settings(
         raise HTTPException(status_code=404, detail="Client not found")
 
     had_company = bool(client.tally_company)
+    old_connection = (client.tally_company, client.connector_id, client.tally_host, client.tally_port)
     if payload.tally_host is not None:
         client.tally_host = payload.tally_host
     if payload.tally_port is not None:
@@ -145,6 +147,9 @@ async def update_tally_settings(
                 connector.status if tunnel_manager.is_connected(connector.id) else "offline"
             )
 
+    if old_connection != (client.tally_company, client.connector_id, client.tally_host, client.tally_port):
+        client.tally_setup = {}
+        client.tally_last_sync = None
     await db.commit()
     await db.refresh(client)
 
@@ -164,23 +169,24 @@ async def test_tally_connection(client_id: str, db: AsyncSession = Depends(get_d
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
 
-    xml = """<ENVELOPE><HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
-<BODY><EXPORTDATA><REQUESTDESC><REPORTNAME>List of Companies</REPORTNAME>
-</REQUESTDESC></EXPORTDATA></BODY></ENVELOPE>"""
-
+    from app.services.company_setup import refresh_company
     try:
-        response = await route_tally_xml(client, xml)
-        return {"connected": True, "message": "Connected to Tally successfully.", "bytes": len(response)}
-    except ConnectionError as e:
-        return {"connected": False, "error": str(e)}
-    except Exception as e:
-        return {"connected": False, "error": f"Tally unreachable: {str(e)}"}
+        catalog = await refresh_company(db, client)
+        return {"connected": True, "message": f"Verified Tally company: {catalog['company']}",
+                "company_guid": catalog["company_guid"], "setup": client.tally_setup}
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(503, str(exc))
 
 
 # ── Legacy direct test (dev only) ────────────────────────────────────────────
 
 @router.post("/test-connection")
 def test_tally_connection_direct(config: TallyConfig):
+    from app.core.config import settings
+    if not settings.DEBUG:
+        raise HTTPException(403, "Use the saved client connector in production")
+
     xml = """<ENVELOPE><HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
 <BODY><EXPORTDATA><REQUESTDESC><REPORTNAME>List of Companies</REPORTNAME>
 </REQUESTDESC></EXPORTDATA></BODY></ENVELOPE>"""
@@ -193,6 +199,10 @@ def test_tally_connection_direct(config: TallyConfig):
 
 @router.post("/companies")
 def list_tally_companies(config: TallyConfig):
+    from app.core.config import settings
+    if not settings.DEBUG:
+        raise HTTPException(403, "Use the saved client connector in production")
+
     xml = """<ENVELOPE><HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
 <BODY><EXPORTDATA><REQUESTDESC><REPORTNAME>List of Companies</REPORTNAME>
 <STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
@@ -226,38 +236,7 @@ class VoucherRequest(BaseModel):
 
 @router.post("/voucher")
 async def post_voucher(payload: VoucherRequest, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Client).where(Client.id == payload.client_id))
-    client = result.scalar_one_or_none()
-    if not client:
-        raise HTTPException(status_code=404, detail="Client not found")
-
-    entries = [e.dict() for e in payload.entries]
-
-    if payload.auto_create_ledgers:
-        try:
-            created = _ensure_ledgers_exist_async_wrapper(
-                payload.company, client, entries, payload.voucher_type
-            )
-        except RuntimeError as e:
-            raise HTTPException(status_code=422, detail=str(e))
-
-    xml = _build_voucher_xml(
-        payload.company, payload.voucher_type,
-        payload.date, payload.narration, entries
-    )
-
-    try:
-        response = await route_tally_xml(client, xml)
-        voucher_number = _extract_voucher_number(response)
-        return {
-            "success": True,
-            "voucher_number": voucher_number,
-            "tally_response_bytes": len(response),
-        }
-    except ConnectionError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    raise HTTPException(410, "Use the saved voucher approval and posting workflow")
 
 
 # ── XML helpers (unchanged from your original) ───────────────────────────────
@@ -631,7 +610,7 @@ def _create_ledger_xml(company: str, ledger_name: str, under_group: str,
 </ENVELOPE>"""
 
 
-def _create_stock_item_xml(company: str, item_name: str, uom: str = "Nos", parent: str = "Clearbook Stock") -> str:
+def _create_stock_item_xml(company: str, item_name: str, uom: str, parent: str, batchwise: bool = False) -> str:
     return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
   <BODY><IMPORTDATA>
@@ -645,6 +624,7 @@ def _create_stock_item_xml(company: str, item_name: str, uom: str = "Nos", paren
           <NAME>{_xml_escape(item_name)}</NAME>
           <PARENT>{_xml_escape(parent)}</PARENT>
           <BASEUNITS>{_xml_escape(uom)}</BASEUNITS>
+          <ISBATCHWISEON>{"Yes" if batchwise else "No"}</ISBATCHWISEON>
         </STOCKITEM>
       </TALLYMESSAGE>
     </REQUESTDATA>
@@ -671,7 +651,7 @@ def _create_stock_group_xml(company: str, group_name: str) -> str:
 </ENVELOPE>"""
 
 
-def _create_unit_xml(company: str, unit_name: str) -> str:
+def _create_unit_xml(company: str, unit_name: str, decimal_places: int = 6) -> str:
     return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
   <BODY><IMPORTDATA>
@@ -684,6 +664,7 @@ def _create_unit_xml(company: str, unit_name: str) -> str:
         <UNIT NAME="{_xml_escape(unit_name)}" ACTION="Create">
           <NAME>{_xml_escape(unit_name)}</NAME>
           <ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>
+          <DECIMALPLACES>{decimal_places}</DECIMALPLACES>
         </UNIT>
       </TALLYMESSAGE>
     </REQUESTDATA>
@@ -691,59 +672,9 @@ def _create_unit_xml(company: str, unit_name: str) -> str:
 </ENVELOPE>"""
 
 
-async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items) -> tuple[list, list]:
-    """Auto-create missing stock items in Tally before posting an item invoice.
-    Returns (created, failed) — if any items failed, caller should fall back to accounting voucher."""
-    from app.core.tally_routing import route_tally_xml
-    created, failed = [], []
-    try:
-        _grp_reply = await route_tally_xml(client_obj, _create_stock_group_xml(company, "Clearbook Stock"))
-        pass
-    except Exception as _e:
-        pass
-    for _u in sorted({(i.get("per") or i.get("unit") or "Nos") for i in stock_items if (i.get("name") or "").strip()}):
-        try:
-            _unit_reply = await route_tally_xml(client_obj, _create_unit_xml(company, _u))
-            pass
-        except Exception as _e:
-            pass
-    for item in stock_items:
-        item_name = (item.get("name") or "").strip()
-        if not item_name:
-            continue
-        uom = item.get("per") or item.get("unit") or "Nos"
-        xml = _create_stock_item_xml(company, item_name, uom)
-        pass
-        try:
-            response = await route_tally_xml(client_obj, xml)
-            pass
-            if "already exists" in response.lower():
-                created.append(item_name)
-                continue
-            if "LINEERROR" in response or "IMPORTERROR" in response:
-                # Could mean item already exists (Tally returns ALTERED) or group missing
-                # Check if ALTERED > 0 (item exists, that's fine)
-                try:
-                    root = ET.fromstring(response)
-                    altered_el = root.find(".//ALTERED")
-                    if altered_el is not None and altered_el.text and int(altered_el.text) > 0:
-                        created.append(item_name)  # already existed
-                        continue
-                except Exception:
-                    pass
-                failed.append(item_name)
-                continue
-            root = ET.fromstring(response)
-            created_el = root.find(".//CREATED")
-            _altered_el = root.find(".//ALTERED")
-            _already = _altered_el is not None and _altered_el.text and int(_altered_el.text) > 0
-            if (created_el is not None and created_el.text and int(created_el.text) > 0) or _already:
-                created.append(item_name)
-            else:
-                failed.append(item_name)
-        except Exception:
-            failed.append(item_name)
-    return created, failed
+async def _ensure_stock_items_via_tunnel(company, client_obj, stock_items):
+    """Compatibility guard: posting cannot create inventory masters."""
+    raise RuntimeError("Prepare and verify inventory through company Tally Setup before posting")
 
 
 def _ensure_ledgers_exist_async_wrapper(company, client, entries, voucher_type):

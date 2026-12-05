@@ -36,27 +36,13 @@ interface Vat201Report {
   }>;
 }
 
-const BOX_ORDER = [
-  { box: "1a", section: "Output" },
-  { box: "1b", section: "Output" },
-  { box: "2a", section: "Output" },
-  { box: "2b", section: "Output" },
-  { box: "3a", section: "Output" },
-  { box: "3b", section: "Output" },
-  { box: "4a", section: "Output" },
-  { box: "4b", section: "Output" },
-  { box: "5",  section: "Output" },
-  { box: "6",  section: "Output", total: true },
-  { box: "7",  section: "Output", total: true },
-  { box: "8",  section: "Input" },
-  { box: "9a", section: "Input" },
-  { box: "9b", section: "Input" },
-  { box: "10a", section: "Input" },
-  { box: "10b", section: "Input" },
-  { box: "11", section: "Input", total: true },
-  { box: "12", section: "Input", total: true },
-  { box: "13", section: "Net" },
-  { box: "14", section: "Net", highlight: true },
+const BOX_ORDER: {box:string;section:string;total?:boolean;highlight?:boolean}[] = [
+  ...["Abu Dhabi","Dubai","Sharjah","Ajman","Umm Al Quwain","Ras Al Khaimah","Fujairah"].flatMap(name=>[{box:`1_${name}_amount`,section:"Output"},{box:`1_${name}_vat`,section:"Output"}]),
+  ...[1,2,3,4,5,6,7].flatMap(n=>[{box:`${n}_amount`,section:"Output"},...([4,5].includes(n)?[]:[{box:`${n}_vat`,section:"Output"}])]),
+  {box:"8",section:"Output",total:true},
+  ...[9,10].flatMap(n=>[{box:`${n}_amount`,section:"Input"},{box:`${n}_vat`,section:"Input"}]),
+  {box:"11",section:"Input",total:true},{box:"12",section:"Net",total:true},
+  {box:"13",section:"Net",total:true},{box:"14",section:"Net",highlight:true},
 ];
 
 export default function Vat201Page() {
@@ -81,7 +67,7 @@ export default function Vat201Page() {
     setError(null);
     setReport(null);
     try {
-      const token = localStorage.getItem("access_token");
+      const token = localStorage.getItem("clearbook_token");
       const res = await fetch(
         `${API}/reports/vat201?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`,
         { headers: { Authorization: `Bearer ${token}` } }

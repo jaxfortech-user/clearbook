@@ -1,0 +1,47 @@
+"use client";
+import { useEffect, useState } from "react";
+import { api, uploadDocument } from "@/lib/api";
+import { parseInventoryImport } from "@/lib/inventory-import";
+
+export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { periodId:string; clientId:string; start:string; end:string; onChange?:()=>void }) {
+  const [data,setData]=useState<any>(null), [error,setError]=useState(""), [busy,setBusy]=useState(false);
+  const [from,setFrom]=useState(start), [to,setTo]=useState(end);
+  const [input,setInput]=useState(""), [output,setOutput]=useState(""), [note,setNote]=useState("");
+  const [rules,setRules]=useState<any[]>([]), [ack,setAck]=useState(""), [ackDoc,setAckDoc]=useState("");
+  const root=`/api/v1/periods/${periodId}`;
+  useEffect(()=>{ let active=true; api.get<any>(root+"/vat").then(async d=>{
+    if(!active)return; setData(d); const c=d.evidence?.configuration;
+    if(c){setFrom(c.return_start);setTo(c.return_end);setInput(c.input_ledger);setOutput(c.output_ledger);setNote(c.review_note);setRules(c.mappings);}
+    else {
+      const company=await api.get<any>(`/api/v1/clients/${clientId}/tally-setup`);
+      const saved=company.setup?.vat_configuration;
+      if(active && saved?.company_guid===company.setup?.company_guid){setInput(saved.input_ledger);setOutput(saved.output_ledger);setRules(saved.mappings);}
+    }
+  }).catch(e=>{if(active)setError(e.message);}); return()=>{active=false;}; },[root,clientId]);
+  async function act(work:()=>Promise<void>){setBusy(true);setError("");try{await work();onChange?.();}catch(e){setError(e instanceof Error?e.message:"VAT workpaper failed");}finally{setBusy(false);}}
+  return <section style={{padding:16,background:"#fff",border:"1px solid #cbd5e1",marginTop:12}}>
+    <h3>VAT return workpaper · {data?.status || "Loading"}</h3>
+    <p>Use the complete configured tax period. Accounting months must be signed off before a different CA approves this return. Submission is recorded only with the external filing acknowledgement.</p>
+    {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
+    <fieldset disabled={busy||data?.status==="SUBMITTED"} style={{display:"grid",gap:10}}>
+      <label>Return starts <input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
+      <label>Return ends <input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
+      <label>Input VAT control ledger <input value={input} onChange={e=>setInput(e.target.value)}/></label>
+      <label>Output VAT control ledger <input value={output} onChange={e=>setOutput(e.target.value)}/></label>
+      <label>Reviewed classification CSV <input type="file" accept=".csv" onChange={e=>{const f=e.target.files?.[0];if(f)void act(async()=>{setRules(parseInventoryImport(await f.text()).map(r=>({...r,box:Number(r.box)})));});}}/></label>
+      <p>Columns: ledger_name,box,field,emirate. Box 1 needs the reviewed reporting emirate. Optional voucher_id restricts a rule to one source; optional normal_balance is debit or credit for reviewed reverse-charge classifications. Field is amount or vat. Use box 0 to explicitly exclude party, cash and other non-tax entries. Editable boxes are 1–7 and 9–10. Totals are calculated.</p>
+      {rules.length>0&&<details><summary>Review {rules.length} ledger classifications</summary><table><tbody>{rules.map((r,i)=><tr key={i}><td>{r.ledger_name}</td><td>Box {r.box}</td><td>{r.field}</td></tr>)}</tbody></table></details>}
+      <label>CA preparation note <textarea value={note} onChange={e=>setNote(e.target.value)}/></label>
+      <button onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare and reconcile workpaper</button>
+      <button disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve as separate CA reviewer</button>
+    </fieldset>
+    {data?.boxes&&<table style={{width:"100%",marginTop:12}}><thead><tr><th>VAT box</th><th>Amount AED</th><th>VAT AED</th></tr></thead><tbody>{[1,2,3,4,5,6,7,9,10,11,12].map(n=><tr key={n}><td>Box {n}{n===11?" — total inputs":n===12?" — total due tax":""}</td><td>{data.boxes[`box${n}`]?.amount?.toFixed(2)}</td><td>{data.boxes[`box${n}`]?.vat?.toFixed(2)}</td></tr>)}</tbody></table>}
+    {data?.emirates && Object.keys(data.emirates).length>0 && <details><summary>Standard-rated supplies by reporting emirate</summary>{Object.entries(data.emirates).map(([key,value])=><p key={key}>{key.replaceAll("_"," ")}: {String(value)}</p>)}</details>}
+    {data?.boxes&&<p>Total output VAT: {data.boxes.box8_total_output_vat?.toFixed(2)} · Recoverable VAT: {data.boxes.box13_total_input_vat?.toFixed(2)} · Net VAT: {data.boxes.box14_net_vat_due?.toFixed(2)}</p>}
+    {data?.status==="APPROVED"&&<fieldset disabled={busy}>
+      <label>EmaraTax submission reference <input value={ack} onChange={e=>setAck(e.target.value)}/></label>
+      <label>Filing acknowledgement <input type="file" onChange={e=>{const f=e.target.files?.[0];if(f)void act(async()=>setAckDoc((await uploadDocument(f,clientId)).id));}}/></label>
+      <button disabled={!ack.trim()||!ackDoc} onClick={()=>void act(async()=>{await api.post(root+"/ack",{emaratax_ref:ack,ack_document_id:ackDoc});setData(await api.get(root+"/vat"));})}>Record verified filing evidence</button>
+    </fieldset>}
+  </section>;
+}

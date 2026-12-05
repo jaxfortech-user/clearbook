@@ -1,3 +1,5 @@
+from app.core.deps import get_current_user
+from fastapi import HTTPException
 """
 WebSocket endpoint for the Tally Connector agent.
 
@@ -123,7 +125,15 @@ async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
 # ── Status endpoint (frontend status dot) ─────────────────────────────────────
 
 @router.get("/ws/connector-status/{client_id}")
-async def connector_status(client_id: str, db: AsyncSession = Depends(get_db)):
+async def connector_status(client_id: str, db: AsyncSession = Depends(get_db),
+                           user=Depends(get_current_user)):
+    from app.models.client import Client
+    from app.core.deps import tenant_filter
+    query = select(Client).where(Client.id == client_id)
+    if tenant_filter(user):
+        query = query.where(Client.tenant_id == tenant_filter(user))
+    if (await db.execute(query)).scalar_one_or_none() is None:
+        raise HTTPException(404, "Client not found")
     """Live status of the connector assigned to this client."""
     result = await db.execute(select(Client).where(Client.id == client_id))
     client = result.scalar_one_or_none()

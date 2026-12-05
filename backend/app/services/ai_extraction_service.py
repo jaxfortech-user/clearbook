@@ -12,7 +12,7 @@ EXTRACTION_PROMPT = """You are a precise UAE accounting document extractor. Alwa
 
 Extract structured data from this document. Return a JSON object with ALL of these fields (use null if not found):
 {
-    "document_type": "purchase_invoice|sales_invoice|receipt|payment_voucher|contra_voucher|journal_voucher|bank_statement|purchase_order|credit_note|debit_note|petty_cash|delivery_note|other",
+    "document_type": "purchase_invoice|sales_invoice|receipt|payment_voucher|contra_voucher|journal_voucher|bank_statement|purchase_order|credit_note|debit_note|petty_cash|delivery_note|receipt_note|other",
     "invoice_subtype": "item_invoice|accounting_invoice",
     "is_handwritten": false,
     "language": "english|arabic|mixed",
@@ -36,6 +36,7 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "invoice_date": "same as document_date for compatibility",
     "due_date": "YYYY-MM-DD or null",
     "delivery_note_number": "string or null",
+    "receipt_note_number": "purchase goods-receipt/GRN number, or null (not a payment receipt)",
     "related_invoice_number": "the invoice/bill number this delivery note explicitly relates to, or null",
     "dispatch_doc_no": "dispatch document number on a delivery note, or null",
     "dispatched_through": "transport method on a delivery note, or null",
@@ -99,6 +100,7 @@ RULES:
   - contra_voucher: a bank-to-cash or cash-to-bank transfer within the same entity (shows "Contra Voucher", "Cash Withdrawal", "Cash Deposit")
   - journal_voucher: an internal accounting entry (depreciation, write-offs, provisions, adjustments; shows "Journal Voucher", "JV")
   - petty_cash: small cash expense reimbursement
+  - receipt_note: a goods-receipt/GRN document listing goods actually received; capture receipt_note_number and received quantities; not a payment receipt
   - delivery_note: a dispatch/delivery document listing goods and delivered quantities; capture its own goods quantities and any related invoice number
 - invoice_subtype: use "item_invoice" if the invoice has physical goods with quantity/rate/unit columns;
   use "accounting_invoice" if it's a service or single-amount billing (no stock items)
@@ -106,8 +108,8 @@ RULES:
 - overall_confidence: weighted average 0.0-1.0 (be honest - penalise blurry, handwritten, partial docs)
 - For Arabic handwriting, overall_confidence should rarely exceed 0.75
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
-- On a delivery_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
-- On a delivery_note, extract related_invoice_number only when explicitly printed. For each goods line, extract its godown and batch when explicitly printed; use the document-level godown/batch only when clearly applying to all goods lines. Never infer quantities, godowns or batches
+- On a delivery_note or receipt_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
+- On a delivery_note or receipt_note, extract related_invoice_number only when explicitly printed. For each goods line, extract its godown and batch when explicitly printed; use the document-level godown/batch only when clearly applying to all goods lines. Never infer quantities, godowns or batches
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
 - vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here. For a CREDIT NOTE, vendor_name is the company that ISSUED the document (the letterhead or header at the top of the page), and buyer_name is the party it is addressed to (under Party, Bill to or Customer).
@@ -203,10 +205,13 @@ def _extract_once(file_path: str) -> dict:
     ext = Path(file_path).suffix.lower()
 
     if ext == ".pdf":
-        pages = _pdf_to_images(file_path, max_pages=4)
-        if len(pages) == 1:
-            return extract_from_image_with_vision(pages[0][0], pages[0][1])
-        return _extract_from_multi_page_pdf(pages)
+        pages = _pdf_to_images(file_path)
+        if not pages:
+            raise ValueError("The PDF contains no readable pages")
+        result = (extract_from_image_with_vision(pages[0][0], pages[0][1])
+                  if len(pages) == 1 else _extract_from_multi_page_pdf(pages))
+        result["extraction_coverage"] = {"total_pages": len(pages), "processed_pages": len(pages), "complete": True}
+        return result
 
     mime_map = {
         ".jpg": "image/jpeg",
@@ -220,9 +225,9 @@ def _extract_once(file_path: str) -> dict:
     return extract_from_image_with_vision(image_bytes, mime_type)
 
 
-def _extract_from_multi_page_pdf(pages: list[tuple[bytes, str]]) -> dict:
+def _extract_from_multi_page_pdf(pages: list[tuple[bytes, str]], prompt: str = EXTRACTION_PROMPT) -> dict:
     """Send all pages of a PDF to GPT-4o Vision in a single call."""
-    content = [{"type": "text", "text": EXTRACTION_PROMPT + "\n\nThis document has multiple pages. Extract from ALL pages combined."}]
+    content = [{"type": "text", "text": prompt + "\n\nThis document has multiple pages. Extract from ALL pages combined."}]
     for i, (image_bytes, mime_type) in enumerate(pages):
         image_b64 = base64.b64encode(image_bytes).decode("utf-8")
         content.append({"type": "text", "text": f"Page {i + 1}:"})
@@ -240,7 +245,7 @@ def _extract_from_multi_page_pdf(pages: list[tuple[bytes, str]]) -> dict:
     return json.loads(response.choices[0].message.content)
 
 
-def _pdf_to_images(pdf_path: str, max_pages: int = 4) -> list[tuple[bytes, str]]:
+def _pdf_to_images(pdf_path: str, max_pages: int | None = None) -> list[tuple[bytes, str]]:
     """
     Convert up to max_pages pages of a PDF to PNG images.
     Returns a list of (image_bytes, mime_type) tuples.
@@ -249,9 +254,12 @@ def _pdf_to_images(pdf_path: str, max_pages: int = 4) -> list[tuple[bytes, str]]
     try:
         import fitz  # pymupdf
         doc = fitz.open(pdf_path)
+        if len(doc) > 80 or (max_pages is not None and len(doc) > max_pages):
+            doc.close()
+            raise ValueError("PDF page limit would omit pages. Split it into complete documents; no pages were processed.")
         results = []
         mat = fitz.Matrix(2.0, 2.0)
-        for i in range(min(max_pages, len(doc))):
+        for i in range(len(doc)):
             pix = doc[i].get_pixmap(matrix=mat)
             results.append((pix.tobytes("png"), "image/png"))
         doc.close()
@@ -263,8 +271,11 @@ def _pdf_to_images(pdf_path: str, max_pages: int = 4) -> list[tuple[bytes, str]]
 
     # --- Attempt 2: pdf2image (pip install pdf2image + poppler) ---
     try:
-        from pdf2image import convert_from_path
-        images = convert_from_path(pdf_path, first_page=1, last_page=max_pages, dpi=200)
+        from pdf2image import convert_from_path, pdfinfo_from_path
+        count = int(pdfinfo_from_path(pdf_path)["Pages"])
+        if count > 80 or (max_pages is not None and count > max_pages):
+            raise ValueError("PDF page limit would omit pages. Split into complete documents; no pages were processed.")
+        images = convert_from_path(pdf_path, first_page=1, last_page=count, dpi=200)
         results = []
         for img in images:
             buf = io.BytesIO()
@@ -734,7 +745,10 @@ def extract_bank_statement(file_path: str) -> dict:
 
     # PDF or image Ã¢â‚¬â€ use Vision API
     if ext == ".pdf":
-        image_bytes, mime_type = _pdf_to_image(file_path)
+        pages = _pdf_to_images(file_path)
+        result = _extract_from_multi_page_pdf(pages, _BANK_STATEMENT_PROMPT)
+        result["extraction_coverage"] = {"total_pages":len(pages), "processed_pages":len(pages), "complete":True}
+        return result
     else:
         mime_map = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
         mime_type = mime_map.get(ext, "image/jpeg")

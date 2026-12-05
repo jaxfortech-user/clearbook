@@ -65,8 +65,26 @@ def process_document(document_id: str, s3_key: str):
             doc.extracted_data = extracted
             doc.confidence_score = confidence
             doc.document_type = extracted.get("document_type")
-            doc.status = "extracted" if confidence >= CONFIDENCE_THRESHOLD else "review_required"
+            doc.status = "extracted" if confidence >= CONFIDENCE_THRESHOLD else "needs_review"
             db.commit()
+            import asyncio
+            async def reconcile():
+                from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+                from sqlalchemy.pool import NullPool
+                from app.services.document_reconciliation import reconcile_source_note
+                # This synchronous worker creates a short-lived loop per task.
+                # Do not reuse pooled asyncpg connections across those loops.
+                task_engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+                try:
+                    async with async_sessionmaker(task_engine, expire_on_commit=False)() as async_db:
+                        fresh = (await async_db.execute(select(Document).where(Document.id == document_id))).scalar_one()
+                        await reconcile_source_note(async_db, fresh)
+                finally:
+                    await task_engine.dispose()
+            try:
+                asyncio.run(reconcile())
+            except Exception as exc:
+                print(f"Source-note reconciliation needs retry: {exc}")
             print(f"Document {document_id} processed. Status: {doc.status}, Confidence: {confidence}%")
 
         except Exception as e:

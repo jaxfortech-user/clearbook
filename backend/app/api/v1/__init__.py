@@ -1,4 +1,5 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from app.core.deps import get_current_user
 from app.api.v1.clients import router as clients_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.vouchers import router as vouchers_router
@@ -20,27 +21,36 @@ from app.api.v1.logistics import router as logistics_router
 from app.api.v1.parties import router as parties_router
 
 api_router = APIRouter(prefix="/api/v1")
-api_router.include_router(parties_router, prefix="/parties", tags=["parties"])
+
+
+def include_business_router(router, **kwargs):
+    # Public login and connector websocket are the only exceptions below.
+    api_router.include_router(router, dependencies=[Depends(get_current_user)], **kwargs)
+
+include_business_router(parties_router, prefix="/parties", tags=["parties"])
 api_router.include_router(auth_router)
-api_router.include_router(clients_router)
-api_router.include_router(documents_router,     prefix="/documents",           tags=["documents"])
-api_router.include_router(vouchers_router,      prefix="/vouchers",            tags=["vouchers"])
-api_router.include_router(chat_router,          prefix="/chat",                tags=["chat"])
-api_router.include_router(tally_router,         prefix="/tally",               tags=["tally"])
+include_business_router(clients_router)
+include_business_router(documents_router,     prefix="/documents",           tags=["documents"])
+include_business_router(vouchers_router,      prefix="/vouchers",            tags=["vouchers"])
+include_business_router(chat_router,          prefix="/chat",                tags=["chat"])
+include_business_router(tally_router,         prefix="/tally",               tags=["tally"])
 api_router.include_router(tally_ws_router,      prefix="/tally",               tags=["tally-ws"])   # NEW
-api_router.include_router(connector_key_router, prefix="/connector",           tags=["connector"])  # NEW
+include_business_router(connector_key_router, prefix="/connector",           tags=["connector"])  # NEW
 from app.api.v1.tally_queue_api import router as tally_queue_router
-api_router.include_router(tally_queue_router,     prefix="/tally-queue",         tags=["tally-queue"])
-api_router.include_router(dashboard_router,     prefix="/dashboard",           tags=["dashboard"])
-api_router.include_router(reports_router,       prefix="/reports",             tags=["reports"])
-api_router.include_router(bank_rec_router,      prefix="/bank-reconciliation", tags=["bank-reconciliation"])
-api_router.include_router(checklist_router,     prefix="/checklist",           tags=["checklists"])
-api_router.include_router(tenants_router,       prefix="/tenants",             tags=["tenants"])
-api_router.include_router(ledgers_router,       prefix="/ledgers",             tags=["ledgers"])
+include_business_router(tally_queue_router,     prefix="/tally-queue",         tags=["tally-queue"])
+include_business_router(dashboard_router,     prefix="/dashboard",           tags=["dashboard"])
+include_business_router(reports_router,       prefix="/reports",             tags=["reports"])
+include_business_router(bank_rec_router,      prefix="/bank-reconciliation", tags=["bank-reconciliation"])
+include_business_router(checklist_router,     prefix="/checklist",           tags=["checklists"])
+include_business_router(tenants_router,       prefix="/tenants",             tags=["tenants"])
+include_business_router(ledgers_router,       prefix="/ledgers",             tags=["ledgers"])
 # ── Periods — 6-phase CA monthly workflow ─────────────────────────────────────
-api_router.include_router(
+include_business_router(
     periods_router, prefix="/periods", tags=["periods"]
 )
-api_router.include_router(tally_masters_router, prefix="/tally-masters", tags=["tally-masters"])
-api_router.include_router(opening_balances_router, prefix="/clients", tags=["opening-balances"])
-api_router.include_router(logistics_router, prefix="/logistics", tags=["logistics"])
+include_business_router(tally_masters_router, prefix="/tally-masters", tags=["tally-masters"])
+include_business_router(opening_balances_router, prefix="/clients", tags=["opening-balances"])
+include_business_router(logistics_router, prefix="/logistics", tags=["logistics"])
+
+from app.api.v1.company_setup import router as company_setup_router
+include_business_router(company_setup_router, prefix="/clients", tags=["company-setup"])

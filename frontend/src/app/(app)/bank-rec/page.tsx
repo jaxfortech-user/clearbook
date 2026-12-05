@@ -1,8 +1,9 @@
 "use client";
+import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
-import { getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
+import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
 import { Upload, CheckCircle, AlertCircle, ChevronDown, Link2, Unlink } from "lucide-react";
 
 function fmt(n: number) {
@@ -30,13 +31,17 @@ export default function BankRecPage() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [matchingId, setMatchingId] = useState<string | null>(null);
+  const [matchReason,setMatchReason]=useState<Record<string,string>>({});
   const [matchInput, setMatchInput] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
+  const [bankAccounts,setBankAccounts]=useState<string[]>([]);
+  const [bankLedger,setBankLedger]=useState("");
   const [history, setHistory] = useState<Array<{ id: string; period_start: string; period_end: string; bank_account: string; status: string }>>([]);
 
   useEffect(() => {
     let active = true;
-    setRec(null); setHistory([]); setUploadError(null);
+    setRec(null); setHistory([]); setUploadError(null);setBankAccounts([]);setBankLedger("");
+    if(clientId) api.get<{accounts:string[]}>(`/api/v1/clients/${clientId}/tally-setup/bank-accounts`).then(data=>{if(active)setBankAccounts(data.accounts);}).catch(e=>{if(active)setUploadError(e.message);});
     if (clientId) getReconciliationsByClient(clientId).then(rows => { if (active) setHistory(rows.filter(row => row.status !== "archived")); }).catch(e => { if (active) setUploadError(e.message); });
     return () => { active = false; };
   }, [clientId]);
@@ -50,7 +55,7 @@ export default function BankRecPage() {
     setUploading(true);
     setUploadError(null);
     try {
-      const result = await uploadBankStatement(clientId, file);
+      const result = await uploadBankStatement(clientId, file, bankLedger);
       setRec(result);
       getReconciliationsByClient(clientId).then(rows => setHistory(rows.filter(row => row.status !== "archived"))).catch(() => {});
     } catch (e: unknown) {
@@ -65,7 +70,7 @@ export default function BankRecPage() {
     const ref = matchInput[txn.id] || txn.suggested || "";
     if (!ref.trim()) return;
     try {
-      const updated = await matchTransaction(rec.id, txn.id, ref.trim());
+      const updated = await matchTransaction(rec.id, txn.id, ref.trim(),matchReason[txn.id]);
       setRec(updated);
       setMatchingId(null);
     } catch (e) { setUploadError(e instanceof Error ? e.message : "Match could not be saved"); }
@@ -82,6 +87,8 @@ export default function BankRecPage() {
       <div role="note" style={{ margin: "16px 28px", padding: 14, background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8 }}>
         Matching here reconciles the statement in Clearbook. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
       </div>
+      {clientId && <label style={{margin:"12px 28px",display:"block"}}>Statement bank account <select value={bankLedger} onChange={e=>setBankLedger(e.target.value)}><option value="">Match the account printed on the statement</option>{bankAccounts.map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
+      {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
       {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} <button disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</button></div>}
 
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -113,7 +120,7 @@ export default function BankRecPage() {
               </button>
             </div>
           </div>
-          <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Accepts PDF, CSV, XLSX — AI extracts and auto-matches transactions to Tally ledger entries</p>
+          <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Accepts PDF, CSV, XLSX — AI suggests matches to voucher bank movements. Completion requires verified postings and a balanced reconciliation.</p>
           <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
             const selected = e.target.value;
             if (!selected) { setRec(null); return; }
@@ -155,7 +162,7 @@ export default function BankRecPage() {
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
                     <tr style={{ borderBottom: "1px solid #ebebeb" }}>
-                      {["Date", "Description", "Debit", "Credit", "Status", "Tally Reference", ""].map(h => (
+                      {["Date", "Description", "Debit", "Credit", "Status", "Voucher reference", ""].map(h => (
                         <th key={h} style={{ padding: "9px 16px", textAlign: h === "Debit" || h === "Credit" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                       ))}
                     </tr>
@@ -175,7 +182,7 @@ export default function BankRecPage() {
                               value={matchInput[txn.id] ?? txn.suggested ?? ""}
                               onChange={e => setMatchInput(p => ({ ...p, [txn.id]: e.target.value }))}
                               onKeyDown={e => { if (e.key === "Enter") handleMatch(txn); if (e.key === "Escape") setMatchingId(null); }}
-                              placeholder="e.g. Utilities Expense – DEWA"
+                              placeholder="e.g. PAY-2605-010 or voucher ID"
                               style={{ height: "30px", padding: "0 10px", border: "1px solid #5266eb", borderRadius: "6px", fontSize: "12.5px", width: "220px", outline: "none" }}
                             />
                           ) : (
@@ -187,6 +194,7 @@ export default function BankRecPage() {
                         <td style={{ padding: "10px 16px", whiteSpace: "nowrap" }}>
                           {matchingId === txn.id ? (
                             <div style={{ display: "flex", gap: "6px" }}>
+                              <input aria-label="Reason for delayed bank clearance" placeholder="Reason for late clearance, if needed" value={matchReason[txn.id]||""} onChange={e=>setMatchReason(old=>({...old,[txn.id]:e.target.value}))} />
                               <button onClick={() => handleMatch(txn)} style={{ height: "28px", padding: "0 10px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Save</button>
                               <button onClick={() => setMatchingId(null)} style={{ height: "28px", padding: "0 10px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Cancel</button>
                             </div>
@@ -217,7 +225,7 @@ export default function BankRecPage() {
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr style={{ borderBottom: "1px solid #ebebeb" }}>
-                    {["Date", "Description", "Debit", "Credit", "Balance", "Status", "Tally Reference"].map(h => (
+                    {["Date", "Description", "Debit", "Credit", "Balance", "Status", "Voucher reference"].map(h => (
                       <th key={h} style={{ padding: "9px 16px", textAlign: h === "Debit" || h === "Credit" || h === "Balance" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                     ))}
                   </tr>
@@ -246,7 +254,7 @@ export default function BankRecPage() {
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "10px", padding: "60px 20px" }}>
             <Upload size={28} color="#d4d4d4" />
             <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>Upload a bank statement to begin reconciliation</p>
-            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>AI will extract transactions and auto-match to Tally ledger entries</p>
+            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Upload a statement to review voucher matches and outstanding bank items.</p>
           </div>
         )}
       </div>

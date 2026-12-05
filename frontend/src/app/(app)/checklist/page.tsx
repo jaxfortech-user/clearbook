@@ -72,9 +72,9 @@ export default function ChecklistPage() {
       item.status === "pending" ? "complete" : item.status === "complete" ? "na" : "pending";
     setUpdating(item.id);
     try {
-      const updated = await updateChecklistItem(clientId, item.id, next, period);
+      const updated = await updateChecklistItem(clientId, item.id, next, period, next === "na" ? window.prompt("Explain why this step does not apply") || "" : undefined);
       setChecklist(updated);
-    } catch {}
+    } catch (e) { setError(e instanceof Error ? e.message : "Unable to update checklist"); }
     finally { setUpdating(null); }
   };
 
@@ -95,12 +95,13 @@ export default function ChecklistPage() {
   return (
     <div style={{ minHeight: "100vh", background: "#fafafa" }}>
       <Topbar
-        title="Month-end Checklist"
+        title="Accounting period checklist"
         subtitle={checklist ? `${checklist.summary.complete}/${checklist.summary.total} complete` : "Month-end closing tasks"}
       />
 
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
 
+        <a href={clientId ? `/clients/${clientId}?tab=periods` : "/clients"} style={{ color: "#5266eb" }}>Open or review the company accounting period</a>
         {/* Controls */}
         <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>

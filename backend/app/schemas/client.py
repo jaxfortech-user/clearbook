@@ -46,6 +46,7 @@ class ClientResponse(BaseModel):
     tally_company: Optional[str] = None
     tally_edu_mode: Optional[bool] = None
     tally_last_sync: Optional[datetime] = None
+    tally_setup: dict = {}
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -61,7 +62,7 @@ class ClientResponse(BaseModel):
 
     @property
     def tally_connected(self) -> bool:
-        return bool(self.tally_company)
+        return bool(self.tally_setup.get("company_guid"))
 
     model_config = {"from_attributes": True}
 
@@ -69,7 +70,7 @@ class ClientResponse(BaseModel):
         d = super().model_dump(**kwargs)
         d["type"] = self.entity_type or "—"
         d["status"] = "active" if self.is_active else "inactive"
-        d["tally_connected"] = bool(self.tally_company)
+        d["tally_connected"] = bool(self.tally_setup.get("company_guid"))
         d["docs"] = 0
         d["lastActivity"] = self.updated_at.strftime("%d %b %Y") if self.updated_at else "—"
         return d

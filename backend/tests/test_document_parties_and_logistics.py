@@ -16,7 +16,7 @@ class DocumentPartyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client = SimpleNamespace(id="client", tenant_id="tenant", name="Our LLC", tally_company="Our LLC", trn="100000000000001")
         self.doc = SimpleNamespace(id="doc", client_id="client", tenant_id="tenant", status="extracted", declared_side="supplier_invoice",
-            extracted_data={"vendor_name": "Supplier LLC", "vendor_address": "Street", "vendor_trn": "100000000000002", "buyer_name": "Our LLC"})
+            extracted_data={"vendor_name": "Supplier LLC", "vendor_address": "Street", "vendor_trn": "100000000000002", "buyer_name": "Our LLC", "source_text": "Supplier LLC\nTRN: 100000000000002\nBill To\nOur LLC\nTRN: 100000000000001"})
         self.user = SimpleNamespace(role="ca_staff", tenant_id="tenant", email="maker@example.invalid")
 
     def test_correct_counterparty_and_no_invented_address_details(self):
@@ -26,7 +26,7 @@ class DocumentPartyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["draft"]["country"], "")
         self.assertIn("city", result["missing_fields"])
         self.doc.declared_side = "our_sales_invoice"
-        self.assertEqual(document_party_draft(self.doc, self.client)["draft"]["name"], "")
+        with self.assertRaises(HTTPException): document_party_draft(self.doc, self.client)
 
     def test_side_and_corrected_extraction_invalidate_review(self):
         first = document_party_draft(self.doc, self.client)["source_hash"]
@@ -144,8 +144,12 @@ class LogisticsTests(unittest.TestCase):
 class ReleaseReadinessTests(unittest.IsolatedAsyncioTestCase):
     async def test_current_schema_is_ready_and_old_schema_is_rejected(self):
         from app.core.health import readiness
-        for revision, ready in (("023_linked_tally_stock_notes", True), ("022_document_parties_receipts", False)):
-            result = MagicMock(); result.scalar_one.return_value = revision
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+        from pathlib import Path
+        head = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))).get_current_head()
+        for revision, ready in ((head, True), ("022_document_parties_receipts", False)):
+            result = MagicMock(); result.scalars.return_value.all.return_value = [revision]
             db = AsyncMock(); db.execute.return_value = result
             context = MagicMock(); context.__aenter__ = AsyncMock(return_value=db); context.__aexit__ = AsyncMock(return_value=False)
             with patch("app.core.health.AsyncSessionLocal", return_value=context):

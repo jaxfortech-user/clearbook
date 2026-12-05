@@ -1,5 +1,6 @@
 """Financial reports with fail-closed responses and tenant-scoped access."""
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,7 @@ from app.models.client import Client
 from app.models.document import Document
 from app.models.voucher import Voucher
 from app.models.user import User
+from app.services.accounting import verified_posting_filters
 
 async def _require_report_client(
     client_id: str = Query(...),
@@ -42,7 +44,7 @@ def _trial_balance_xml(company: str, from_date: str, to_date: str) -> str:
       <STATICVARIABLES>
         <SVFROMDATE>{from_date}</SVFROMDATE>
         <SVTODATE>{to_date}</SVTODATE>
-        <SVCOMPANYNAME>{company}</SVCOMPANYNAME>
+        <SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>
         <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
       </STATICVARIABLES>
     </REQUESTDESC>
@@ -59,7 +61,7 @@ def _pl_xml(company: str, from_date: str, to_date: str) -> str:
       <STATICVARIABLES>
         <SVFROMDATE>{from_date}</SVFROMDATE>
         <SVTODATE>{to_date}</SVTODATE>
-        <SVCOMPANYNAME>{company}</SVCOMPANYNAME>
+        <SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>
         <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
       </STATICVARIABLES>
     </REQUESTDESC>
@@ -78,7 +80,7 @@ def _parse_trial_balance(xml_text: str, period: str) -> dict:
         for ledger in root.iter("LEDGER"):
             name = ledger.findtext("NAME") or ledger.get("NAME", "Unknown")
             parent = ledger.findtext("PARENT") or "Uncategorised"
-            closing_dr = float(ledger.findtext("CLOSINGBALANCE") or 0)
+            closing_dr = -float(ledger.findtext("CLOSINGBALANCE") or 0)
             closing_cr = 0.0
             if closing_dr < 0:
                 closing_cr = abs(closing_dr)
@@ -185,47 +187,53 @@ async def get_tally_report(
     if _from > _to:
         raise HTTPException(status_code=422, detail="Start date must be on or before end date")
 
-    # Build XML for the requested report
-    if report_type == "profit_loss":
-        xml = _pl_xml(client.tally_company, _from, _to)
-    else:
-        xml = _trial_balance_xml(client.tally_company, _from, _to)
-
+    from app.services.financial_reports import snapshot
+    from datetime import timedelta
+    from decimal import Decimal
     try:
-        raw_xml = await route_tally_xml(client, xml)
-
-        if not raw_xml or not raw_xml.strip():
-            raise ValueError("Tally returned an empty report")
-        root = ET.fromstring(raw_xml)
-        tally_error = root.findtext(".//LINEERROR")
-        if tally_error:
-            raise ValueError(f"Tally report error: {tally_error}")
-
-        # Parse real Tally response
-        if report_type == "profit_loss":
-            parsed = _parse_pl(raw_xml, period_label)
+        end = await snapshot(client,date.fromisoformat(_to))
+        if report_type == "trial_balance":
+            groups = {}
+            for row in end["ledgers"]:
+                if row["category"] == "stock": continue
+                balance = row["balance"]
+                groups.setdefault(row["parent"],[]).append({"ledger":row["name"],
+                    "closing_dr":float(max(balance,Decimal(0))),"closing_cr":float(max(-balance,Decimal(0))),
+                    "opening_dr":None,"opening_cr":None,"transactions_dr":None,"transactions_cr":None})
+            if end["opening_stock"]:
+                groups.setdefault("Stock-in-Hand",[]).append({"ledger":"Opening inventory", "closing_dr":float(end["opening_stock"]),"closing_cr":0,
+                    "opening_dr":None,"opening_cr":None,"transactions_dr":None,"transactions_cr":None})
+            debit = sum(r["closing_dr"] for rows in groups.values() for r in rows)
+            credit = sum(r["closing_cr"] for rows in groups.values() for r in rows)
+            if abs(debit-credit)>.01:
+                raise ValueError("The live trial balance does not reconcile")
+            parsed = {"groups":[{"name":k,"entries":v} for k,v in groups.items()],"totals":{"debit":round(debit,2),"credit":round(credit,2)}}
         else:
-            parsed = _parse_trial_balance(raw_xml, period_label)
+            before = await snapshot(client,date.fromisoformat(_from)-timedelta(days=1))
+            previous = {r["name"]:r["balance"] for r in before["ledgers"]}
+            income,expenses=[],[]
+            purchases=Decimal(0)
+            for row in end["ledgers"]:
+                movement=row["balance"]-previous.get(row["name"],Decimal(0))
+                if row["category"]=="income": income.append({"name":row["name"],"amount":float(-movement)})
+                if row["category"]=="expenses": expenses.append({"name":row["name"],"amount":float(movement)})
+                if row["category"]=="purchases": purchases+=movement
+            opening_stock = end["opening_stock"] if end["books_begin"] == _from.replace("-","") else before["stock"]
+            cogs=opening_stock+purchases-end["stock"]
+            revenue=sum(r["amount"] for r in income)
+            operating=sum(r["amount"] for r in expenses)
+            expenses.insert(0,{"name":"Cost of goods sold","amount":float(cogs)})
+            parsed={"income":income,"expenses":expenses,"total_income":round(revenue,2),
+                "total_expenses":round(operating+float(cogs),2),"gross_profit":round(revenue-float(cogs),2),
+                "net_profit":round(revenue-float(cogs)-operating,2),
+                "stock_bridge":{"opening":float(opening_stock),"net_purchases":float(purchases),"closing":float(end["stock"])}}
+        return {**parsed,"report_type":report_type,"period":period_label,"client_id":client_id,
+            "client_name":client.name,"company_guid":end["company_guid"],"source":"tally_live","generated_at":date.today().isoformat()}
+    except Exception as exc:
+        raise HTTPException(409,f"Live financial report unavailable: {exc}")
 
-        if parsed:
-            return {
-                **parsed,
-                "client_id": client_id,
-                "client_name": client.name,
-                "source": "tally_live",
-                "generated_at": date.today().isoformat(),
-            }
 
-        raise ValueError("Could not parse the live Tally report")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=503,
-            detail="Live data unavailable: Tally could not return a valid report. Check the connector and company, then retry.",
-        ) from e
-
+# ── VAT Form 201 ──────────────────────────────────────────────────────────────
 
 @router.get("/vat")
 async def get_vat_workings(
@@ -329,33 +337,17 @@ async def get_vat_workings(
 
 
 @router.get("/stock")
-async def get_stock_on_hand(
-    client_id: str = Query(...),
-    db: AsyncSession = Depends(get_db),
-):
-    """Aggregate posted purchase and sales stock items, including signed movements."""
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
-        Voucher.tally_verified_at.is_not(None),
-    )
-    result = await db.execute(q)
-    vouchers = result.scalars().all()
+async def get_stock_on_hand(client_id: str = Query(...), db: AsyncSession = Depends(get_db)):
+    from app.services.financial_reports import snapshot
+    client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
+    try:
+        data=await snapshot(client,date.today())
+    except Exception as exc:
+        raise HTTPException(409,f"Inventory report unavailable: {exc}")
+    return {"client_id":client_id,"items":data["stock_rows"],"total_value":float(data["stock"]),
+        "source":"tally_live","company_guid":data["company_guid"],
+        "note":"Includes actual Tally opening inventory and all physical movements."}
 
-    from app.services.stock_valuation import calculate_stock
-    stock = calculate_stock(vouchers)
-    items_list = sorted(stock.values(), key=lambda x: -x["value"])
-    total_value = sum(i["value"] for i in items_list)
-    return {
-        "client_id": client_id,
-        "items": [{**i, "qty": round(i["qty"], 3), "value": round(i["value"], 2)} for i in items_list],
-        "total_value": round(total_value, 2),
-        "source": "clearbook_vouchers",
-        "note": "Weighted-average cost from vouchers verified in Tally. Memo GRNs are excluded; negative stock and inventory adjustments need review.",
-    }
-
-
-# ── VAT Form 201 ──────────────────────────────────────────────────────────────
 
 @router.get("/vat201")
 async def get_vat201(
@@ -364,60 +356,51 @@ async def get_vat201(
     to_date: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return a source-linked VAT workpaper without inventing unvalidated box totals."""
-    today = date.today()
-    _from = date.fromisoformat(from_date or f"{today.year}-04-01")
-    _to = date.fromisoformat(to_date or today.isoformat())
-
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
-        Voucher.voucher_date >= _from,
-        Voucher.voucher_date <= _to,
-    )
-    result = await db.execute(q)
-    posted_vouchers = result.scalars().all()
-    unverified_vouchers = [v for v in posted_vouchers if not v.tally_verified_at]
-    vouchers = [v for v in posted_vouchers if v.tally_verified_at]
-    source_document_ids = {v.document_id for v in posted_vouchers if v.document_id}
-    source_documents = {}
-    if source_document_ids:
-        docs = (await db.execute(select(Document).where(
-            Document.id.in_(source_document_ids), Document.client_id == client_id,
-        ))).scalars().all()
-        source_documents = {d.id: d for d in docs}
-
-    return {
-        "client_id": client_id,
-        "from_date": str(_from),
-        "to_date": str(_to),
-        "period": f"{_from.strftime('%b %Y')} – {_to.strftime('%b %Y')}",
-        # Null means not calculated. Zero would falsely imply a checked nil box.
-        "boxes": {key: None for key in ("1a", "1b", "2a", "2b", "3a", "3b", "4a", "4b", "5", "6", "7", "8", "9a", "9b", "10a", "10b", "11", "12", "13", "14")},
-        "labels": {key: "Description pending CA validation" for key in ("1a", "1b", "2a", "2b", "3a", "3b", "4a", "4b", "5", "6", "7", "8", "9a", "9b", "10a", "10b", "11", "12", "13", "14")},
-        "source": "Voucher evidence linked; Form 201 amounts are not calculated",
-        "ready_for_ca_review": False,
-        "blocking_issues": [
-            "Form 201 box descriptions and amounts are blocked until the UAE box mapping and VAT treatments are CA-validated and reconciled to live Tally VAT control accounts.",
-            *(["One or more posted vouchers have not passed Tally read-back verification."] if unverified_vouchers else []),
-        ],
-        "source_vouchers": [
-            {
-                "voucher_id": v.id,
-                "tally_voucher_id": v.tally_voucher_id,
-                "voucher_type": v.voucher_type,
-                "voucher_number": v.voucher_number,
-                "date": v.voucher_date.isoformat() if v.voucher_date else None,
-                "party": v.party_name,
-                "amount": float(v.amount or 0),
-                "tax_amount": float(v.tax_amount or 0),
-                "document_id": v.document_id,
-                "document_name": source_documents[v.document_id].file_name if v.document_id in source_documents else None,
-                "tally_verified_at": v.tally_verified_at.isoformat() if v.tally_verified_at else None,
-            }
-            for v in posted_vouchers
-        ],
-    }
+    from app.models.client_period import ClientPeriod, VATReturn, VATReturnStatus
+    from app.services.vat_workpaper import evidence
+    from app.api.v1.periods import _serialize_vat
+    start=date.fromisoformat(from_date or f"{date.today().year}-04-01")
+    end=date.fromisoformat(to_date or date.today().isoformat())
+    if start>end:raise HTTPException(422,"Start date must be before end date")
+    candidates=(await db.execute(select(VATReturn,ClientPeriod).join(ClientPeriod,VATReturn.period_id==ClientPeriod.id)
+        .where(ClientPeriod.client_id==client_id))).all()
+    workpaper=next(((v,p) for v,p in candidates if (v.evidence or {}).get("from")==str(start)
+        and (v.evidence or {}).get("to")==str(end)),None)
+    labels={}
+    for i,label in {1:"Standard-rated supplies",2:"Tourist refunds",3:"Reverse-charge supplies",4:"Zero-rated supplies",
+        5:"Exempt supplies",6:"Goods imported",7:"Import adjustments",9:"Standard-rated expenses",10:"Reverse-charge inputs"}.items():
+        labels[f"{i}_amount"]=f"Box {i} — {label}, amount"
+        if i not in (4,5):labels[f"{i}_vat"]=f"Box {i} — {label}, VAT"
+    for emirate in ("Abu Dhabi","Dubai","Sharjah","Ajman","Umm Al Quwain","Ras Al Khaimah","Fujairah"):
+        for field in ("amount","vat"):labels[f"1_{emirate}_{field}"]=f"Box 1 — {emirate}, {field}"
+    labels.update({"8":"Box 8 — Total output VAT","11":"Box 11 — Total recoverable inputs",
+        "12":"Box 12 — Total tax due","13":"Box 13 — Total recoverable tax","14":"Box 14 — Net payable / recoverable"})
+    values={key:None for key in labels}
+    blockers=[]
+    sources=[]
+    status="NOT_PREPARED"
+    if workpaper:
+        vat,period=workpaper
+        status=vat.status.value
+        try:
+            checked=await evidence(db,period,vat.evidence["configuration"],require_closed=vat.status!=VATReturnStatus.DRAFT)
+            if checked["fingerprint"]!=vat.evidence.get("fingerprint"):raise ValueError("Source transactions changed; prepare the workpaper again")
+            vat.recalculate()
+            for key in values:
+                if key.startswith("1_") and key.count("_")==2:values[key]=float(checked["boxes"].get("box"+key,0))
+                elif "_" in key:values[key]=float(getattr(vat,"box"+key) or 0)
+            values.update({"8":float(vat.box8_total_output_vat),"11":float(vat.box11_vat),"12":float(vat.box12_vat),
+                "13":float(vat.box13_total_input_vat),"14":float(vat.box14_net_vat_due)})
+            rows=(await db.execute(select(Voucher).where(Voucher.id.in_(checked["source_voucher_ids"]),Voucher.client_id==client_id))).scalars().all()
+            sources=[{"voucher_id":v.id,"voucher_type":v.voucher_type,"voucher_number":v.voucher_number,"date":str(v.voucher_date),
+                "party":v.party_name,"amount":float(v.amount),"tax_amount":float(v.tax_amount or 0),"document_id":v.document_id,
+                "tally_verified_at":v.tally_verified_at.isoformat()} for v in rows]
+        except Exception as exc:blockers.append(str(exc))
+    else:
+        blockers.append("Prepare the complete return and its ledger classifications in the company Periods tab. A monthly activity summary is not a tax return.")
+    return {"client_id":client_id,"from_date":str(start),"to_date":str(end),"period":f"{start} to {end}",
+        "boxes":values,"labels":labels,"source":"Reviewed VAT workpaper and live control-account reconciliation",
+        "status":status,"ready_for_ca_review":not blockers,"blocking_issues":blockers,"source_vouchers":sources}
 
 
 # ── AR / AP Ageing ────────────────────────────────────────────────────────────
@@ -433,50 +416,11 @@ async def get_ageing(
 
     today = date.fromisoformat(as_of_date) if as_of_date else date.today()
 
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
-        Voucher.tally_verified_at.is_not(None),
-    )
-    result = await db.execute(q)
-    vouchers = result.scalars().all()
-
-    ar_types = {"sales_invoice", "sales invoice", "sales"}
-    ap_types = {"purchase_invoice", "purchase invoice", "purchase"}
-    ar_invoices: dict[tuple[str, str], dict] = {}
-    ap_invoices: dict[tuple[str, str], dict] = {}
-    invoice_refs: dict[tuple[str, str], tuple[dict, dict]] = {}
-
-    for v in vouchers:
-        vtype = (v.voucher_type or "").strip().lower()
-        if vtype not in ar_types | ap_types or not v.voucher_date or v.voucher_date > today:
-            continue
-        party = (v.party_name or "Unknown").strip()
-        ref = (v.bill_ref or v.voucher_number or v.id).strip()
-        row = {"party": party, "reference": ref, "outstanding": float(v.amount or 0), "invoice_date": v.voucher_date}
-        key = (party.casefold(), ref.upper())
-        ledger = ar_invoices if vtype in ar_types else ap_invoices
-        ledger[key] = row
-        invoice_refs[key] = (row, ledger)
-
-    for v in vouchers:
-        if (v.voucher_type or "").strip().lower() not in {"receipt", "payment", "credit note", "credit_note"}:
-            continue
-        if v.voucher_date and v.voucher_date > today:
-            continue
-        party_key = (v.party_name or "").strip().casefold()
-        for entry in (v.approved_entries or v.ledger_entries or []):
-            if (v.voucher_type or "").strip().lower() in {"credit note", "credit_note"} and not entry.get("bill_ref") and str(entry.get("ledger_name") or "").strip().casefold() != party_key:
-                continue
-            ref = str(entry.get("bill_ref") or "").strip().upper()
-            if not ref and (v.voucher_type or "").strip().lower() in {"credit note", "credit_note"}:
-                ref = str(v.reference_invoice or v.bill_ref or "").strip().upper()
-            key = (party_key, ref)
-            target = invoice_refs.get(key)
-            if not ref or not target:
-                continue
-            row, _ = target
-            row["outstanding"] = max(0.0, row["outstanding"] - float(entry.get("amount") or 0))
+    from app.services.bill_ledger import bill_rows
+    client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
+    bills = await bill_rows(db,client,today)
+    ar_invoices = {i:r for i,r in enumerate(bills) if r["side"] == "ar"}
+    ap_invoices = {i:r for i,r in enumerate(bills) if r["side"] == "ap"}
 
     def _age_bucket(d: date) -> str:
         days = (today - d).days
@@ -491,7 +435,7 @@ async def get_ageing(
     def _build_rows(ledger: dict) -> list:
         rows = []
         for data in ledger.values():
-            outstanding = round(data["outstanding"], 2)
+            outstanding = round(float(data["outstanding"]), 2)
             if outstanding < 0.01:
                 continue
             bucket = _age_bucket(data["invoice_date"])
@@ -538,72 +482,19 @@ async def get_balance_sheet(
     as_of_date: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Approximate balance sheet built from approved/synced vouchers."""
+    """Final balance sheet from the selected, verified Tally company's actual groups."""
     today = date.fromisoformat(as_of_date) if as_of_date else date.today()
-
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
-        Voucher.voucher_date <= today,
-    )
-    result = await db.execute(q)
-    vouchers = result.scalars().all()
-
-    ledger_balances: dict[str, float] = {}
-    for v in vouchers:
-        entries = v.approved_entries or v.ledger_entries or []
-        if not isinstance(entries, list):
-            continue
-        for e in entries:
-            name = (e.get("ledger_name") or "").strip()
-            amt = float(e.get("amount") or 0)
-            if not name or amt == 0:
-                continue
-            is_debit = bool(e.get("is_debit"))
-            ledger_balances[name] = ledger_balances.get(name, 0) + (amt if is_debit else -amt)
-
-    ASSET_KEYWORDS = ["cash", "bank", "receivable", "stock", "inventory", "deposit", "prepaid", "asset", "equipment", "furniture", "vehicle", "land", "building", "investment"]
-    LIABILITY_KEYWORDS = ["payable", "loan", "creditor", "overdraft", "liability", "vat payable", "tax payable", "accrued"]
-    EQUITY_KEYWORDS = ["capital", "equity", "retained", "reserve", "profit", "drawings"]
-
-    assets, liabilities, equity = {}, {}, {}
-
-    def _classify(name: str, bal: float):
-        nl = name.lower()
-        if any(k in nl for k in ASSET_KEYWORDS):
-            return "assets"
-        if any(k in nl for k in LIABILITY_KEYWORDS):
-            return "liabilities"
-        if any(k in nl for k in EQUITY_KEYWORDS):
-            return "equity"
-        return "assets" if bal >= 0 else "liabilities"
-
-    for name, bal in ledger_balances.items():
-        cat = _classify(name, bal)
-        if cat == "assets":
-            assets[name] = round(bal, 2)
-        elif cat == "liabilities":
-            liabilities[name] = round(abs(bal), 2)
-        else:
-            equity[name] = round(abs(bal), 2)
-
-    total_assets = round(sum(assets.values()), 2)
-    total_liabilities = round(sum(liabilities.values()), 2)
-    total_equity = round(sum(equity.values()), 2)
-
-    return {
-        "client_id": client_id,
-        "as_of_date": str(today),
-        "assets": [{"name": k, "amount": v} for k, v in sorted(assets.items())],
-        "liabilities": [{"name": k, "amount": v} for k, v in sorted(liabilities.items())],
-        "equity": [{"name": k, "amount": v} for k, v in sorted(equity.items())],
-        "total_assets": total_assets,
-        "total_liabilities": total_liabilities,
-        "total_equity": total_equity,
-        "total_liabilities_and_equity": round(total_liabilities + total_equity, 2),
-        "balanced": abs(total_assets - (total_liabilities + total_equity)) < 1.0,
-        "source": "clearbook_vouchers",
-    }
+    client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
+    from app.services.financial_reports import snapshot, balance_sheet
+    try:
+        data = await snapshot(client, today)
+        result = balance_sheet(data)
+        if not result["balanced"]:
+            raise ValueError("The live balance sheet does not balance; resolve ledger or inventory policy differences")
+    except Exception as exc:
+        raise HTTPException(409, f"Financial report unavailable: {exc}")
+    return {**result, "client_id": client_id, "as_of_date": str(today), "source": "tally_live",
+        "company_guid": data["company_guid"], "accounting_policy": "purchases_opening_closing_stock"}
 
 
 # ── Tax Invoice Register ───────────────────────────────────────────────────────
@@ -623,7 +514,7 @@ async def get_tax_invoice_register(
     SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales", "our_sales_invoice"}
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        *verified_posting_filters(),
         Voucher.voucher_date >= _from,
         Voucher.voucher_date <= _to,
     ).order_by(Voucher.voucher_date)
@@ -692,7 +583,7 @@ async def get_purchase_register(
     PURCHASE_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase", "supplier_invoice", "bank_charges_voucher"}
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        *verified_posting_filters(),
         Voucher.voucher_date >= _from,
         Voucher.voucher_date <= _to,
     ).order_by(Voucher.voucher_date)
@@ -758,48 +649,37 @@ async def get_party_ledger(
     _from = date.fromisoformat(from_date or f"{today.year}-01-01")
     _to = date.fromisoformat(to_date or today.isoformat())
 
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.party_name.ilike(f"%{party_name}%"),
-        Voucher.status.in_(["approved", "synced_to_tally"]),
-        Voucher.voucher_date >= _from,
-        Voucher.voucher_date <= _to,
-    ).order_by(Voucher.voucher_date)
-    result = await db.execute(q)
-    vouchers = result.scalars().all()
-
-    DEBIT_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
-    rows = []
-    running_balance = 0.0
-
+    from datetime import timedelta
+    from decimal import Decimal
+    from app.services.accounting import verified_ledger_balances
+    client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
+    balances=await verified_ledger_balances(db,client,_from-timedelta(days=1))
+    running=sum((value for name,value in balances.items() if name.casefold()==party_name.strip().casefold()),Decimal(0))
+    # An opening at the first day is brought forward, not current-period income.
+    from app.models.tally_setup_job import TallySetupJob
+    openings=(await db.execute(select(TallySetupJob).where(TallySetupJob.client_id==client.id,TallySetupJob.tenant_id==client.tenant_id,
+        TallySetupJob.company_guid==(client.tally_setup or {}).get("company_guid"),TallySetupJob.state=="verified"))).scalars().all()
+    for job in openings:
+        if job.payload.get("kind")=="company_opening" and job.payload["cutover_date"]==str(_from):
+            for line in job.payload["lines"]:
+                if line["ledger"].casefold()==party_name.strip().casefold():running+=Decimal(line["amount"])*(1 if line["type"]=="debit" else -1)
+    opening=running
+    vouchers=(await db.execute(select(Voucher).where(Voucher.client_id==client_id,*verified_posting_filters(),
+        Voucher.voucher_date>=_from,Voucher.voucher_date<=_to).order_by(Voucher.voucher_date,Voucher.created_at))).scalars().all()
+    rows=[]
     for v in vouchers:
-        amount = float(v.amount or 0)
-        is_debit = v.voucher_type in DEBIT_TYPES
-        if is_debit:
-            running_balance += amount
-        else:
-            running_balance -= amount
-        rows.append({
-            "date": str(v.voucher_date),
-            "voucher_id": v.id,
-            "type": v.voucher_type,
-            "ref": v.voucher_number or v.bill_ref or "—",
-            "narration": (v.narration or "")[:100],
-            "debit": round(amount, 2) if is_debit else 0.0,
-            "credit": round(amount, 2) if not is_debit else 0.0,
-            "balance": round(running_balance, 2),
-        })
-
-    return {
-        "client_id": client_id,
-        "party_name": party_name,
-        "from_date": str(_from),
-        "to_date": str(_to),
-        "rows": rows,
-        "closing_balance": round(running_balance, 2),
-        "total_debit": round(sum(r["debit"] for r in rows), 2),
-        "total_credit": round(sum(r["credit"] for r in rows), 2),
-    }
+        debit=credit=Decimal(0)
+        for e in v.approved_entries or v.ledger_entries or []:
+            if str(e.get("ledger_name") or "").strip().casefold()!=party_name.strip().casefold():continue
+            if e.get("is_debit"):debit+=Decimal(str(e.get("amount") or 0))
+            else:credit+=Decimal(str(e.get("amount") or 0))
+        if not debit and not credit:continue
+        running+=debit-credit
+        rows.append({"date":str(v.voucher_date),"voucher_id":v.id,"type":v.voucher_type,"ref":v.voucher_number or v.bill_ref or v.id,
+            "narration":v.narration or "","debit":float(debit),"credit":float(credit),"balance":float(running)})
+    return {"client_id":client_id,"party_name":party_name,"from_date":str(_from),"to_date":str(_to),"rows":rows,
+        "opening_balance":float(opening),"closing_balance":float(running),"total_debit":round(sum(r["debit"] for r in rows),2),
+        "total_credit":round(sum(r["credit"] for r in rows),2),"source":"verified_openings_and_posted_ledger_entries"}
 
 
 # ── Party List (for autocomplete) ─────────────────────────────────────────────
@@ -837,7 +717,7 @@ async def get_sales_analysis(
     q = select(Voucher).where(
         Voucher.client_id == client_id,
         Voucher.voucher_type.in_(SALES_TYPES),
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        *verified_posting_filters(),
         Voucher.voucher_date >= _from,
         Voucher.voucher_date <= _to,
     ).order_by(Voucher.voucher_date)
@@ -946,55 +826,36 @@ async def get_cash_flow(
     _from = date.fromisoformat(from_date or f"{today.year}-04-01")
     _to = date.fromisoformat(to_date or today.isoformat())
 
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
-        Voucher.voucher_date >= _from,
-        Voucher.voucher_date <= _to,
-    ).order_by(Voucher.voucher_date)
-    result = await db.execute(q)
-    vouchers = result.scalars().all()
-
-    OPERATING_IN = {"receipt", "Receipt", "our_receipt_voucher", "bank_interest_received_voucher"}
-    OPERATING_OUT = {"payment", "Payment", "our_payment_voucher", "cash_payment_voucher", "bank_charges_voucher"}
-    SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
-    PURCHASE_TYPES = {"purchase_invoice", "Purchase Invoice", "Purchase"}
-
-    operating_inflows, operating_outflows = [], []
-    financing_inflows, financing_outflows = [], []
-
+    from app.services.financial_reports import snapshot
+    from app.services.accounting import bank_leg
+    from decimal import Decimal
+    client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
+    try: chart=await snapshot(client,_to)
+    except Exception as exc:raise HTTPException(409,f"Verify the live accounting chart before cash-flow reporting: {exc}")
+    cash={r["name"] for r in chart["ledgers"] if r.get("cash_account")}
+    accounts={r["name"]:r for r in chart["ledgers"]}
+    vouchers=(await db.execute(select(Voucher).where(Voucher.client_id==client_id,*verified_posting_filters(),
+        Voucher.voucher_date>=_from,Voucher.voucher_date<=_to).order_by(Voucher.voucher_date))).scalars().all()
+    sections={key:{"inflows":[],"outflows":[],"total_inflows":0.0,"total_outflows":0.0,"net":0.0} for key in ("operating","investing","financing")}
     for v in vouchers:
-        amt = round(float(v.amount or 0), 2)
-        label = v.party_name or v.narration or v.voucher_type or "—"
-        label = label[:60]
-        row = {"date": str(v.voucher_date), "ref": v.voucher_number or "—", "description": label, "amount": amt}
-        vt = v.voucher_type or ""
-        if vt in OPERATING_IN or vt in SALES_TYPES:
-            operating_inflows.append(row)
-        elif vt in OPERATING_OUT or vt in PURCHASE_TYPES:
-            operating_outflows.append(row)
-
-    total_op_in = round(sum(r["amount"] for r in operating_inflows), 2)
-    total_op_out = round(sum(r["amount"] for r in operating_outflows), 2)
-    net_operating = round(total_op_in - total_op_out, 2)
-
-    return {
-        "client_id": client_id,
-        "from_date": str(_from),
-        "to_date": str(_to),
-        "operating": {
-            "inflows": operating_inflows,
-            "outflows": operating_outflows,
-            "total_inflows": total_op_in,
-            "total_outflows": total_op_out,
-            "net": net_operating,
-        },
-        "investing": {"inflows": [], "outflows": [], "total_inflows": 0.0, "total_outflows": 0.0, "net": 0.0},
-        "financing": {"inflows": financing_inflows, "outflows": financing_outflows, "total_inflows": 0.0, "total_outflows": 0.0, "net": 0.0},
-        "net_change": net_operating,
-        "source": "clearbook_vouchers",
-        "note": "Approximate — based on voucher types; investing activities require manual journal classification",
-    }
+        movement=sum((bank_leg(v,name) for name in cash),Decimal(0))
+        if not movement:continue
+        entries=v.approved_entries or v.ledger_entries or []
+        counterpart=[accounts.get(e.get("ledger_name")) for e in entries if e.get("ledger_name") not in cash and e.get("amount")]
+        if any(r is None for r in counterpart):raise HTTPException(409,"A cash-flow counterpart is absent from the verified accounting chart")
+        kinds={"financing" if r["category"]=="equity" or r["parent"] in ("Loans (Liability)","Secured Loans","Unsecured Loans")
+            else "investing" if r.get("investing_account") else "operating" for r in counterpart if r["category"]!="tax"}
+        if len(kinds)>1:raise HTTPException(409,"A cash transaction spans different cash-flow categories; split and review its allocation")
+        section=sections[next(iter(kinds),"operating")]
+        side="inflows" if movement>0 else "outflows"
+        section[side].append({"date":str(v.voucher_date),"ref":v.voucher_number or v.bill_ref or v.id,
+            "description":v.party_name or v.narration or v.voucher_type,"amount":float(abs(movement))})
+    for section in sections.values():
+        for side in ("inflows","outflows"):section["total_"+side]=round(sum(r["amount"] for r in section[side]),2)
+        section["net"]=round(section["total_inflows"]-section["total_outflows"],2)
+    return {"client_id":client_id,"from_date":str(_from),"to_date":str(_to),**sections,
+        "net_change":round(sum(r["net"] for r in sections.values()),2),"source":"verified_cash_and_bank_ledger_movements",
+        "note":"Cash and bank legs only; credit invoices are excluded and internal transfers net to zero."}
 
 
 # ── Expense Analysis ───────────────────────────────────────────────────────────
@@ -1015,7 +876,7 @@ async def get_expense_analysis(
 
     q = select(Voucher).where(
         Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
+        *verified_posting_filters(),
         Voucher.voucher_date >= _from,
         Voucher.voucher_date <= _to,
     )
@@ -1062,61 +923,18 @@ async def get_outstanding_invoices(
     """Unpaid sales invoices with days overdue."""
     today = date.fromisoformat(as_of_date) if as_of_date else date.today()
 
-    q = select(Voucher).where(
-        Voucher.client_id == client_id,
-        Voucher.status.in_(["approved", "synced_to_tally"]),
-        Voucher.voucher_date <= today,
-    ).order_by(Voucher.voucher_date)
-    result = await db.execute(q)
-    vouchers = result.scalars().all()
-
-    SALES_TYPES = {"sales_invoice", "Sales Invoice", "Sales"}
-    RECEIPT_TYPES = {"receipt", "Receipt", "our_receipt_voucher"}
-    CREDIT_TYPES = {"credit_note", "Credit Note"}
-
-    party_outstanding: dict[str, dict] = {}
-
-    for v in vouchers:
-        party = (v.party_name or "Unknown").strip()
-        amt = float(v.amount or 0)
-        vt = v.voucher_type or ""
-
-        if vt in SALES_TYPES:
-            if party not in party_outstanding:
-                party_outstanding[party] = {"balance": 0.0, "oldest_date": v.voucher_date, "invoices": []}
-            party_outstanding[party]["balance"] += amt
-            party_outstanding[party]["invoices"].append({
-                "date": str(v.voucher_date),
-                "ref": v.voucher_number or v.bill_ref or "—",
-                "amount": round(amt, 2),
-            })
-            if v.voucher_date < party_outstanding[party]["oldest_date"]:
-                party_outstanding[party]["oldest_date"] = v.voucher_date
-        elif vt in RECEIPT_TYPES and party in party_outstanding:
-            party_outstanding[party]["balance"] -= amt
-        elif vt in CREDIT_TYPES and party in party_outstanding:
-            party_outstanding[party]["balance"] -= amt
-
-    rows = []
-    for party, data in party_outstanding.items():
-        bal = round(data["balance"], 2)
-        if bal < 0.01:
-            continue
-        days = (today - data["oldest_date"]).days
-        rows.append({
-            "party": party,
-            "outstanding": bal,
-            "days_overdue": days,
-            "oldest_invoice_date": str(data["oldest_date"]),
-            "invoice_count": len(data["invoices"]),
-        })
-
-    rows.sort(key=lambda r: -r["days_overdue"])
-
-    return {
-        "client_id": client_id,
-        "as_of_date": str(today),
-        "rows": rows,
-        "total_outstanding": round(sum(r["outstanding"] for r in rows), 2),
-        "count": len(rows),
-    }
+    from app.services.bill_ledger import bill_rows
+    client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
+    bills=await bill_rows(db,client,today)
+    parties={}
+    for bill in bills:
+        if bill["side"]!="ar" or bill["outstanding"]<=0:continue
+        item=parties.setdefault(bill["party"],{"party":bill["party"],"outstanding":0.0,"days_overdue":0,"oldest_invoice_date":str(today),"invoice_count":0})
+        item["outstanding"]+=float(bill["outstanding"])
+        item["invoice_count"]+=1
+        item["oldest_invoice_date"]=min(item["oldest_invoice_date"],str(bill["invoice_date"]))
+        item["days_overdue"]=max(item["days_overdue"],(today-bill["invoice_date"]).days)
+    rows=sorted(parties.values(),key=lambda r:-r["days_overdue"])
+    for row in rows:row["outstanding"]=round(row["outstanding"],2)
+    return {"client_id":client_id,"as_of_date":str(today),"rows":rows,
+        "total_outstanding":round(sum(r["outstanding"] for r in rows),2),"count":len(rows)}

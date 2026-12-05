@@ -4,6 +4,8 @@ Files are stored on S3; extraction downloads to a temp file, runs Vision API, th
 """
 import os
 import re
+import logging
+logger = logging.getLogger(__name__)
 import uuid
 import tempfile
 import boto3
@@ -152,56 +154,12 @@ async def _run_extraction(doc_id: str):
                                      "is_handwritten": is_handwritten})
             await db.commit()
 
-            # When a supporting delivery note finishes extraction, reconcile it
-            # against any draft sales invoice created from a source document for
-            # the same client. The allocator only writes a plan after every
-            # referenced note, item, unit, quantity, godown and batch reconciles.
-            if doc.document_type == "delivery_note" and doc.client_id and doc.tenant_id:
-                try:
-                    vouchers = (await db.execute(select(Voucher).where(
-                        Voucher.tenant_id == doc.tenant_id,
-                        Voucher.client_id == doc.client_id,
-                        Voucher.status.in_(["draft", "pending_approval"]),
-                        Voucher.voucher_type == "sales",
-                        Voucher.invoice_subtype == "item_invoice",
-                        Voucher.document_id.is_not(None),
-                    ))).scalars().all()
-                    from app.services.delivery_allocation import allocate_delivery_notes
-                    for voucher in vouchers:
-                        # Preserve an existing reviewed movement plan. A deliberate
-                        # refresh remains available from the voucher's matching action.
-                        if any(note.get("allocations") for note in (voucher.delivery_notes or [])
-                               if isinstance(note, dict)):
-                            continue
-                        invoice_doc = (await db.execute(select(Document).where(
-                            Document.id == voucher.document_id,
-                            Document.tenant_id == voucher.tenant_id,
-                            Document.client_id == voucher.client_id,
-                        ))).scalar_one_or_none()
-                        if not invoice_doc or not invoice_doc.extracted_data:
-                            continue
-                        notes, ready, _reason = await allocate_delivery_notes(
-                            db, invoice_doc, invoice_doc.extracted_data, voucher.stock_items or []
-                        )
-                        if not ready:
-                            continue
-                        voucher.delivery_notes = notes
-                        voucher.logistics_mode = "linked_notes"
-                        voucher.review_flags = [flag for flag in (voucher.review_flags or [])
-                                                if flag.get("code") != "delivery_allocation_review"]
-                        voucher.updated_at = datetime.utcnow()
-                        await audit_log(db, "voucher", voucher.id,
-                                        "delivery_allocations_filled_from_documents",
-                                        client_id=voucher.client_id, tenant_id=voucher.tenant_id,
-                                        details={"source_invoice_document_id": invoice_doc.id,
-                                                 "trigger_document_id": doc.id,
-                                                 "delivery_note_count": len(notes),
-                                                 "allocation_count": sum(len(n.get("allocations") or []) for n in notes)})
-                    await db.commit()
-                except Exception:
-                    # Extraction success must remain durable even if reconciliation
-                    # needs a later retry from the voucher review screen.
-                    await db.rollback()
+            try:
+                from app.services.document_reconciliation import reconcile_source_note
+                await reconcile_source_note(db, doc)
+            except Exception:
+                await db.rollback()
+                logger.exception("Source-note reconciliation needs retry for %s", doc_id)
 
         except Exception as e:
             await db.rollback()
@@ -833,13 +791,14 @@ async def create_voucher_from_document(
     delivery_notes = _delivery_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() != "purchase" else []
     logistics_mode = "references_only"
     allocation_review = None
-    if str(suggestion.get("voucher_type", "")).lower() == "sales" and suggestion.get("invoice_subtype") == "item_invoice":
+    if str(suggestion.get("voucher_type", "")).lower() in ("sales", "purchase") and suggestion.get("invoice_subtype") == "item_invoice":
         from app.services.delivery_allocation import allocate_delivery_notes
         allocated_notes, ready, allocation_review = await allocate_delivery_notes(
-            db, doc, extracted, suggestion.get("stock_items") or []
+            db, doc, extracted, suggestion.get("stock_items") or [], purchase=str(suggestion.get("voucher_type", "")).lower() == "purchase"
         )
         if ready:
-            delivery_notes = allocated_notes
+            if str(suggestion.get("voucher_type", "")).lower() != "purchase":
+                delivery_notes = allocated_notes
             logistics_mode = "linked_notes"
 
     from app.services.trading_details import normalize_stock_items
@@ -866,7 +825,7 @@ async def create_voucher_from_document(
         reference_invoice=extracted.get("reference_invoice_number") or None,
         delivery_notes=delivery_notes,
         logistics_mode=logistics_mode,
-        receipt_notes=_receipt_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() == "purchase" else [],
+        receipt_notes=(allocated_notes if logistics_mode == "linked_notes" else _receipt_notes_from_extracted(extracted)) if str(suggestion.get("voucher_type", "")).lower() == "purchase" else [],
         voucher_date=datetime.strptime(extracted["document_date"], "%Y-%m-%d").date()
             if extracted.get("document_date") else date.today(),
         status="draft",

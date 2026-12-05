@@ -29,6 +29,7 @@ class Client(Base):
     tally_company: Mapped[str] = mapped_column(String(255), nullable=True)
     # Explicit aliases selected by a reviewer, nested by the verified Tally company GUID.
     tally_inventory_mappings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    tally_setup: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     tally_edu_mode: Mapped[bool] = mapped_column(Boolean, default=False)
     tally_last_sync: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     tally_connector_status: Mapped[str] = mapped_column(String(20), default="not_installed")  # NEW

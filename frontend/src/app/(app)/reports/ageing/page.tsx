@@ -128,7 +128,7 @@ export default function AgeingPage() {
     setLoading(true);
     setError(null);
     try {
-      const token = localStorage.getItem("access_token");
+      const token = localStorage.getItem("clearbook_token");
       const res = await fetch(
         `${API}/reports/ageing?client_id=${clientId}&as_of_date=${asOfDate}`,
         { headers: { Authorization: `Bearer ${token}` } }

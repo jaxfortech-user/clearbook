@@ -1,0 +1,138 @@
+"""Company-verified Tally ledger/stock snapshots, with explicit group classification."""
+from datetime import date, timedelta
+from decimal import Decimal
+from xml.sax.saxutils import escape
+from app.services.linked_tally import TallyGateway, txt, num, xml_root
+from app.core.tally_routing import route_tally_xml
+
+ROOTS = {
+    "Capital Account": "equity", "Reserves & Surplus": "equity",
+    "Current Assets": "assets", "Fixed Assets": "assets", "Investments": "assets",
+    "Current Liabilities": "liabilities", "Loans (Liability)": "liabilities",
+    "Sales Accounts": "income", "Direct Incomes": "income", "Indirect Incomes": "income",
+    "Direct Income": "income", "Indirect Income": "income",
+    "Purchase Accounts": "purchases", "Direct Expenses": "expenses", "Indirect Expenses": "expenses",
+    "Bank OD A/c":"liabilities", "Bank OCC A/c":"liabilities",
+    "Bank Accounts": "assets", "Cash-in-Hand": "assets", "Sundry Debtors": "assets",
+    "Sundry Creditors": "liabilities", "Stock-in-Hand": "stock",
+    "Duties & Taxes": "tax", "Suspense A/c": "suspense",
+}
+
+
+async def dated_collection(gateway, label, kind, fields):
+    xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
+        f'<TYPE>Collection</TYPE><ID>CB{label}</ID></HEADER><BODY><DESC><STATICVARIABLES>'
+        f'<SVCURRENTCOMPANY>{escape(gateway.company)}</SVCURRENTCOMPANY>'
+        f'<SVFROMDATE>{gateway.first:%Y%m%d}</SVFROMDATE><SVTODATE>{gateway.last:%Y%m%d}</SVTODATE>'
+        f'<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>'
+        f'<COLLECTION NAME="CB{label}"><TYPE>{kind}</TYPE><FETCH>{escape(",".join(fields))}</FETCH>'
+        '</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
+    root = xml_root(await route_tally_xml(gateway.client, xml))
+    collection = root.find('.//COLLECTION')
+    if collection is None:
+        raise ValueError(f"Tally did not return the {label} collection")
+    return list(collection.iter(kind.upper()))
+
+
+def category(parent, groups):
+    seen = set()
+    while parent not in ROOTS:
+        if not parent or parent in seen or parent not in groups:
+            raise ValueError(f"Unclassified Tally ledger group: {parent or '(missing)'}")
+        seen.add(parent)
+        parent = groups[parent]
+    return ROOTS[parent]
+
+
+async def snapshot(client, as_of):
+    if not client.tally_company:
+        raise ValueError("Configure this company's Tally connection first")
+    gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), as_of)
+    company = await gateway.object("Company", client.tally_company, ["Name", "GUID", "StartingFrom", "BooksFrom"])
+    guid = txt(company, "GUID")
+    if not guid or guid != (client.tally_setup or {}).get("company_guid"):
+        raise ValueError("Verify this company identity in company setup before producing financial reports")
+    financial_start = txt(company,"STARTINGFROM")
+    if financial_start:
+        gateway.first = date(int(financial_start[:4]),int(financial_start[4:6]),int(financial_start[6:8]))
+    groups = {n.get("NAME") or txt(n,"NAME"): txt(n,"PARENT")
+        for n in await gateway.collection("FinancialGroups", "Group", ["Name", "Parent"])}
+    ledgers = []
+    for node in await dated_collection(gateway, "FinancialLedgers", "Ledger", ["Name", "Parent", "ClosingBalance"]):
+        raw = node.findtext("CLOSINGBALANCE")
+        if raw is None:
+            raise ValueError("Tally ledger export omitted a closing balance")
+        balance = -num(raw)  # Tally negative is debit; internal positive is debit.
+        parent = txt(node, "PARENT")
+        if balance or parent in ROOTS or parent in groups:
+            # Even zero-balance bank/cash accounts are needed for movement reports.
+            try: resolved = category(parent,groups)
+            except ValueError:
+                if balance: raise
+                continue
+            ancestry, current = set(), parent
+            while current and current not in ancestry:
+                ancestry.add(current)
+                current = groups.get(current)
+            ledgers.append({"name": node.get("NAME") or txt(node,"NAME"), "parent": parent,
+                "category": resolved, "balance": balance,
+                "bank_account": bool(ancestry & {"Bank Accounts","Bank OD A/c","Bank OCC A/c"}),
+                "cash_account": bool(ancestry & {"Bank Accounts","Cash-in-Hand","Bank OD A/c","Bank OCC A/c"}),
+                "investing_account": bool(ancestry & {"Fixed Assets","Investments"})})
+    stock_rows = []
+    opening_stock = Decimal(0)
+    for node in await dated_collection(gateway, "FinancialStock", "StockItem", ["Name", "BaseUnits", "OpeningValue", "ClosingBalance", "ClosingValue"]):
+        from app.services.linked_tally import quantity
+        raw = node.findtext("CLOSINGVALUE")
+        if raw is None:
+            raise ValueError("Tally stock export omitted valuation; financial statements cannot be finalised")
+        opening = node.findtext("OPENINGVALUE")
+        if opening is None:
+            raise ValueError("Tally stock export omitted opening valuation")
+        opening_stock += abs(num(opening))
+        qty = quantity(txt(node,"CLOSINGBALANCE"))[0] if txt(node,"CLOSINGBALANCE") else Decimal(0)
+        if qty < 0 or (qty == 0 and num(raw) != 0):
+            raise ValueError("Resolve negative stock or inconsistent stock valuation before final reporting")
+        stock_rows.append({"item_name": node.get("NAME") or txt(node,"NAME"), "unit": txt(node,"BASEUNITS"),
+            "qty": float(qty), "value": float(abs(num(raw)))})
+    stock = sum((Decimal(str(r["value"])) for r in stock_rows), Decimal(0))
+    manual_stock = sum((r["balance"] for r in ledgers if r["category"] == "stock"), Decimal(0))
+    if manual_stock and abs(manual_stock-stock) > Decimal("0.01"):
+        raise ValueError("Stock-in-hand ledger and Tally inventory valuation disagree. Review the accounting stock policy")
+    return {"company_guid": guid, "books_begin":txt(company,"BOOKSFROM"), "vat_control_ledgers":(client.tally_setup or {}).get("vat_control_ledgers",[]), "ledgers": ledgers, "stock": stock, "stock_rows": stock_rows, "opening_stock": opening_stock}
+
+
+def balance_sheet(data):
+    result = {"assets": [], "liabilities": [], "equity": []}
+    profit = Decimal(0)
+    vat_net = Decimal(0)
+    for row in data["ledgers"]:
+        cat, amount = row["category"], row["balance"]
+        if not amount:
+            continue
+        if cat in ("income", "purchases", "expenses"):
+            profit -= amount
+            continue
+        if cat == "stock":
+            continue
+        if cat == "suspense":
+            raise ValueError("A suspense balance must be resolved before a final balance sheet")
+        if cat == "tax":
+            if row["name"] in data.get("vat_control_ledgers",[]):
+                vat_net += amount
+                continue
+            cat = "assets" if amount >= 0 else "liabilities"
+        result[cat].append({"name": row["name"], "amount": float(amount if cat == "assets" else -amount)})
+    if vat_net:
+        target = "assets" if vat_net > 0 else "liabilities"
+        result[target].append({"name":"VAT control balance (net)","amount":float(abs(vat_net))})
+    # Explicit purchases/opening/closing stock bridge; never use a balancing plug.
+    if data["stock"]:
+        result["assets"].append({"name": "Closing inventory", "amount": float(data["stock"])})
+    profit += data["stock"] - data["opening_stock"]
+    result["equity"].append({"name": "Current earnings", "amount": float(profit)})
+    for key in ("assets", "liabilities", "equity"):
+        result[f"total_{key}"] = round(sum(r["amount"] for r in result[key]), 2)
+    result["total_liabilities_and_equity"] = round(result["total_liabilities"]+result["total_equity"],2)
+    result["balanced"] = abs(result["total_assets"]-result["total_liabilities_and_equity"]) <= .01
+    return result
