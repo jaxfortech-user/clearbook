@@ -142,7 +142,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     void (async () => {
       setInventoryBusy(true);
       try {
-        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory/resolve`, { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
         const result = await response.json();
         if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not sync Tally inventory");
         setTallyInventory(result);
@@ -161,7 +161,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   async function loadTallyInventory() {
     setInventoryBusy(true); setError("");
     try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory/resolve`, { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
       const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not sync Tally inventory");
       setTallyInventory(result);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not sync Tally inventory"); }

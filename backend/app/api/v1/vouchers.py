@@ -1,4 +1,3 @@
-import logging
 """
 Voucher approval workflow endpoints â€” fully async.
 Status flow: draft â†’ pending_approval â†’ approved â†’ synced_to_tally | rejected
@@ -8,6 +7,8 @@ Phase 1 MVP additions:
   - Tally read-back verification after posting
   - Duplicate invoice detection before voucher creation from a document
 """
+import copy
+import logging
 import json
 import math
 from decimal import Decimal
@@ -422,6 +423,52 @@ async def tally_inventory(voucher_id: str, db: AsyncSession = Depends(get_db), u
         raise HTTPException(503, f"Could not sync inventory masters from Tally: {exc}")
 
 
+@router.post("/{voucher_id}/tally-inventory/resolve")
+async def resolve_tally_inventory(voucher_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Refresh live catalog and persist only conservative unique matches per company."""
+    query = select(Voucher).where(Voucher.id == voucher_id)
+    if user.role != "super_admin": query = query.where(Voucher.tenant_id == user.tenant_id)
+    voucher = (await db.execute(query)).scalar_one_or_none()
+    if not voucher: raise HTTPException(404, "Voucher not found")
+    if voucher.status not in ("draft", "pending_approval") or voucher.tally_linked_posting:
+        raise HTTPException(409, "Inventory matching is locked after posting starts")
+    client = (await db.execute(select(Client).where(Client.id == voucher.client_id,
+        Client.tenant_id == voucher.tenant_id).with_for_update())).scalar_one_or_none()
+    if not client or not client.tally_company: raise HTTPException(409, "Configure the saved Tally company first")
+    from app.services.linked_tally import TallyGateway, resolve_inventory_mappings
+    try:
+        notes = normalize_receipt_notes(voucher.receipt_notes or (voucher.delivery_notes if (voucher.voucher_type or "").lower() == "purchase" else [])) if (voucher.voucher_type or "").lower() == "purchase" else normalize_delivery_notes(voucher.delivery_notes)
+        first = min((n.get("date") for n in notes if n.get("date")), default=voucher.voucher_date)
+        first = first if isinstance(first, date) else date.fromisoformat(str(first))
+        gateway = TallyGateway(client, client.tally_company, first, voucher.voucher_date)
+        details = TradingDetails.model_validate({"invoice_subtype": voucher.invoice_subtype or "accounting_invoice",
+            "stock_items": normalize_stock_items(voucher.stock_items, voucher.voucher_type),
+            "delivery_notes": [] if (voucher.voucher_type or "").lower() == "purchase" else notes,
+            "receipt_notes": notes if (voucher.voucher_type or "").lower() == "purchase" else [],
+            "logistics_mode": voucher.logistics_mode, "party_address": voucher.party_address})
+        catalog = await gateway.inventory_masters({row.name for row in details.stock_items})
+        all_maps = copy.deepcopy(client.tally_inventory_mappings or {})
+        company_maps = all_maps.get(catalog["company_guid"], {})
+        details, company_maps, learned = resolve_inventory_mappings(details, catalog, company_maps)
+        catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
+        details, company_maps, learned_again = resolve_inventory_mappings(details, catalog, company_maps)
+        for kind, values in learned_again.items(): learned.setdefault(kind, {}).update(values)
+        catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
+        if learned:
+            all_maps[catalog["company_guid"]] = company_maps
+            client.tally_inventory_mappings = all_maps
+            client.updated_at = datetime.utcnow()
+            await audit_log(db, "client", client.id, "tally_inventory_mappings_learned",
+                client_id=client.id, tenant_id=client.tenant_id,
+                details={"company_guid": catalog["company_guid"], "matches": learned})
+            await db.commit()
+        return {**catalog, "mappings": company_maps, "auto_matched": learned,
+                "client_id": client.id, "voucher_id": voucher.id}
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(503, f"Could not resolve inventory from Tally: {exc}")
+
+
 @router.put("/{voucher_id}/tally-inventory-mapping")
 async def save_tally_inventory_mapping(voucher_id: str, body: TallyInventoryMappingRequest,
         db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
@@ -601,7 +648,7 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
     readiness = None
     inventory_catalog = None
     if check_tally and plan:
-        from app.services.linked_tally import TallyGateway, details_for, apply_inventory_mappings
+        from app.services.linked_tally import TallyGateway, details_for, resolve_inventory_mappings
         client = (await db.execute(select(Client).where(Client.id == v.client_id, Client.tenant_id == v.tenant_id))).scalar_one_or_none()
         if not client or not client.tally_company:
             raise HTTPException(409, "Configure the saved Tally company first")
@@ -610,12 +657,10 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
             gateway = TallyGateway(client, client.tally_company, min(n.date for n in details.delivery_notes + details.receipt_notes), v.voucher_date)
             inventory_catalog = await gateway.inventory_masters({row.name for row in details.stock_items})
             company_mappings = (client.tally_inventory_mappings or {}).get(inventory_catalog["company_guid"], {})
-            mapped_stock_names = [value.get("name") for value in company_mappings.get("stock_items", {}).values()
-                                  if isinstance(value, dict) and value.get("name")]
-            if mapped_stock_names:
-                inventory_catalog["batches"].update(await gateway.batch_masters(mapped_stock_names))
-            resolved_details = apply_inventory_mappings(details.model_copy(deep=True), inventory_catalog, company_mappings)
+            resolved_details, company_mappings, auto_matches = resolve_inventory_mappings(details.model_copy(deep=True), inventory_catalog, company_mappings)
             inventory_catalog["batches"].update(await gateway.batch_masters({row.name for row in resolved_details.stock_items}))
+            resolved_details, company_mappings, auto_matches_again = resolve_inventory_mappings(resolved_details, inventory_catalog, company_mappings)
+            for kind, values in auto_matches_again.items(): auto_matches.setdefault(kind, {}).update(values)
             plan = linked_note_plan(v.id, resolved_details)
             guid = await gateway.preflight(plan, inventory_catalog)
             if v.tally_linked_posting and (guid != v.tally_linked_posting["company_guid"] or client.tally_company != v.tally_linked_posting["company"]):
@@ -627,7 +672,7 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
     return {"voucher_id": v.id, "expected_updated_at": v.updated_at.isoformat(), "mode": details.logistics_mode,
             "notes": plan, "posting_enabled": bool(plan), "posting_state": v.tally_linked_posting,
             "blocking_reason": None, "tally_readiness": readiness,
-            "tally_inventory": inventory_catalog,
+            "tally_inventory": {**inventory_catalog, "mappings": company_mappings, "auto_matched": auto_matches} if inventory_catalog else None,
             "requirements": "Tally tracking numbers must be enabled; stock items, units and godowns must match. Approval is required. Every note and invoice is read back and stock continuity is checked." if plan else None}
 
 

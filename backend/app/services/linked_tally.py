@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.database import AsyncSessionLocal, engine
 from app.core.tally_routing import route_tally_xml
 from app.models.voucher import Voucher
+from app.models.client import Client
 from app.models.tally_stock_note import TallyStockNote
 from app.services.audit_service import log as audit_log
 from app.services.trading_details import TradingDetails, linked_note_plan, normalize_receipt_notes, normalize_stock_items, validate_note_direction, verify_stock_readback
@@ -340,28 +341,76 @@ def inventory_key(value):
     return " ".join(str(value or "").split()).casefold()
 
 
-def apply_inventory_mappings(details, catalog, mappings):
-    """Resolve explicit company-scoped aliases and unique normalized exact matches."""
+def _inventory_signature(value, kind):
+    text = inventory_key(value)
+    dimensions = tuple(sorted(re.findall(r"(?<![a-z0-9])(\d+(?:\.\d+)?)\s*(mm|cm|m|inch|inches|in)\b", text)))
+    text = re.sub(r"(?<![a-z0-9])(\d+(?:\.\d+)?)\s*(mm|cm|m|inch|inches|in)\b", r"\1\2", text)
+    tokens = re.findall(r"[a-z0-9]+", text)
+    if kind == "godowns":
+        tokens = ["site" if token in {"warehouse", "godown", "location", "store", "depot"} else token for token in tokens]
+    return dimensions, frozenset(tokens)
+
+
+def _unique_inventory_match(source, choices, kind):
+    """Return only an exact/strong, unique candidate; never choose a default."""
+    phrases = [part.strip() for part in re.split(r"[/|\n;]+", str(source or "")) if part.strip()] if kind == "stock_items" else [str(source or "").strip()]
+    source_signatures = [_inventory_signature(part, kind) for part in phrases]
+    ranked = []
+    for choice in choices:
+        best = 0.0
+        for dims, tokens in source_signatures:
+            target_dims, target_tokens = _inventory_signature(choice, kind)
+            if not tokens or dims != target_dims:
+                continue
+            if tokens == target_tokens:
+                best = 1.0
+                break
+            overlap = len(tokens & target_tokens)
+            score = 2 * overlap / (len(tokens) + len(target_tokens)) if tokens and target_tokens else 0
+            best = max(best, score)
+        threshold = 1.0 if kind == "batches" else (0.88 if kind == "stock_items" else 0.80)
+        if best >= threshold:
+            ranked.append((best, choice))
+    ranked.sort(key=lambda row: (-row[0], row[1].casefold()))
+    if not ranked:
+        return None
+    if len(ranked) > 1 and (ranked[0][0] == ranked[1][0] or ranked[0][0] - ranked[1][0] < 0.12):
+        return None
+    return ranked[0][1]
+
+
+def resolve_inventory_mappings(details, catalog, mappings):
+    """Apply confirmed aliases and learn conservative unique company catalog matches."""
+    mappings = copy.deepcopy(mappings or {})
     godowns = {inventory_key(name): name for name in catalog.get("godowns", [])}
     items = {inventory_key(row["name"]): row for row in catalog.get("stock_items", [])}
     item_aliases = mappings.get("stock_items", {})
     unit_aliases = mappings.get("units", {})
     godown_aliases = mappings.get("godowns", {})
     batch_aliases = mappings.get("batches", {})
+    learned = {"stock_items": {}, "godowns": {}, "batches": {}, "units": {}}
     source_names = [row.name for row in details.stock_items]
     resolved_items = []
     for row in details.stock_items:
         source_name = row.name
+        source_unit = row.per
         target = item_aliases.get(inventory_key(source_name))
         if isinstance(target, dict):
             tally_name, tally_unit = target.get("name"), target.get("unit")
         else:
             match = items.get(inventory_key(source_name))
+            if match is None:
+                compatible = [master["name"] for master in catalog.get("stock_items", [])
+                              if not master.get("unit") or _unit_equivalent(source_unit, master["unit"])]
+                matched_name = _unique_inventory_match(source_name, compatible, "stock_items")
+                match = items.get(inventory_key(matched_name)) if matched_name else None
+                if match:
+                    item_aliases[inventory_key(source_name)] = {"name": match["name"], "unit": match.get("unit")}
+                    learned["stock_items"][inventory_key(source_name)] = item_aliases[inventory_key(source_name)]
             tally_name, tally_unit = (match or {}).get("name"), (match or {}).get("unit")
         changes = {}
         if tally_name:
             changes["name"] = tally_name
-        source_unit = row.per
         mapped_unit = unit_aliases.get(inventory_key(source_unit))
         if isinstance(target, dict) and target.get("unit"):
             mapped_unit = target["unit"]
@@ -369,6 +418,10 @@ def apply_inventory_mappings(details, catalog, mappings):
             changes["per"] = mapped_unit
         elif tally_unit and inventory_key(tally_unit) == inventory_key(source_unit):
             changes["per"] = tally_unit
+        elif tally_unit and _unit_equivalent(source_unit, tally_unit):
+            changes["per"] = tally_unit
+            unit_aliases[inventory_key(source_unit)] = tally_unit
+            learned["units"][inventory_key(source_unit)] = tally_unit
         resolved_items.append(row.model_copy(update=changes))
     details.stock_items = resolved_items
     for note in details.delivery_notes + details.receipt_notes:
@@ -377,19 +430,47 @@ def apply_inventory_mappings(details, catalog, mappings):
             tally_item_name = details.stock_items[allocation.stock_line_index].name
             raw_godown = allocation.godown
             target_godown = godown_aliases.get(inventory_key(raw_godown)) or godowns.get(inventory_key(raw_godown))
+            if not target_godown:
+                target_godown = _unique_inventory_match(raw_godown, catalog.get("godowns", []), "godowns")
+                if target_godown:
+                    godown_aliases[inventory_key(raw_godown)] = target_godown
+                    learned["godowns"][inventory_key(raw_godown)] = target_godown
             if target_godown:
                 allocation.godown = target_godown
             raw_batch_key = f"{inventory_key(source_item_name)}::{inventory_key(allocation.batch)}"
             canonical_batch_key = f"{inventory_key(tally_item_name)}::{inventory_key(allocation.batch)}"
+            source_batch = allocation.batch
             target_batch = batch_aliases.get(raw_batch_key) or batch_aliases.get(canonical_batch_key)
             if target_batch:
                 allocation.batch = target_batch
             else:
                 item_batches = catalog.get("batches", {}).get(tally_item_name, [])
                 canonical_batch = next((batch for batch in item_batches if inventory_key(batch) == inventory_key(allocation.batch)), None)
+                if not canonical_batch:
+                    canonical_batch = _unique_inventory_match(allocation.batch, item_batches, "batches")
                 if canonical_batch:
                     allocation.batch = canonical_batch
-    return details
+                    if inventory_key(canonical_batch) != inventory_key(source_batch):
+                        batch_aliases[canonical_batch_key] = canonical_batch
+                        learned["batches"][canonical_batch_key] = canonical_batch
+    mappings["stock_items"] = item_aliases
+    mappings["godowns"] = godown_aliases
+    mappings["units"] = unit_aliases
+    mappings["batches"] = batch_aliases
+    learned = {kind: values for kind, values in learned.items() if values}
+    return details, mappings, learned
+
+
+def _unit_equivalent(source, target):
+    groups = ({"m", "meter", "meters", "metre", "metres"}, {"pc", "pcs", "piece", "pieces", "no", "nos", "number", "numbers"},
+              {"kg", "kgs", "kilogram", "kilograms"}, {"l", "lt", "ltr", "litre", "litres", "liter", "liters"})
+    a, b = inventory_key(source), inventory_key(target)
+    return a == b or any(a in group and b in group for group in groups)
+
+
+def apply_inventory_mappings(details, catalog, mappings):
+    """Compatibility wrapper; applies shared conservative resolver to all callers."""
+    return resolve_inventory_mappings(details, catalog, mappings)[0]
 
     async def _vouchers(self, first, last, fetch):
         xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
@@ -470,6 +551,23 @@ class PostingStore:
             if result.rowcount != 1: raise LinkedPostingError("Posting ownership changed")
             await db.commit()
 
+    async def save_inventory_mappings(self, company_guid, company_mappings, learned):
+        if not learned:
+            return
+        async with AsyncSessionLocal() as db:
+            client = (await db.execute(select(Client).where(Client.id == self.v.client_id,
+                Client.tenant_id == self.v.tenant_id).with_for_update())).scalar_one_or_none()
+            if not client or client.tally_company != self.company:
+                raise LinkedPostingError("The saved Tally company changed; inventory mappings were not saved")
+            all_maps = copy.deepcopy(client.tally_inventory_mappings or {})
+            all_maps[company_guid] = copy.deepcopy(company_mappings)
+            client.tally_inventory_mappings = all_maps
+            client.updated_at = utcnow()
+            await audit_log(db, "client", client.id, "tally_inventory_mappings_learned",
+                client_id=client.id, tenant_id=client.tenant_id,
+                details={"company_guid": company_guid, "matches": learned})
+            await db.commit()
+
     async def save(self, state, event, step_id=None):
         try:
             await self._save(state, event, step_id)
@@ -512,15 +610,16 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
     if hasattr(gateway, "inventory_masters"):
         catalog = await gateway.inventory_masters({i.name for i in details.stock_items})
         company_mappings = (getattr(gateway.client, "tally_inventory_mappings", None) or {}).get(catalog["company_guid"], {})
-        mapped_stock_names = [value.get("name") for value in company_mappings.get("stock_items", {}).values()
-                              if isinstance(value, dict) and value.get("name")]
-        if mapped_stock_names:
-            catalog["batches"].update(await gateway.batch_masters(mapped_stock_names))
-        details = apply_inventory_mappings(details, catalog, company_mappings)
+        details, company_mappings, learned = resolve_inventory_mappings(details, catalog, company_mappings)
+        catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
+        details, company_mappings, learned_again = resolve_inventory_mappings(details, catalog, company_mappings)
+        for kind, values in learned_again.items(): learned.setdefault(kind, {}).update(values)
         catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
     plan = linked_note_plan(v.id, details)
     plan.sort(key=lambda n:(n["details"]["date"], n["number"]))
     company_guid = await gateway.preflight(plan, catalog) if catalog is not None else await gateway.preflight(plan)
+    if catalog is not None and hasattr(store, "save_inventory_mappings"):
+        await store.save_inventory_mappings(company_guid, company_mappings, learned)
     expected_invoice = invoice_xml(v, company, details, plan)
     payload_hash = hashlib.sha256(json.dumps({"mapping": MAPPING_VERSION, "company": company, "guid": company_guid,
         "notes": plan, "invoice_xml": expected_invoice}, sort_keys=True).encode()).hexdigest()
