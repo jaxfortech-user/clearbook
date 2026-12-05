@@ -391,6 +391,13 @@ class TallyInventoryMappingRequest(BaseModel):
     stock_item_name: str | None = Field(default=None, max_length=255)
 
 
+class CreateTallyStockItemRequest(BaseModel):
+    company_guid: str = Field(min_length=1, max_length=255)
+    name: str = Field(min_length=1, max_length=255)
+    unit: str = Field(min_length=1, max_length=64)
+    parent_group: str = Field(min_length=1, max_length=255)
+
+
 def _inventory_key(value):
     return " ".join(str(value or "").split()).casefold()
 
@@ -469,6 +476,83 @@ async def resolve_tally_inventory(voucher_id: str, db: AsyncSession = Depends(ge
         raise HTTPException(503, f"Could not resolve inventory from Tally: {exc}")
 
 
+@router.post("/{voucher_id}/tally-inventory/stock-item")
+async def create_tally_stock_item(voucher_id: str, body: CreateTallyStockItemRequest,
+        db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Create a reviewer-confirmed stock master, then read it back before returning."""
+    query = select(Voucher).where(Voucher.id == voucher_id).with_for_update()
+    if user.role != "super_admin": query = query.where(Voucher.tenant_id == user.tenant_id)
+    voucher = (await db.execute(query)).scalar_one_or_none()
+    if not voucher: raise HTTPException(404, "Voucher not found")
+    if voucher.status not in ("draft", "pending_approval") or voucher.tally_linked_posting:
+        raise HTTPException(409, "Stock master setup is locked after posting starts")
+    if (voucher.invoice_subtype or "").casefold() != "item_invoice":
+        raise HTTPException(409, "Stock items can only be created for item invoices")
+    source_items = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
+    source_item = next((row for row in source_items if _inventory_key(row["name"]) == _inventory_key(body.name)), None)
+    if not source_item:
+        raise HTTPException(422, "The stock item name must match an item on this invoice")
+    if body.name.strip() != source_item["name"].strip():
+        raise HTTPException(422, f"Use the exact invoice item name '{source_item['name']}'")
+    if _inventory_key(source_item.get("per")) != _inventory_key(body.unit):
+        raise HTTPException(422, f"Use the invoice unit '{source_item.get('per')}' for this item")
+    client = (await db.execute(select(Client).where(Client.id == voucher.client_id,
+        Client.tenant_id == voucher.tenant_id).with_for_update())).scalar_one_or_none()
+    if not client or not client.tally_company: raise HTTPException(409, "Configure the saved Tally company first")
+    from app.core.tally_routing import route_tally_xml
+    from app.services.linked_tally import TallyGateway, inventory_key, xml_root
+    from app.api.v1.tally import _create_stock_item_xml, _create_unit_xml
+    try:
+        notes = normalize_receipt_notes(voucher.receipt_notes or (voucher.delivery_notes if (voucher.voucher_type or "").lower() == "purchase" else [])) if (voucher.voucher_type or "").lower() == "purchase" else normalize_delivery_notes(voucher.delivery_notes)
+        first = min((n.get("date") for n in notes if n.get("date")), default=voucher.voucher_date)
+        first = first if isinstance(first, date) else date.fromisoformat(str(first))
+        gateway = TallyGateway(client, client.tally_company, first, voucher.voucher_date)
+        catalog = await gateway.inventory_masters({row["name"] for row in source_items})
+        if catalog["company_guid"] != body.company_guid:
+            raise HTTPException(409, "The connected Tally company changed. Refresh inventory and try again")
+        parent = next((name for name in catalog["stock_groups"]
+                       if inventory_key(name) == inventory_key(body.parent_group)), None)
+        if not parent:
+            raise HTTPException(422, f"Stock group '{body.parent_group}' is not in the live Tally group list")
+        existing = next((row for row in catalog["stock_items"]
+                         if inventory_key(row["name"]) == inventory_key(body.name)), None)
+        if existing:
+            if inventory_key(existing.get("unit")) != inventory_key(body.unit):
+                raise HTTPException(409, f"Tally already has '{existing['name']}' with unit '{existing.get('unit')}'. Choose that item or resolve the unit difference before creating anything")
+            return {**catalog, "created": False, "verified": True, "message": "This stock item already exists in Tally; no duplicate was created"}
+        unit_exists = any(inventory_key(unit) == inventory_key(body.unit) for unit in catalog["units"])
+        if not unit_exists:
+            if any("units could not be read" in warning.casefold() for warning in catalog.get("master_warnings", [])):
+                raise HTTPException(503, "Clearbook could not verify the Tally unit list, so it will not create a unit or stock item. Refresh inventory and try again")
+            # Unit creation is tied to the explicit confirmation button and uses the
+            # invoice's stated unit verbatim; no conversion or fallback is applied.
+            xml_root(await route_tally_xml(client, _create_unit_xml(client.tally_company, body.unit)))
+            catalog = await gateway.inventory_masters({row["name"] for row in source_items})
+            if not any(inventory_key(unit) == inventory_key(body.unit) for unit in catalog["units"]):
+                raise HTTPException(502, f"Tally did not verify the simple unit '{body.unit}'. The stock item was not created")
+        xml_root(await route_tally_xml(client, _create_stock_item_xml(client.tally_company, source_item["name"].strip(), body.unit, parent)))
+        catalog = await gateway.inventory_masters({row["name"] for row in source_items})
+        created = next((row for row in catalog["stock_items"]
+                        if inventory_key(row["name"]) == inventory_key(body.name)), None)
+        if not created:
+            raise HTTPException(502, f"Tally did not return the new stock item '{body.name}'. Refresh inventory before retrying")
+        if inventory_key(created.get("unit")) != inventory_key(body.unit) or inventory_key(created.get("parent")) != inventory_key(parent):
+            raise HTTPException(502, f"Tally created '{body.name}' but its unit or stock group does not match the confirmed details. Review the Tally master before posting")
+        await audit_log(db, "client", client.id, "tally_stock_item_created", client_id=client.id,
+            tenant_id=client.tenant_id, actor=user.email,
+            details={"company_guid": catalog["company_guid"], "name": created["name"],
+                     "unit": created["unit"], "parent_group": created["parent"]})
+        await db.commit()
+        return {**catalog, "created": True, "verified": True,
+                "message": f"Created and verified '{created['name']}' in Tally"}
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(503, f"Could not create and verify the stock item in Tally: {exc}")
+
+
 @router.put("/{voucher_id}/tally-inventory-mapping")
 async def save_tally_inventory_mapping(voucher_id: str, body: TallyInventoryMappingRequest,
         db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
@@ -504,7 +588,7 @@ async def save_tally_inventory_mapping(voucher_id: str, body: TallyInventoryMapp
             allowed = {
                 "godowns": catalog["godowns"],
                 "stock_items": [row["name"] for row in catalog["stock_items"]],
-                "units": sorted({row["unit"] for row in catalog["stock_items"] if row["unit"]}, key=str.casefold),
+                "units": catalog["units"],
             }[body.source_kind]
         target = next((name for name in allowed if name.casefold() == body.tally_name.casefold()), None)
         if not target:

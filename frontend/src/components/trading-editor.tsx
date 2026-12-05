@@ -56,6 +56,8 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   const [logisticsMode, setLogisticsMode] = useState("references_only"), [plan, setPlan] = useState<any>(null);
   const [tallyInventory, setTallyInventory] = useState<any>(null), [inventoryBusy, setInventoryBusy] = useState(false);
   const [mappingBusy, setMappingBusy] = useState(false);
+  const [stockSetup, setStockSetup] = useState<Record<number, { unit: string; parent_group: string }>>({});
+  const [inventoryNotice, setInventoryNotice] = useState("");
   const [allocating, setAllocating] = useState(false), [allocationMessage, setAllocationMessage] = useState("");
   const [supportingUploadBusy, setSupportingUploadBusy] = useState(false);
   const supportingFilesRef = useRef<HTMLInputElement>(null);
@@ -76,6 +78,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     setDispatch(normalizedNotes); setPlan(null);
     setAllocationMessage("");
     setTallyInventory(null);
+    setStockSetup({}); setInventoryNotice("");
     setDirty(false);
   }, [voucher.id, voucher.updated_at]);
   const fillDeliveryQuantities = useCallback(async () => {
@@ -198,6 +201,23 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save the stock item mapping"); }
     finally { setMappingBusy(false); }
   }
+  async function createStockMaster(index: number) {
+    const source = stock[index];
+    const setup = stockSetup[index];
+    if (!source?.name || !setup?.unit || !setup?.parent_group || !tallyInventory?.company_guid) return;
+    setMappingBusy(true); setError(""); setInventoryNotice("");
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory/stock-item`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` },
+        body: JSON.stringify({ company_guid: tallyInventory.company_guid, name: source.name, unit: setup.unit, parent_group: setup.parent_group })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not create the Tally stock item");
+      setTallyInventory(result);
+      setInventoryNotice(result.message || `Stock item '${source.name}' was created and verified in Tally.`);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not create and verify the Tally stock item"); }
+    finally { setMappingBusy(false); }
+  }
   async function chooseGodown(source: string, tallyName: string) {
     if (!tallyName) return;
     setMappingBusy(true); setError("");
@@ -258,7 +278,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       {logisticsMode === "linked_notes" && <div style={{ marginTop: 12, padding: 12, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8 }}><button type="button" style={button} disabled={!editable || inventoryBusy || busy} onClick={() => void loadTallyInventory()}>{inventoryBusy ? "Syncing Tally inventory…" : tallyInventory ? "Refresh Tally inventory" : "Sync Tally inventory"}</button>{tallyInventory && <p role="status" style={{ margin: "8px 0 0", color: "#475569" }}>Connected company: {tallyInventory.company} · {tallyInventory.godowns.length} godowns · {tallyInventory.stock_items.length} stock items · Synced {new Date(tallyInventory.synced_at).toLocaleString()}</p>}<p style={{ margin: "6px 0 0", color: "#64748b", lineHeight: 1.45 }}>Clearbook reads the live company masters. Confirmed name mappings are saved for this Tally company only.</p></div>}
       {logisticsMode === "linked_notes" && mode === "item_invoice" && tallyInventory && <div style={{ marginTop: 14, padding: 14, border: "1px solid #dbeafe", borderRadius: 9, background: "#f8fbff" }}>
         <h3 style={{ margin: "0 0 5px", color: "#1e3a8a" }}>Inventory matching</h3>
-        <p style={{ margin: "0 0 12px", color: "#475569", lineHeight: 1.5 }}>Clearbook matches clear names automatically. Confirm an uncertain item once and Clearbook will remember it for this company and future documents. If none of the listed Tally items is equivalent, add the correct item in Tally first.</p>
+        <p style={{ margin: "0 0 12px", color: "#475569", lineHeight: 1.5 }}>Clearbook matches clear names automatically. Confirm an uncertain item once and Clearbook will remember it for this company and future documents. If the item is not in Tally, create it here using a live stock group from this company. Clearbook verifies the new master before it can be used.</p>
         {stock.map((s, i) => {
           const itemMap = tallyInventory.mappings?.stock_items?.[inventoryMappingKey(s.name)];
           const mappedName = (typeof itemMap === "string" ? itemMap : itemMap?.name) || "";
@@ -269,12 +289,27 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
           const unitOk = !selectedMaster?.unit || equivalentUnit(unitMap || s.per, selectedMaster.unit);
           const matched = Boolean(selectedMaster && unitOk);
           const suggestion = !matched ? suggestStockItem(s.name, tallyInventory.stock_items.map((row: any) => row.name)) : null;
-          return <div key={`${s.name}-${i}`} style={{ display: "grid", gridTemplateColumns: "minmax(180px,1fr) minmax(220px,1.2fr) minmax(180px,1fr)", gap: 10, alignItems: "center", padding: "10px 0", borderTop: i ? "1px solid #e2e8f0" : undefined }}>
+          const setup = stockSetup[i] || { unit: s.per || "", parent_group: "" };
+          const sameNameExists = tallyInventory.stock_items.some((row: any) => inventoryMappingKey(row.name) === inventoryMappingKey(s.name));
+          return <div key={`${s.name}-${i}`} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 10, alignItems: "start", padding: "10px 0", borderTop: i ? "1px solid #e2e8f0" : undefined }}>
             <div><strong>{s.name || `Invoice item ${i + 1}`}</strong><div style={{ color: "#64748b", fontSize: 13 }}>Invoice unit: {s.per || "not specified"}</div></div>
             <div><select aria-label={`Match ${s.name} to a Tally item`} style={input} value={matched ? selectedName : ""} disabled={!editable || mappingBusy} onChange={e => { e.stopPropagation(); void chooseStockMaster(i, e.target.value); }}><option value="">Choose the equivalent Tally item…</option>{tallyInventory.stock_items.map((row: any) => <option key={row.name} value={row.name}>{row.name}{row.unit ? ` · ${row.unit}` : ""}</option>)}</select>{suggestion && <small style={{ display: "block", marginTop: 4, color: "#475569" }}>Possible match: {suggestion}. Confirm only if it is the same item.</small>}</div>
-            <div style={{ color: matched ? "#166534" : "#9a3412", fontSize: 13 }}>{matched ? (mappedName ? "Saved for this Tally company" : "Exact Tally match") : selectedMaster && !unitOk ? `Unit mismatch: invoice uses ${s.per || "unspecified"}; Tally uses ${selectedMaster.unit}. Choose an equivalent item with a compatible unit.` : tallyInventory.stock_items.length ? "No safe match yet. Choose once to remember it." : "No stock items were returned by Tally. Check the connection or add the item in Tally."}</div>
+            <div style={{ color: matched ? "#166534" : "#9a3412", fontSize: 13 }}>{matched ? (mappedName ? "Saved for this Tally company" : "Exact Tally match") : selectedMaster && !unitOk ? `Unit mismatch: invoice uses ${s.per || "unspecified"}; Tally uses ${selectedMaster.unit}. Choose an equivalent item with a compatible unit.` : tallyInventory.stock_items.length ? "No safe match yet. Choose once to remember it." : "No stock items were returned by Tally. Check that Tally is connected to the expected company."}</div>
+            {!matched && !sameNameExists && <div style={{ gridColumn: "1 / -1", padding: 12, border: "1px solid #e2e8f0", borderRadius: 8, background: "#fff" }}>
+              <strong style={{ display: "block", marginBottom: 5 }}>Create missing item in Tally</strong>
+              <p style={{ margin: "0 0 10px", color: "#475569", lineHeight: 1.45 }}>Only create this after confirming that none of the listed Tally items is equivalent. Confirm the source item and invoice unit below, then choose its Tally stock group. If this unit is not already in Tally, Clearbook will create that exact simple unit as part of this action.</p>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 10, alignItems: "end" }}>
+                <label>Stock item name<input style={{ ...input, background: "#f8fafc" }} value={s.name} readOnly /></label>
+                <label>Invoice unit<input style={{ ...input, background: "#f8fafc" }} value={s.per} readOnly /></label>
+                <label>Tally stock group<select style={input} value={setup.parent_group} disabled={!editable || mappingBusy || !tallyInventory.stock_groups?.length} onChange={e => setStockSetup(previous => ({ ...previous, [i]: { ...setup, parent_group: e.target.value } }))}><option value="">Choose a stock group…</option>{(tallyInventory.stock_groups || []).map((group: string) => <option key={group} value={group}>{group}</option>)}</select></label>
+                <button type="button" style={primaryButton} disabled={!editable || mappingBusy || !setup.parent_group || !s.name || !s.per || !tallyInventory.company_guid || !tallyInventory.stock_groups?.length} onClick={() => void createStockMaster(i)}>{mappingBusy ? "Creating and verifying…" : "Create and verify in Tally"}</button>
+              </div>
+              {!tallyInventory.stock_groups?.length && <p role="status" style={{ margin: "8px 0 0", color: "#9a3412" }}>{tallyInventory.master_warnings?.find((warning: string) => warning.toLowerCase().includes("stock groups")) || "No stock groups were returned for this Tally company."} Clearbook will not guess a group. Refresh inventory; if the company has no stock groups, create the appropriate group in Tally first.</p>}
+              {!s.per && <p role="status" style={{ margin: "8px 0 0", color: "#9a3412" }}>The invoice has no unit for this item. Add or correct the unit in the source invoice details before creating the Tally item.</p>}
+            </div>}
           </div>;
         })}
+        {inventoryNotice && <p role="status" style={{ margin: "10px 0 0", color: "#166534" }}>{inventoryNotice}</p>}
         {!stock.length && <p style={{ margin: 0, color: "#64748b" }}>No invoice stock lines need matching.</p>}
       </div>}
       {!purchase && mode === "item_invoice" && dispatch.length > 0 && <div style={{ marginTop: 14, padding: 14, border: `1px solid ${supportingNotesMatched ? "#a7f3d0" : "#bfdbfe"}`, borderRadius: 9, background: supportingNotesMatched ? "#ecfdf5" : "#eff6ff" }}>

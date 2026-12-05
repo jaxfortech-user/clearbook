@@ -61,7 +61,12 @@ def xml_root(raw):
 
 
 def txt(node, tag):
-    return (node.findtext(tag) or "").strip()
+    value = node.findtext(tag)
+    if value is None:
+        wanted = tag.upper()
+        value = next((child.text for child in node.iter()
+                      if child is not node and child.tag.rsplit("}", 1)[-1].upper() == wanted and child.text), None)
+    return (value or "").strip()
 
 
 def put(node, tag, value):
@@ -268,10 +273,16 @@ class TallyGateway:
                f'<COLLECTION NAME="CB{escape(name)}"><TYPE>{escape(entity)}</TYPE>{fetch}</COLLECTION>'
                f'</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
         root = xml_root(await route_tally_xml(self.client, xml))
-        collection = root.find(".//COLLECTION")
+        collection = next((node for node in root.iter()
+                           if node.tag.rsplit("}", 1)[-1].upper() == "COLLECTION"), None)
         if collection is None:
             raise LinkedPostingError(f"Tally did not return the {name} master list; no names were assumed")
-        return list(collection)
+        nodes = list(collection)
+        if not nodes:
+            entity_name = entity.upper()
+            nodes = [node for node in root.iter()
+                     if node.tag.rsplit("}", 1)[-1].upper() == entity_name]
+        return nodes
 
     async def inventory_masters(self, stock_names=()):
         """Fetch the live company inventory catalog; never create or infer masters."""
@@ -279,16 +290,32 @@ class TallyGateway:
         guid = txt(company, "GUID")
         if not guid:
             raise LinkedPostingError("Tally company identity could not be verified")
-        godown_nodes, item_nodes = await asyncio.gather(
+        master_results = await asyncio.gather(
             self.collection("Godowns", "Godown", ["Name", "Parent"]),
-            self.collection("StockItems", "StockItem", ["Name", "BaseUnits", "IsBatchwiseOn"]))
+            self.collection("StockItems", "StockItem", ["Name", "BaseUnits", "IsBatchwiseOn", "Parent"]),
+            self.collection("StockGroups", "StockGroup", ["Name", "Parent"]),
+            self.collection("Units", "Unit", ["Name", "FormalName", "IsSimpleUnit"]),
+            return_exceptions=True)
+        godown_nodes, item_nodes, group_nodes, unit_nodes = master_results
+        if isinstance(godown_nodes, Exception): raise godown_nodes
+        if isinstance(item_nodes, Exception): raise item_nodes
+        master_warnings = []
+        if isinstance(group_nodes, Exception):
+            master_warnings.append("Tally stock groups could not be read: " + str(group_nodes))
+            group_nodes = []
+        if isinstance(unit_nodes, Exception):
+            master_warnings.append("Tally units could not be read: " + str(unit_nodes))
+            unit_nodes = []
         godowns = sorted({txt(n, "NAME") or n.get("NAME", "") for n in godown_nodes if txt(n, "NAME") or n.get("NAME")})
+        stock_groups = sorted({txt(n, "NAME") or n.get("NAME", "") for n in group_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
+        units = sorted({txt(n, "NAME") or n.get("NAME", "") for n in unit_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
         stock_items = []
         for node in item_nodes:
             name = txt(node, "NAME") or node.get("NAME", "")
             if name:
                 stock_items.append({"name": name, "unit": txt(node, "BASEUNITS"),
-                                    "batchwise": txt(node, "ISBATCHWISEON").lower() == "yes"})
+                                    "batchwise": txt(node, "ISBATCHWISEON").lower() == "yes",
+                                    "parent": txt(node, "PARENT")})
         stock_items.sort(key=lambda row: row["name"].casefold())
         # Batches are transaction allocations, not globally unique masters. Fetch the
         # batches actually used by each invoice item, scoped to this company/item.
@@ -301,7 +328,8 @@ class TallyGateway:
                 batches[name] = []
         return {"company_guid": guid, "company": self.company,
                 "tracking_enabled": txt(company, "ISTRACKINGON").lower() == "yes",
-                "godowns": godowns, "stock_items": stock_items, "batches": batches,
+                "godowns": godowns, "stock_items": stock_items, "stock_groups": stock_groups,
+                "units": units, "master_warnings": master_warnings, "batches": batches,
                 "synced_at": utcnow().isoformat()}
 
     async def batch_masters(self, stock_names):
