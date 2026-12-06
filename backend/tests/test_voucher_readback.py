@@ -64,6 +64,43 @@ class PaymentReadbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_identity_is_not_silently_selected(self):
         self.assertFalse((await self.verify(self.node + self.node))["verified"])
 
+    async def test_non_invoice_types_with_saved_default_are_accounting_vouchers(self):
+        for kind in ('Payment', 'Receipt', 'Journal', 'Contra'):
+            node = self.node.replace('>Payment<', f'>{kind}<').replace(
+                '<DATE>', '<ISINVOICE>No</ISINVOICE><DATE>')
+            result = await self.verify(node, voucher_type=kind, invoice_subtype='accounting_invoice')
+            self.assertTrue(result['verified'], result)
+            self.assertTrue(result['checks']['invoice_mode'])
+            self.assertFalse((await self.verify(node.replace('<ISINVOICE>No', '<ISINVOICE>Yes'),
+                                               voucher_type=kind, invoice_subtype='accounting_invoice'))['verified'])
+
+    async def test_invoice_types_still_require_the_correct_invoice_mode(self):
+        for kind in ('Sales', 'Purchase', 'Credit Note', 'Debit Note'):
+            node = self.node.replace('>Payment<', f'>{kind}<').replace(
+                '<DATE>', '<ISINVOICE>No</ISINVOICE><DATE>')
+            for subtype in ('accounting_invoice', 'item_invoice'):
+                self.assertFalse((await self.verify(node, voucher_type=kind, invoice_subtype=subtype))['verified'])
+                self.assertTrue((await self.verify(node.replace('<ISINVOICE>No', '<ISINVOICE>Yes'),
+                                                  voucher_type=kind, invoice_subtype=subtype))['verified'])
+            self.assertTrue((await self.verify(node, voucher_type=kind, invoice_subtype='as_voucher'))['verified'])
+
+    async def test_payment_recovery_with_real_default_runs_readback_without_import(self):
+        v = NS(id='clearbook-id', voucher_type='Payment', approved_entries=self.entries,
+               ledger_entries=self.entries, logistics_mode=None, voucher_date=date(2026, 5, 2),
+               narration='Payment PAY-001', bill_ref='APR-081', reference_invoice=None,
+               stock_items=[], invoice_subtype='accounting_invoice', tally_voucher_id='1', delivery_notes=[])
+        response = '<ENVELOPE><COLLECTION>' + self.node.replace('<DATE>', '<ISINVOICE>No</ISINVOICE><DATE>') + '</COLLECTION></ENVELOPE>'
+        with patch('app.core.tally_routing.route_tally_xml', AsyncMock(return_value=response)) as send, \
+             patch('app.api.v1.tally._ensure_ledgers_via_tunnel', AsyncMock()) as prepare:
+            result = await _post_to_tally_sync_unlocked(v, 'Company', 'localhost', 9000,
+                                                      client_obj=self.client, recovery=True)
+        self.assertTrue(result['success'], result)
+        self.assertTrue(result['reconciled_existing'])
+        self.assertEqual(send.await_count, 1)
+        request = ET.fromstring(send.await_args.args[1])
+        self.assertEqual(request.findtext('HEADER/TALLYREQUEST'), 'Export')
+        prepare.assert_not_awaited()
+
     async def test_empty_collection_and_metadata_counter_do_not_verify(self):
         self.assertFalse((await self.verify(""))["verified"])
 

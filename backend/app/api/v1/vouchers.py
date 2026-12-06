@@ -1330,7 +1330,13 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
             expected_refs.add(str(expected_bill).strip().casefold())
         checks["bill_references"] = expected_refs.issubset(actual_refs)
         if invoice_subtype:
-            checks["invoice_mode"] = (child_text(node, "ISINVOICE").lower() == "yes") == (invoice_subtype != "as_voucher")
+            # Match the XML builder: only invoice-capable voucher types use
+            # invoice mode. Document extraction also saves accounting_invoice
+            # on payments/receipts, which must remain accounting vouchers.
+            mode_type = (voucher_type or child_text(node, "VOUCHERTYPENAME")).casefold()
+            expects_invoice = invoice_subtype != "as_voucher" and mode_type in (
+                "sales", "purchase", "credit note", "debit note")
+            checks["invoice_mode"] = (child_text(node, "ISINVOICE").lower() == "yes") == expects_invoice
         if stock_items:
             from app.services.trading_details import verify_stock_readback
             checks["stock_quantities_rates_units_allocations"] = verify_stock_readback(node, stock_items)
