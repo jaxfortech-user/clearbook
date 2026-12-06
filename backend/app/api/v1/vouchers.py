@@ -51,7 +51,18 @@ def _retag_voucher(xml: str, voucher_id: str, repost: bool) -> str:
     new, n = re.subn(r"<VOUCHER\b[^>]*>", fix, xml, count=1)
     if n != 1:
         raise RuntimeError("Could not find the voucher tag in the Tally request")
-    return new
+    # REMOTEID alone is not retained as the native GUID on all Tally versions.
+    # Supply both identities so subsequent exports can identify this voucher.
+    from xml.etree import ElementTree as ET
+    root = ET.fromstring(new)
+    node = root.find(".//VOUCHER")
+    if node is None:
+        raise RuntimeError("Could not find the voucher in the Tally request")
+    guid = node.find("GUID")
+    if guid is None:
+        guid = ET.SubElement(node, "GUID")
+    guid.text = voucher_id
+    return ET.tostring(root, encoding="unicode")
 
 
 # -- Schemas -----------------------------------------------------------------
@@ -886,6 +897,7 @@ async def post_voucher_to_tally(
             stock_items=v.stock_items, delivery_notes=None if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
             receipt_notes=normalize_receipt_notes(getattr(v, "receipt_notes", None) or (v.delivery_notes if (v.voucher_type or "").lower() == "purchase" else [])), invoice_subtype=v.invoice_subtype,
             reference_invoice=v.reference_invoice,
+            tally_master_id=tally_result.get("tally_voucher_id"), voucher_type=v.voucher_type,
         )
         verified = verification.get("verified", False)
         tally_result["verified"] = verified
@@ -1040,6 +1052,25 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
         entries = _normalize_entries(v.approved_entries or v.ledger_entries or [])
         if not entries:
             return {"success": False, "error": "No ledger entries on this voucher."}
+
+        # An uncertain earlier import may already exist under Tally's native ID.
+        # Reconcile before master preparation or any voucher write. Never guess an
+        # alteration target or recreate a voucher after an inconclusive read.
+        if recovery and getattr(v, "logistics_mode", None) != "linked_notes":
+            verification = await _verify_tally_voucher(
+                client_obj, company, str(v.id), v.voucher_date, entries=entries,
+                narration=v.narration or "", bill_ref=v.bill_ref,
+                reference_invoice=v.reference_invoice, stock_items=v.stock_items,
+                invoice_subtype=v.invoice_subtype, voucher_type=v.voucher_type,
+                tally_master_id=v.tally_voucher_id,
+                delivery_notes=None if v.voucher_type.lower() == "purchase" else v.delivery_notes,
+                receipt_notes=normalize_receipt_notes(getattr(v, "receipt_notes", None) or
+                    (v.delivery_notes if v.voucher_type.lower() == "purchase" else [])))
+            if verification.get("verified"):
+                return {"success": True, "tally_voucher_id": verification["tally_master_id"],
+                        "verification": verification, "reconciled_existing": True}
+            return {"success": False, "error": "Existing posting could not be reconciled; nothing was written to Tally.",
+                    "verification": verification}
 
         stock_items = _normalize_entries(v.stock_items) if getattr(v, "stock_items", None) else []
         invoice_subtype = getattr(v, "invoice_subtype", None) or "accounting_invoice"
@@ -1199,14 +1230,15 @@ async def _queue_for_tally(db, v: Voucher, tally_result: dict) -> dict:
 async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, voucher_date,
                                 entries=None, narration: str = "", voucher_number: str | None = None,
                                 bill_ref: str | None = None, reference_invoice: str | None = None,
-                                stock_items=None, delivery_notes=None, invoice_subtype=None, receipt_notes=None) -> dict:
+                                stock_items=None, delivery_notes=None, invoice_subtype=None, receipt_notes=None,
+                                tally_master_id=None, voucher_type=None) -> dict:
     """Read back a posted voucher and compare identity, date, narration, ledgers, values and bill refs."""
     if not voucher_id or client_obj is None or voucher_date is None:
         return {"verified": False, "reason": "Missing Tally connection or voucher identity"}
     try:
         from app.core.tally_routing import route_tally_xml
         from app.api.v1.tally import _xml_escape
-        import xml.etree.ElementTree as ET
+        from app.services.linked_tally import xml_root
         import calendar as _cal
         from datetime import date as _date
 
@@ -1218,36 +1250,53 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                           _cal.monthrange(voucher_date.year, voucher_date.month)[1])
 
         xml = f"""<ENVELOPE>
-  <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
-  <BODY><EXPORTDATA>
-    <REQUESTDESC>
-      <REPORTNAME>Voucher</REPORTNAME>
+  <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBVoucherReadback</ID></HEADER>
+  <BODY><DESC>
       <STATICVARIABLES>
         <SVCURRENTCOMPANY>{_xml_escape(company)}</SVCURRENTCOMPANY>
         <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
         <SVFROMDATE>{window_from.strftime("%Y%m%d")}</SVFROMDATE>
         <SVTODATE>{window_to.strftime("%Y%m%d")}</SVTODATE>
       </STATICVARIABLES>
-    </REQUESTDESC>
-  </EXPORTDATA></BODY>
+      <TDL><TDLMESSAGE><COLLECTION NAME="CBVoucherReadback"><TYPE>Voucher</TYPE>
+      <FETCH>GUID,RemoteID,MasterID,VoucherNumber,VoucherTypeName,Date,Narration,IsInvoice,AllLedgerEntries.*,LedgerEntries.*,AllInventoryEntries.*,InventoryEntries.*,InvoiceDelNotes.*</FETCH>
+      </COLLECTION></TDLMESSAGE></TDL>
+  </DESC></BODY>
 </ENVELOPE>"""
         response = await route_tally_xml(client_obj, xml)
-        root = ET.fromstring(response)
-        candidates = [node for node in root.iter() if node.tag.upper().endswith("VOUCHER")]
+        root = xml_root(response)
+        candidates = [node for collection in root.iter() if collection.tag.rsplit("}", 1)[-1].upper() == "COLLECTION"
+                      for node in collection if node.tag.rsplit("}", 1)[-1].upper() == "VOUCHER"]
         def local_child_text(parent, name):
             found = next((child for child in parent.iter()
                           if child.tag.rsplit("}", 1)[-1].upper() == name.upper()), None)
             return (found.text or "").strip() if found is not None else ""
-        node = next((item for item in candidates if
+        matches = [item for item in candidates if
                      item.attrib.get("REMOTEID", "") == voucher_id or
-                     local_child_text(item, "REMOTEID") == voucher_id), None)
-        if node is None:
+                     local_child_text(item, "REMOTEID") == voucher_id or
+                     local_child_text(item, "GUID") == voucher_id]
+        identity_source = "clearbook_id"
+        if not matches and tally_master_id and str(tally_master_id).isdigit():
+            # Legacy imports may have lost REMOTEID. LASTVCHID is a master ID,
+            # not a voucher number. Only use it within the verified company GUID.
+            company_guid = (getattr(client_obj, "tally_setup", None) or {}).get("company_guid")
+            if company_guid:
+                matches = [item for item in candidates
+                           if local_child_text(item, "MASTERID") == str(tally_master_id)
+                           and local_child_text(item, "GUID").startswith(company_guid + "-")]
+                identity_source = "tally_master_id_and_company_guid"
+        if not matches:
             return {"verified": False, "reason": "No exported Tally voucher with the Clearbook remote ID"}
+        if len(matches) != 1:
+            return {"verified": False, "reason": "Multiple Tally vouchers match the saved posting identity"}
+        node = matches[0]
         def child_text(parent, name):
             found = next((child for child in parent
                           if child.tag.rsplit("}", 1)[-1].upper() == name.upper()), None)
             return (found.text or "").strip() if found is not None else ""
-        checks = {"remote_id": True}
+        checks = {"voucher_identity": True}
+        if voucher_type:
+            checks["voucher_type"] = child_text(node, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
         tally_date = child_text(node, "DATE")
         checks["date"] = tally_date == voucher_date.strftime("%Y%m%d")
         checks["narration"] = child_text(node, "NARRATION") == narration.strip()
@@ -1289,6 +1338,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
             from app.services.trading_details import verify_dispatch_readback
             checks["delivery_receipt_references_and_transport"] = verify_dispatch_readback(node, delivery_notes, receipt_notes)
         return {"verified": all(checks.values()), "checks": checks,
+                "identity_source": identity_source, "tally_master_id": child_text(node, "MASTERID"),
                 "tally_voucher_number": child_text(node, "VOUCHERNUMBER")}
     except Exception as exc:
         return {"verified": False, "reason": f"Tally read-back failed: {type(exc).__name__}"}
