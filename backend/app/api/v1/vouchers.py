@@ -265,14 +265,15 @@ async def approve_voucher(
     if v.status != "pending_approval":
         raise HTTPException(400, f"Cannot approve a voucher with status '{v.status}'")
 
-    # Maker-checker: the approver must differ from the creator
+    # Single-CA firms may prepare and explicitly approve the same voucher.
+    # Approval still requires an authorised CA and a recorded maker.
     approver = (current_user.email or current_user.id).strip()
     if current_user.role not in ("ca_admin", "super_admin"):
         raise HTTPException(403, "Only a CA admin or super admin can approve a voucher.")
     if not v.created_by:
         raise HTTPException(400, "Voucher has no recorded maker; assign a maker before approval.")
-    if approver.lower() == v.created_by.strip().lower() or approver == v.created_by:
-        raise HTTPException(400, "The approver must be different from the person who created this voucher (maker-checker rule).")
+    self_approved = v.created_by.strip().casefold() in {
+        approver.casefold(), str(current_user.id).strip().casefold()}
 
     # Period lock: block approvals for vouchers in a locked period
     client_query = select(Client).filter(Client.id == v.client_id)
@@ -335,7 +336,11 @@ async def approve_voucher(
     v.status = "approved"
     v.updated_at = datetime.utcnow()
     await audit_log(db, "voucher", v.id, "approved", client_id=v.client_id,
-                    actor=approver, details={"entries_count": len(approved or [])})
+                    tenant_id=v.tenant_id, actor=approver,
+                    details={"entries_count": len(approved or []),
+                             "prepared_by": v.created_by, "approved_by": approver,
+                             "self_approved": self_approved,
+                             "approval_mode": "single_ca" if self_approved else "independent"})
     await db.commit()
 
     return {
