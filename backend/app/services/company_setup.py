@@ -173,9 +173,13 @@ async def accounting_issues(db, client, voucher):
         from app.services.linked_tally import txt
         names = {inventory_key(txt(node, "NAME") or node.get("NAME", "")) for node in nodes}
         required = {str(row.get("ledger_name") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
+        from app.services.voucher_ledger_setup import ledger_proposals
+        proposals = await ledger_proposals(db, client, voucher) if any(inventory_key(name) not in names for name in required) else {}
         for name in sorted(required):
             if inventory_key(name) not in names:
-                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' is missing. Review and push the approved company ledgers in Tally Settings"})
+                proposal = proposals.get(inventory_key(name))
+                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' is missing. Review its creation below" if proposal else f"Ledger '{name}' is missing. Review its company master setup",
+                               "proposed_ledger": proposal})
         centres = {str(row.get("cost_centre") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
         if centres:
             nodes = await gateway.collection("CostCentreReadiness", "CostCentre", ["Name"])

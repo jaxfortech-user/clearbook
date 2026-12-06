@@ -1,0 +1,90 @@
+"""Create only reviewed purchase/sales ledgers required by one company voucher."""
+from fastapi import HTTPException
+from sqlalchemy import select
+from app.models.ledger import Ledger
+from app.services.linked_tally import TallyGateway, inventory_key, txt, xml_root, company_post_lock
+from app.services.trading_details import normalize_stock_items
+from app.services.audit_service import log as audit_log
+from app.core.tally_routing import route_tally_xml
+
+
+async def ledger_proposals(db, client, voucher):
+    entries = voucher.approved_entries or voucher.ledger_entries or []
+    if isinstance(entries, str):
+        import json
+        entries = json.loads(entries)
+    names = {inventory_key(row.get('ledger_name') or '') for row in entries +
+             normalize_stock_items(voucher.stock_items, voucher.voucher_type) if isinstance(row, dict)}
+    names.discard('')
+    rows = (await db.execute(select(Ledger).where(Ledger.tenant_id == client.tenant_id,
+                                                 Ledger.is_active == True))).scalars().all()
+    grouped = {}
+    for row in rows:
+        key = inventory_key(row.tally_name)
+        if key in names:
+            grouped.setdefault(key, []).append(row)
+    # Party and tax masters have separate verified workflows. Never guess their
+    # group from debit/credit direction or copy the tenant's entire chart.
+    expected_group = {'purchase': 'Purchase Accounts', 'sales': 'Sales Accounts'}.get(
+        (voucher.voucher_type or '').lower())
+    return {key: {'name': matches[0].tally_name, 'group': matches[0].group}
+            for key, matches in grouped.items() if len(matches) == 1 and expected_group
+            and matches[0].group == expected_group and key != inventory_key(voucher.party_name or '')}
+
+
+async def create_reviewed_ledgers(db, client, voucher, items, company_guid, actor):
+    from app.api.v1.tally import _create_ledger_xml
+    if not items or len(items) > 20:
+        raise HTTPException(422, 'Review at least one missing ledger')
+    proposals = await ledger_proposals(db, client, voucher)
+    if len({inventory_key(item['name']) for item in items}) != len(items) or any(
+        proposals.get(inventory_key(item['name'])) != item for item in items):
+        raise HTTPException(409, 'Ledger definitions changed or are not required by this voucher. Refresh the plan and review again')
+    saved_guid = (client.tally_setup or {}).get('company_guid')
+    if not saved_guid or company_guid != saved_guid:
+        raise HTTPException(409, 'Refresh and verify the company identity before creating ledgers')
+    gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
+    async with company_post_lock(client, client.tally_company):
+        company = await gateway.object('Company', client.tally_company, ['Name', 'GUID'])
+        if txt(company, 'GUID') != saved_guid:
+            raise HTTPException(409, 'The connected Tally company identity changed; no ledgers were created')
+
+        async def catalog():
+            nodes = await gateway.collection('VoucherLedgerSetup', 'Ledger', ['Name', 'Parent'])
+            result = {}
+            for node in nodes:
+                key = inventory_key(txt(node, 'NAME') or node.get('NAME', ''))
+                if key in result:
+                    raise HTTPException(409, 'Tally returned ambiguous ledger names')
+                result[key] = node
+            return result
+
+        current = await catalog()
+        # Validate every existing target before creating any missing master.
+        for item in items:
+            node = current.get(inventory_key(item['name']))
+            if node is not None and inventory_key(txt(node, 'PARENT')) != inventory_key(item['group']):
+                raise HTTPException(409, 'An existing Tally ledger has a different group; review it before continuing')
+        await audit_log(db, 'voucher', voucher.id, 'ledger_setup_approved', client_id=client.id,
+                        tenant_id=client.tenant_id, actor=actor,
+                        details={'company_guid': saved_guid, 'ledgers': items})
+        await db.commit()
+        verified = []
+        for item in items:
+            key = inventory_key(item['name'])
+            if key not in current:
+                try:
+                    xml = _create_ledger_xml(client.tally_company, item['name'], item['group'])
+                    xml_root(await route_tally_xml(client, xml))
+                except Exception as exc:
+                    raise HTTPException(409, 'Ledger creation is not verified. Refresh the plan before retrying; no invoice was posted') from exc
+                current = await catalog()
+            node = current.get(key)
+            if node is None or inventory_key(txt(node, 'PARENT')) != inventory_key(item['group']):
+                raise HTTPException(409, 'Tally did not verify the ledger name and group. No invoice was posted')
+            verified.append(item)
+        await audit_log(db, 'voucher', voucher.id, 'ledger_setup_verified', client_id=client.id,
+                        tenant_id=client.tenant_id, actor=actor,
+                        details={'company_guid': saved_guid, 'ledgers': verified})
+        await db.commit()
+        return {'verified': True, 'ledgers': verified}

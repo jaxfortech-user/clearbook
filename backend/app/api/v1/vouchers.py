@@ -665,6 +665,41 @@ async def auto_allocate_deliveries(voucher_id: str, db: AsyncSession = Depends(g
     return _voucher_to_dict(voucher)
 
 
+class ReviewedLedger(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    group: str = Field(min_length=1, max_length=100)
+
+
+class VoucherLedgerSetupRequest(BaseModel):
+    reviewed: bool
+    company_guid: str
+    ledgers: List[ReviewedLedger]
+
+
+@router.post("/{voucher_id}/setup-ledgers")
+async def setup_voucher_ledgers(voucher_id: str, req: VoucherLedgerSetupRequest,
+                               db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    if user.role not in ('ca_admin', 'super_admin'):
+        raise HTTPException(403, 'Only a CA admin can create company ledgers')
+    if not req.reviewed:
+        raise HTTPException(422, 'Review and approve the ledger names and groups first')
+    query = select(Voucher).where(Voucher.id == voucher_id)
+    if user.role != 'super_admin':
+        query = query.where(Voucher.tenant_id == user.tenant_id)
+    voucher = (await db.execute(query)).scalar_one_or_none()
+    if voucher is None:
+        raise HTTPException(404, 'Voucher not found')
+    if voucher.status not in ('draft', 'pending_approval', 'approved'):
+        raise HTTPException(409, 'Ledger setup is available only before posting')
+    client = (await db.execute(select(Client).where(Client.id == voucher.client_id,
+                                                  Client.tenant_id == voucher.tenant_id))).scalar_one_or_none()
+    if client is None or not client.tally_company:
+        raise HTTPException(409, 'Configure the saved Tally company first')
+    from app.services.voucher_ledger_setup import create_reviewed_ledgers
+    return await create_reviewed_ledgers(db, client, voucher, [item.model_dump() for item in req.ledgers],
+                                        req.company_guid, user.email)
+
+
 @router.get("/{voucher_id}/logistics-plan")
 async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     query = select(Voucher).where(Voucher.id == voucher_id)
