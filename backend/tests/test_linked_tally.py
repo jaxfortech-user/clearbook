@@ -234,6 +234,35 @@ class NativeMappingTests(unittest.TestCase):
         actual=copy.deepcopy(expected); actual.find('LEDGERENTRIES.LIST/AMOUNT').text='315.00'
         self.assertFalse(verify_node(actual,expected,financial=True,stock_items=v.stock_items)['verified'])
 
+    def native_invoice(self):
+        v=voucher(True); details=details_for(v); plan=linked_note_plan(v.id,details)
+        expected=ET.fromstring(invoice_xml(v,'Test',details,plan)).find('.//VOUCHER')
+        actual=copy.deepcopy(expected)
+        originals=actual.findall('LEDGERENTRIES.LIST') + actual.findall('ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST')
+        for row in originals:
+            empty=ET.SubElement(row,'BILLALLOCATIONS.LIST')
+            ET.SubElement(empty,'NAME'); ET.SubElement(empty,'AMOUNT')
+            alias=copy.deepcopy(row); alias.tag='ALLLEDGERENTRIES.LIST'; actual.append(alias)
+        return v,expected,actual
+
+    def test_native_invoice_empty_bills_and_projected_ledgers_do_not_double_count(self):
+        v,expected,actual=self.native_invoice()
+        result=verify_node(actual,expected,financial=True,stock_items=v.stock_items)
+        self.assertTrue(result['verified'],result)
+
+    def test_real_bill_with_missing_amount_is_not_treated_as_empty(self):
+        v,expected,actual=self.native_invoice()
+        bill=actual.find('LEDGERENTRIES.LIST/BILLALLOCATIONS.LIST')
+        bill.find('AMOUNT').text=None
+        with self.assertRaisesRegex(LinkedPostingError,'bill allocation without an amount'):
+            verify_node(actual,expected,financial=True,stock_items=v.stock_items)
+
+    def test_conflicting_financial_projection_is_rejected(self):
+        v,expected,actual=self.native_invoice()
+        actual.find('ALLLEDGERENTRIES.LIST/AMOUNT').text='12345'
+        with self.assertRaisesRegex(LinkedPostingError,'export views disagree'):
+            verify_node(actual,expected,financial=True,stock_items=v.stock_items)
+
     def test_tally_enum_prefixes_cleaned_but_external_entities_rejected(self):
         root=xml_root('<ENVELOPE><BATCHNAME>&#4; Primary Batch</BATCHNAME><X>&#x4; A &amp; B</X></ENVELOPE>')
         self.assertEqual(root.findtext('BATCHNAME').strip(),'Primary Batch')

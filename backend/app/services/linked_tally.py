@@ -236,15 +236,45 @@ def verify_node(actual, expected, *, financial=False, stock_items=None):
         checks["invoice_reference_date"] = txt(actual, "REFERENCEDATE") == txt(expected, "REFERENCEDATE")
         checks["item_mode"] = txt(actual, "ISINVOICE").lower() == "yes"
         checks["stock_rates_units_cost_centres"] = verify_stock_readback(actual, stock_items)
-        def ledgers(node):
+        def summarize_rows(rows):
             totals = defaultdict(Decimal)
             bills = Counter()
-            for row in node.iter():
-                if row.tag in ("LEDGERENTRIES.LIST", "ALLLEDGERENTRIES.LIST", "ACCOUNTINGALLOCATIONS.LIST"):
-                    totals[txt(row, "LEDGERNAME").casefold()] += num(txt(row, "AMOUNT") or "0")
-                if row.tag == "BILLALLOCATIONS.LIST":
-                    bills[(txt(row, "NAME"), txt(row, "BILLTYPE"), num(txt(row, "AMOUNT")))] += 1
+            for row in rows:
+                name, amount = txt(row, "LEDGERNAME").casefold(), txt(row, "AMOUNT")
+                bill_rows = [(txt(bill, "NAME"), txt(bill, "BILLTYPE"), txt(bill, "AMOUNT"))
+                             for bill in row.findall("BILLALLOCATIONS.LIST")]
+                if not name and not amount and not any(any(bill) for bill in bill_rows):
+                    continue
+                if not name or not amount:
+                    raise LinkedPostingError("Tally returned an incomplete financial ledger entry")
+                totals[name] += num(amount)
+                for ref, kind, value in bill_rows:
+                    if not any((ref, kind, value)):
+                        continue  # empty native subcollection placeholder
+                    if not value:
+                        raise LinkedPostingError("Tally returned a bill allocation without an amount")
+                    bills[(ref, kind, num(value))] += 1
             return dict(totals), bills
+
+        def ledgers(node):
+            # Native exports expose both the original ledger rows and an
+            # ALLLEDGERENTRIES projection including inventory accounting rows.
+            # Compare one representation, not their combined duplicate values.
+            direct = node.findall("LEDGERENTRIES.LIST")
+            projection = node.findall("ALLLEDGERENTRIES.LIST")
+            populated = lambda row: bool(txt(row, "LEDGERNAME") or txt(row, "AMOUNT"))
+            if any(populated(row) for row in direct):
+                rows = direct + node.findall("ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")
+            else:
+                rows = list(projection)
+                direct_names = {txt(row, "LEDGERNAME").casefold() for row in rows if populated(row)}
+                rows += [row for row in node.findall("ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")
+                         if txt(row, "LEDGERNAME").casefold() not in direct_names]
+            result = summarize_rows(rows)
+            if any(populated(row) for row in direct) and any(populated(row) for row in projection):
+                if summarize_rows(projection) != result:
+                    raise LinkedPostingError("Tally financial ledger export views disagree; review the existing invoice")
+            return result
         checks["signed_ledger_amounts_and_bill_allocations"] = ledgers(actual) == ledgers(expected)
         checks["invoice_note_references"] = Counter((txt(n, "BASICSHIPDELIVERYNOTE"), txt(n, "BASICSHIPPINGDATE")) for n in actual.findall("INVOICEDELNOTES.LIST")) == Counter((txt(n, "BASICSHIPDELIVERYNOTE"), txt(n, "BASICSHIPPINGDATE")) for n in expected.findall("INVOICEDELNOTES.LIST"))
         if expected.find("ADDRESS.LIST") is not None:
