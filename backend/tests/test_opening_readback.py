@@ -11,7 +11,7 @@ from app.services.opening_plan import execute
 
 
 class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
-    async def run_plan(self, accepted=False, conflicting=False):
+    async def run_plan(self, accepted=False, conflicting=False, stock_timeout=False):
         party=ET.fromstring('<LEDGER NAME="Customer"><PARENT>Sundry Debtors</PARENT><OPENINGBALANCE>-100</OPENINGBALANCE><BILLALLOCATIONS.LIST><NAME>APR-1</NAME><BILLDATE>20260424</BILLDATE><OPENINGBALANCE>-100</OPENINGBALANCE></BILLALLOCATIONS.LIST></LEDGER>')
         capital=ET.fromstring('<LEDGER NAME="Capital"><PARENT>Capital Account</PARENT><OPENINGBALANCE>140</OPENINGBALANCE></LEDGER>')
         stock=ET.fromstring('<STOCKITEM NAME="Pipe"><OPENINGBALANCE>10 Metre</OPENINGBALANCE><OPENINGVALUE>40</OPENINGVALUE><BATCHALLOCATIONS.LIST><GODOWNNAME>Main Warehouse</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME><OPENINGBALANCE>10 Metre</OPENINGBALANCE><OPENINGVALUE>40</OPENINGVALUE></BATCHALLOCATIONS.LIST></STOCKITEM>')
@@ -32,9 +32,17 @@ class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
                 name=root.findtext('HEADER/ID')
                 node=copy.deepcopy(state[name])
                 fields=[n.text for n in root.findall('.//FETCH')]
+                self.assertEqual(root.findtext('.//SVFROMDATE'),'20260501')
+                self.assertEqual(root.findtext('.//SVTODATE'),'20260501')
+                if node.tag=='STOCKITEM':
+                    self.assertNotIn('BatchAllocations.*',fields)
+                    self.assertTrue({'BatchAllocations.GodownName','BatchAllocations.BatchName',
+                        'BatchAllocations.OpeningBalance','BatchAllocations.OpeningValue'}.issubset(fields))
+                    if stock_timeout:
+                        raise TimeoutError('Tally did not respond')
                 # Tally returns an empty list placeholder for the old .List fetch.
                 collection='BillAllocations' if node.tag=='LEDGER' else 'BatchAllocations'
-                if collection+'.*' not in fields:
+                if collection+'.*' not in fields and not any(f.startswith(collection+'.Opening') for f in fields):
                     for child in node.findall(collection.upper()+'.LIST'):
                         child.clear()
                 return '<ENVELOPE><BODY><DATA><TALLYMESSAGE>'+ET.tostring(node,encoding='unicode')+'</TALLYMESSAGE></DATA></BODY></ENVELOPE>'
@@ -91,4 +99,11 @@ class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
         result,writes=await self.run_plan(accepted=True,conflicting=True)
         self.assertEqual(result['state'],'needs_attention')
         self.assertIn('Conflicting opening balance',result['progress']['error'])
+        self.assertEqual(writes,[])
+
+    async def test_stock_timeout_records_exact_step_without_another_write(self):
+        result,writes=await self.run_plan(accepted=True,stock_timeout=True)
+        self.assertEqual(result['state'],'needs_attention')
+        self.assertEqual(result['progress']['current_step'],'Checking opening stock: Pipe')
+        self.assertIn('Checking opening stock: Pipe: Tally did not respond',result['progress']['error'])
         self.assertEqual(writes,[])

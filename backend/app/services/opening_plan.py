@@ -216,7 +216,10 @@ async def execute(db, client, job, actor):
             catalog = await refresh_company(db,client)
             if catalog["company_guid"] != job.company_guid:
                 raise ValueError("Opening plan company identity changed")
-            gateway = TallyGateway(client,client.tally_company,date(1900,1,1),date(2100,12,31))
+            # Master openings are read at cutover. A centuries-wide object period
+            # combined with stock batch exports can make Tally unresponsive.
+            cutover = date.fromisoformat(plan["cutover_date"])
+            gateway = TallyGateway(client,client.tally_company,cutover,cutover)
             if any(active(v) for v in await gateway._vouchers(date(1900,1,1),date(2100,12,31),"GUID,Date,IsCancelled,IsOptional")):
                 raise ValueError("Transactions appeared during cutover; reconcile before resuming")
             target = plan["cutover_date"].replace("-","")
@@ -237,6 +240,7 @@ async def execute(db, client, job, actor):
             for line in plan["lines"]:
                 if line["group"] == "Stock-in-Hand": continue
                 key="ledger:"+line["ledger"]
+                progress["current_step"]="Checking opening ledger: "+line["ledger"]; await save()
                 fields=["Name","Parent","OpeningBalance","BillAllocations.*"]
                 nodes=await gateway.collection("CutoverLedgers","Ledger",["Name"])
                 if not any((n.get("NAME") or txt(n,"NAME")) == line["ledger"] for n in nodes):
@@ -266,6 +270,7 @@ async def execute(db, client, job, actor):
                 progress[key]="verified"; await save()
             grouped=defaultdict(list)
             for row in plan["inventory"]: grouped[row["name"]].append(row)
+            progress["current_step"]="Refreshing inventory setup"; await save()
             catalog=await refresh_company(db,client)
             for name,rows in grouped.items():
                 master=next((m for m in catalog["stock_items"] if m["name"] == name),None)
@@ -274,17 +279,23 @@ async def execute(db, client, job, actor):
                 if master["batchwise"] and any(not r["batch"] for r in rows):
                     raise ValueError(f"Review opening batch names for {name}")
                 key="stock:"+name
-                fields=["Name","OpeningValue","OpeningBalance","BatchAllocations.*"]
+                progress["current_step"]="Checking opening stock: "+name; await save()
+                fields=["Name","OpeningValue","OpeningBalance","BatchAllocations.GodownName",
+                    "BatchAllocations.BatchName","BatchAllocations.Name",
+                    "BatchAllocations.OpeningBalance","BatchAllocations.OpeningValue"]
                 node=await gateway.object("StockItem",name,fields)
                 if not signature_equal(opening_signature(node),expected_signature(rows)):
                     if progress.get(key) == "verified" or num(txt(node,"OPENINGVALUE") or "0"):
                         raise ValueError(f"Conflicting opening stock for {name}")
-                    progress[key]="sending"; await save()
+                    progress[key]="sending"
+                    progress["current_step"]="Applying opening stock: "+name; await save()
                     xml_root(await route_tally_xml(client,opening_xml(client.tally_company,name,master["unit"],rows)))
+                    progress["current_step"]="Verifying opening stock: "+name; await save()
                     node=await gateway.object("StockItem",name,fields)
                     if not signature_equal(opening_signature(node),expected_signature(rows)):
                         raise ValueError(f"Tally has not verified opening stock for {name}")
                 progress[key]="verified"; await save()
+            progress["current_step"]="Reconciling final opening totals"; await save()
             all_ledgers=await gateway.collection("CutoverFinalLedgers","Ledger",["Name","OpeningBalance"])
             all_stock=await gateway.collection("CutoverFinalStock","StockItem",["Name","OpeningValue"])
             ledger_total=sum((num(txt(n,"OPENINGBALANCE") or "0") for n in all_ledgers),Decimal(0))
@@ -292,6 +303,7 @@ async def execute(db, client, job, actor):
             if ledger_total != stock_total or stock_total != sum((Decimal(r["value"]) for r in plan["inventory"]),Decimal(0)):
                 raise ValueError("The complete Tally opening trial balance and inventory do not reconcile; review before posting transactions")
             progress.pop("error",None)
+            progress.pop("current_step",None)
             job.state="verified"
             mappings=copy.deepcopy(client.tally_inventory_mappings or {})
             company_maps=mappings.setdefault(job.company_guid,{})
@@ -312,6 +324,6 @@ async def execute(db, client, job, actor):
                 tenant_id=client.tenant_id,actor=actor,details={"job_id":job.id})
         except Exception as exc:
             job.state="needs_attention"
-            progress["error"]=str(exc)[:1000]
+            progress["error"]=(progress.get("current_step","Opening verification")+": "+str(exc))[:1000]
         await save()
         return job_dict(job)
