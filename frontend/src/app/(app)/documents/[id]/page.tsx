@@ -6,6 +6,7 @@ import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
 import { DocumentPartyReview } from "@/components/document-party-review";
+import { paymentDocumentSide } from "@/lib/payment-document-side";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -255,7 +256,9 @@ function DocumentDetailPage() {
         // Auto-suggest declared side if not yet set
         if (!d.declared_side) {
           const rawType = (d.extracted_data?.document_type || d.document_type || "").toLowerCase().replace(/[\s-]/g, "_");
-          const suggested = DOC_TYPE_TO_SIDE[rawType];
+          const suggested = ["payment", "payment_voucher", "cash_payment"].includes(rawType)
+            ? paymentDocumentSide(rawType, d.extracted_data?.payment_method)
+            : DOC_TYPE_TO_SIDE[rawType];
           if (suggested) setDeclaredSide(suggested);
         }
       })
@@ -288,6 +291,12 @@ function DocumentDetailPage() {
         if (updated.status !== "uploaded" && updated.status !== "processing") {
           clearInterval(poll);
           setDoc(updated);
+          if (!updated.declared_side) {
+            const rawType=(updated.extracted_data?.document_type || updated.document_type || "").toLowerCase().replace(/[\s-]/g,"_");
+            setDeclaredSide(["payment","payment_voucher","cash_payment"].includes(rawType)
+              ? paymentDocumentSide(rawType,updated.extracted_data?.payment_method)
+              : DOC_TYPE_TO_SIDE[rawType] || "");
+          }
           setReextracting(false);
         }
         if (attempts > 30) { clearInterval(poll); setReextracting(false); }
