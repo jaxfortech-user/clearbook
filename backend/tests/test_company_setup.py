@@ -49,13 +49,35 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
             progress={"pipe":{"state":"creating_item"}},state="needs_attention",updated_at=datetime.utcnow())
         data=catalog(); data["units"]=["Metre"]
         complete=catalog(); complete["units"]=["Metre"]
-        complete["stock_items"]=[{"name":"Pipe","unit":"Metre","parent":"Primary"}]
+        complete["stock_items"]=[{"name":"Pipe","unit":"Metre","parent":""}]
         db=SimpleNamespace(commit=AsyncMock())
         with patch("app.services.company_setup.company_post_lock",unlocked), patch("app.services.company_setup.refresh_company",AsyncMock(side_effect=[data,complete])), patch("app.services.company_setup.route_tally_xml",AsyncMock(return_value="<RESPONSE><CREATED>1</CREATED></RESPONSE>")) as write, patch("app.services.company_setup.audit_log",AsyncMock()):
             result=await execute_master_job(db,client,job,"reviewer")
         self.assertEqual(result["state"],"verified")
         self.assertEqual(write.await_count,1)
         self.assertIn("<STOCKITEM",write.await_args.args[1])
+        self.assertEqual(ET.fromstring(write.await_args.args[1]).findtext(".//STOCKITEM/PARENT"), "")
+        self.assertEqual(result["progress"]["pipe"]["parent_group"], "Primary")
+
+    async def test_verified_root_item_is_not_created_again_on_resume(self):
+        client=SimpleNamespace(id="c",tenant_id="t",tally_company="Company")
+        job=SimpleNamespace(id="j",company_guid="guid",payload={"items":[{"name":"Pipe","unit":"Metre","parent_group":"Primary"}]},
+            progress={"pipe":{"state":"verified"},"error":"Old rejected request"},state="needs_attention",updated_at=datetime.utcnow())
+        data=catalog(); data["stock_items"]=[{"name":"Pipe","unit":"Metre","parent":""}]
+        with patch("app.services.company_setup.company_post_lock",unlocked), patch("app.services.company_setup.refresh_company",AsyncMock(return_value=data)), patch("app.services.company_setup.route_tally_xml",AsyncMock()) as write, patch("app.services.company_setup.audit_log",AsyncMock()):
+            result=await execute_master_job(SimpleNamespace(commit=AsyncMock()),client,job,"reviewer")
+        self.assertEqual(result["state"],"verified")
+        self.assertNotIn("error", result["progress"])
+        write.assert_not_awaited()
+
+    async def test_custom_group_mismatch_remains_blocked(self):
+        data=catalog(); data["stock_items"]=[{"name":"Pipe","unit":"Metre","parent":"Plumbing"}]
+        job=SimpleNamespace(id="j",company_guid="guid",payload={"items":[{"name":"Pipe","unit":"Metre","parent_group":"Primary"}]},progress={},state="prepared",updated_at=datetime.utcnow())
+        client=SimpleNamespace(id="c",tenant_id="t",tally_company="Company")
+        with patch("app.services.company_setup.company_post_lock",unlocked), patch("app.services.company_setup.refresh_company",AsyncMock(return_value=data)), patch("app.services.company_setup.route_tally_xml",AsyncMock()) as write:
+            result=await execute_master_job(SimpleNamespace(commit=AsyncMock()),client,job,"reviewer")
+        self.assertEqual(result["state"],"needs_attention")
+        write.assert_not_awaited()
 
     async def test_existing_conflicting_item_is_never_altered(self):
         data=catalog(); data["stock_items"]=[{"name":"Pipe","unit":"Pcs","parent":"Primary"}]
@@ -132,6 +154,14 @@ class OpeningRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["state"],"needs_attention"); write.assert_not_awaited()
 
 class OpeningTests(unittest.TestCase):
+    def test_stock_xml_uses_empty_root_but_preserves_named_groups(self):
+        from app.api.v1.tally import _create_stock_item_xml
+        for group, expected in [("Primary", ""), ("Pipes & Fittings", "Pipes & Fittings")]:
+            node=ET.fromstring(_create_stock_item_xml("Company", "Pipe & elbow", "Pcs", group, True)).find(".//STOCKITEM")
+            self.assertEqual(node.findtext("PARENT"), expected)
+            self.assertEqual(node.findtext("ISBATCHWISEON"), "Yes")
+            self.assertEqual(node.get("NAME"), "Pipe & elbow")
+
     def test_opening_allocations_preserve_values_locations_and_xml_escaping(self):
         rows=[{"godown":"Main & Store","batch":"","quantity":"2.5","value":"25.00"}]
         root=ET.fromstring(opening_xml("A & B","Pipe & fittings","Metre",rows))

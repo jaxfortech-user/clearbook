@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.models.voucher import Voucher
 from app.models.tally_setup_job import TallySetupJob
-from app.services.linked_tally import TallyGateway, inventory_key, company_post_lock, xml_root, _unit_equivalent
+from app.services.linked_tally import TallyGateway, inventory_key, company_post_lock, xml_root, _unit_equivalent, stock_group_name
 from app.services.trading_details import normalize_stock_items, require_xml_text
 from app.services.audit_service import log as audit_log
 from app.core.tally_routing import route_tally_xml
@@ -69,7 +69,7 @@ async def execute_master_job(db, client, job, actor):
                 step = progress.setdefault(step_key, {})
                 existing = next((row for row in catalog["stock_items"] if inventory_key(row["name"]) == step_key), None)
                 if step.get("state") == "verified":
-                    if not existing or inventory_key(existing.get("unit")) != inventory_key(unit) or inventory_key(existing.get("parent")) != inventory_key(parent) or bool(existing.get("batchwise", False)) != bool(item.get("batchwise", False)):
+                    if not existing or inventory_key(existing.get("unit")) != inventory_key(unit) or inventory_key(stock_group_name(existing.get("parent"))) != inventory_key(stock_group_name(parent)) or bool(existing.get("batchwise", False)) != bool(item.get("batchwise", False)):
                         raise ValueError(f"Previously verified master {name} changed; review it before resuming")
                     continue
                 if time.monotonic() - started > 15:
@@ -105,9 +105,9 @@ async def execute_master_job(db, client, job, actor):
                     xml_root(await route_tally_xml(client, _create_stock_item_xml(client.tally_company, name, unit, parent, item.get("batchwise", False))))
                     catalog = await refresh_company(db, client)
                     existing = next((row for row in catalog["stock_items"] if inventory_key(row["name"]) == step_key), None)
-                if not existing or inventory_key(existing.get("unit")) != inventory_key(unit) or inventory_key(existing.get("parent")) != inventory_key(parent) or bool(existing.get("batchwise", False)) != bool(item.get("batchwise", False)):
+                if not existing or inventory_key(existing.get("unit")) != inventory_key(unit) or inventory_key(stock_group_name(existing.get("parent"))) != inventory_key(stock_group_name(parent)) or bool(existing.get("batchwise", False)) != bool(item.get("batchwise", False)):
                     raise ValueError(f"Item '{name}' has not been verified with the approved unit and group. Review its Tally master")
-                step.update(state="verified", tally_name=existing["name"], unit=existing["unit"], parent_group=existing["parent"])
+                step.update(state="verified", tally_name=existing["name"], unit=existing["unit"], parent_group=stock_group_name(existing.get("parent")))
                 job.progress = copy.deepcopy(progress)
                 await db.commit()
             job.state = "verified"

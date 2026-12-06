@@ -611,6 +611,9 @@ def _create_ledger_xml(company: str, ledger_name: str, under_group: str,
 
 
 def _create_stock_item_xml(company: str, item_name: str, uom: str, parent: str, batchwise: bool = False) -> str:
+    # Primary is a reserved root, not a stored StockGroup named "Primary".
+    # Tally's import convention for that root is an empty parent.
+    native_parent = "" if parent.strip().casefold() == "primary" else parent
     return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
   <BODY><IMPORTDATA>
@@ -622,7 +625,7 @@ def _create_stock_item_xml(company: str, item_name: str, uom: str, parent: str, 
       <TALLYMESSAGE xmlns:UDF="TallyUDF">
         <STOCKITEM NAME="{_xml_escape(item_name)}" ACTION="Create">
           <NAME>{_xml_escape(item_name)}</NAME>
-          <PARENT>{_xml_escape(parent)}</PARENT>
+          <PARENT>{_xml_escape(native_parent)}</PARENT>
           <BASEUNITS>{_xml_escape(uom)}</BASEUNITS>
           <ISBATCHWISEON>{"Yes" if batchwise else "No"}</ISBATCHWISEON>
         </STOCKITEM>

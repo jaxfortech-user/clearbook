@@ -60,6 +60,12 @@ def xml_root(raw):
     return root
 
 
+def stock_group_name(parent):
+    """Canonical UI name for Tally's empty/default inventory root."""
+    value = (parent or "").strip()
+    return "Primary" if not value or value.casefold() == "primary" else value
+
+
 def txt(node, tag):
     value = node.findtext(tag)
     if value is None:
@@ -330,7 +336,7 @@ class TallyGateway:
             if name:
                 stock_items.append({"name": name, "unit": txt(node, "BASEUNITS"),
                                     "batchwise": txt(node, "ISBATCHWISEON").lower() == "yes",
-                                    "parent": txt(node, "PARENT")})
+                                    "parent": stock_group_name(txt(node, "PARENT"))})
         stock_items.sort(key=lambda row: row["name"].casefold())
         # Batches are transaction allocations, not globally unique masters. Fetch the
         # batches actually used by each invoice item, scoped to this company/item.
