@@ -21,7 +21,7 @@ A snapshot records discovery, not a promise that every transaction is ready.
    before any further creation. Company advisory locking prevents competing Clearbook writes.
 7. Use the integrated company opening/migration plan for financial balances, outstanding
    bills and stock. Attach the source statements, review all totals and dates, then have a
-   different CA admin approve the operation. The target must be empty. An explicitly reviewed
+   CA admin approve the operation, including the preparing CA. The target must be empty. An explicitly reviewed
    plan may align its books-beginning and financial-year dates; historical transactions are
    never overwritten. The old independent opening imports reject new requests.
 8. Review all voucher readiness issues together. Dated delivery availability is reconstructed

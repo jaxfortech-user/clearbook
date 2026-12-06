@@ -22,7 +22,7 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   async function act(work:()=>Promise<void>){setBusy(true);setError("");try{await work();onChange?.();}catch(e){setError(e instanceof Error?e.message:"VAT workpaper failed");}finally{setBusy(false);}}
   return <section style={{padding:16,background:"#fff",border:"1px solid #cbd5e1",marginTop:12}}>
     <h3>VAT return workpaper · {data?.status || "Loading"}</h3>
-    <p>Use the complete configured tax period. Accounting months must be signed off before a different CA approves this return. Submission is recorded only with the external filing acknowledgement.</p>
+    <p>Use the complete configured tax period. Accounting months must be signed off before an authorised CA approves this return. The same CA may prepare and approve; both actions are recorded. Submission is recorded only with the external filing acknowledgement.</p>
     {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
     <fieldset disabled={busy||data?.status==="SUBMITTED"} style={{display:"grid",gap:10}}>
       <label>Return starts <input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
@@ -34,7 +34,7 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
       {rules.length>0&&<details><summary>Review {rules.length} ledger classifications</summary><div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table><tbody>{rules.map((r,i)=><tr key={i}><td>{r.ledger_name}</td><td>Box {r.box}</td><td>{r.field}</td></tr>)}</tbody></table></div></details>}
       <label>CA preparation note <textarea value={note} onChange={e=>setNote(e.target.value)}/></label>
       <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare and reconcile workpaper</Button>
-      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve as separate CA reviewer</Button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve reviewed VAT workpaper</Button>
     </fieldset>
     {data?.boxes&&<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{width:"100%",marginTop:12}}><thead><tr><th>VAT box</th><th>Amount AED</th><th>VAT AED</th></tr></thead><tbody>{[1,2,3,4,5,6,7,9,10,11,12].map(n=><tr key={n}><td>Box {n}{n===11?" — total inputs":n===12?" — total due tax":""}</td><td>{data.boxes[`box${n}`]?.amount?.toFixed(2)}</td><td>{data.boxes[`box${n}`]?.vat?.toFixed(2)}</td></tr>)}</tbody></table></div>}
     {data?.emirates && Object.keys(data.emirates).length>0 && <details><summary>Standard-rated supplies by reporting emirate</summary>{Object.entries(data.emirates).map(([key,value])=><p key={key}>{key.replaceAll("_"," ")}: {String(value)}</p>)}</details>}

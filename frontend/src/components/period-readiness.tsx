@@ -12,7 +12,7 @@ export function PeriodReadiness({ periodId, signedEvidence }: { periodId:string;
     <p>Checks combine verified transactions, live Tally balances, bank statement coverage and outstanding-item evidence.</p>
     <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={()=>void check()}>{busy?"Checking accounting evidence…":"Check period readiness"}</Button>
     {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
-    {data&&<><p>{data.ready_for_signoff?"Accounting checks passed. A separate CA reviewer can sign off.":"Resolve the following before sign-off."}</p>
+    {data&&<><p>{data.ready_for_signoff?"Accounting checks passed. An authorised CA can sign off.":"Resolve the following before sign-off."}</p>
       <ul>{(data.blocking_issues||[]).map((issue:string)=><li key={issue}>{issue}</li>)}</ul>
       {data.live_tally?.checked_at&&<small>Evidence checked: {new Date(data.live_tally.checked_at).toLocaleString()}</small>}
     </>}

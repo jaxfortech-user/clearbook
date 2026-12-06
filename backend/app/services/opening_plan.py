@@ -205,7 +205,7 @@ async def execute(db, client, job, actor):
     if job.state == "verified":
         return job_dict(job)
     if not job.payload.get("approved_by"):
-        raise HTTPException(409,"A separate CA admin must approve this opening plan")
+        raise HTTPException(409,"A CA admin must approve this opening plan")
     async with company_post_lock(client,client.tally_company):
         plan = job.payload
         progress = copy.deepcopy(job.progress or {})

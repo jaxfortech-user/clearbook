@@ -775,8 +775,6 @@ async def approve_vat_return(
         raise HTTPException(status_code=409, detail="Only a draft VAT workpaper can be approved.")
     if not vat.prepared_by:
         raise HTTPException(status_code=409, detail="Prepare and save the VAT workpaper before requesting approval.")
-    if vat.prepared_by == str(current_user.id):
-        raise HTTPException(status_code=409, detail="The VAT workpaper approver must differ from its preparer.")
     if not period.is_vat_period:
         raise HTTPException(409, "This is not a configured VAT return period")
     if not (vat.evidence or {}).get("configuration"):
@@ -806,7 +804,10 @@ async def approve_vat_return(
     vat.approved_at = datetime.now(timezone.utc)
     _filing_progress(period,{"generate_vat_workings","ca_vat_approval"},True,current_user.id)
     await audit_log(db, "vat_return", str(vat.id), "vat_return_approved", client_id=period.client_id,
-        tenant_id=period.tenant_id, actor=current_user.email, details={"fingerprint": checked["fingerprint"]})
+        tenant_id=period.tenant_id, actor=current_user.email, details={"fingerprint": checked["fingerprint"],
+            "prepared_by":vat.prepared_by,"approved_by":str(current_user.id),
+            "self_approved":vat.prepared_by == str(current_user.id),
+            "approval_mode":"single_ca" if vat.prepared_by == str(current_user.id) else "independent"})
     await db.commit()
     return _serialize_vat(vat)
 

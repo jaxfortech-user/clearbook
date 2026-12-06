@@ -199,24 +199,34 @@ class PDFTests(unittest.TestCase):
 
 class WorkflowAccessTests(unittest.IsolatedAsyncioTestCase):
     async def test_closed_month_allows_separate_ca_vat_approval(self):
+        await self.check_closed_month_ca_vat_approval('preparer')
+
+    async def test_closed_month_allows_preparing_ca_to_approve_vat(self):
+        await self.check_closed_month_ca_vat_approval('reviewer')
+
+    async def check_closed_month_ca_vat_approval(self, preparer):
         from app.api.v1.periods import approve_vat_return
         from app.models.client_period import VATReturnStatus
         vat=VATReturn(id='vat',period_id='p',tenant_id='t',status=VATReturnStatus.DRAFT,
-            prepared_by='preparer',evidence={'configuration':{},'fingerprint':'hash',
+            prepared_by=preparer,evidence={'configuration':{},'fingerprint':'hash',
                 'boxes':{'box1_amount':'100.00','box1_vat':'5.00'}},box1_amount=D(100),box1_vat=D(5))
         period=NS(id='p',client_id='c',tenant_id='t',is_vat_period=True,status=PeriodStatus.CLOSED,vat_return=vat,checklist_items=[NS(item_key='ca_vat_approval',status=ChecklistStatus.PENDING)])
         checked={'configuration':{'input_ledger':'Input VAT','output_ledger':'Output VAT','mappings':[]},'company_guid':'guid','fingerprint':'hash','boxes':{'box1_amount':'100.00','box1_vat':'5.00'}}
         # Nonempty reviewed configuration is required even when the service is mocked.
         vat.evidence['configuration']={'review_note':'Reviewed treatment and controls'}
         with patch('app.api.v1.periods._get_period',AsyncMock(return_value=period)), \
-             patch('app.services.vat_workpaper.evidence',AsyncMock(return_value=checked)), \
-             patch('app.api.v1.periods.audit_log',AsyncMock()):
+             patch('app.services.vat_workpaper.evidence',AsyncMock(return_value=checked)) as evidence, \
+             patch('app.api.v1.periods.audit_log',AsyncMock()) as audit:
             company=NS(tally_setup={'company_guid':'guid'})
             db=NS(commit=AsyncMock(),execute=AsyncMock(return_value=NS(scalar_one=lambda:company)))
             reviewer=NS(id='reviewer',role='ca_admin',email='reviewer@example.test',tenant_id='t')
             result=await approve_vat_return('p',db,reviewer)
             self.assertEqual(result['status'],'APPROVED')
             self.assertEqual(period.checklist_items[0].status,ChecklistStatus.COMPLETE)
+            self.assertEqual(vat.approved_by,'reviewer')
+            self.assertEqual(audit.await_args.kwargs['details']['prepared_by'],preparer)
+            self.assertEqual(audit.await_args.kwargs['details']['self_approved'],preparer=='reviewer')
+            self.assertTrue(evidence.await_args.kwargs['require_closed'])
 
     async def test_incomplete_return_period_remains_blocked(self):
         from app.services.vat_workpaper import evidence
@@ -225,6 +235,26 @@ class WorkflowAccessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,'incomplete'):
             await evidence(db,period,{'return_start':'2026-05-01','return_end':'2026-05-31'})
         db.execute.assert_not_awaited()
+
+    async def test_single_ca_vat_approval_still_rejects_staff_and_changed_sources(self):
+        from app.api.v1.periods import approve_vat_return
+        from app.models.client_period import VATReturnStatus
+        vat=VATReturn(status=VATReturnStatus.DRAFT,prepared_by='ca',
+            evidence={'configuration':{'review_note':'Reviewed'},'fingerprint':'old','boxes':{}})
+        period=NS(vat_return=vat,is_vat_period=True)
+        db=NS(commit=AsyncMock())
+        with patch('app.api.v1.periods._get_period',AsyncMock(return_value=period)), \
+             patch('app.services.vat_workpaper.evidence',AsyncMock(return_value={'fingerprint':'changed','boxes':{}})) as evidence:
+            with self.assertRaises(HTTPException) as staff_error:
+                await approve_vat_return('p',db,NS(id='ca',tenant_id='t',role='ca_staff'))
+            self.assertEqual(staff_error.exception.status_code,403)
+            evidence.assert_not_awaited()
+            with self.assertRaises(HTTPException) as stale_error:
+                await approve_vat_return('p',db,NS(id='ca',tenant_id='t',role='ca_admin'))
+            self.assertEqual(stale_error.exception.status_code,409)
+            self.assertIn('source records changed',stale_error.exception.detail)
+        self.assertEqual(vat.status,VATReturnStatus.DRAFT)
+        db.commit.assert_not_awaited()
 
     async def test_original_report_routes_remain_available(self):
         from app.main import app

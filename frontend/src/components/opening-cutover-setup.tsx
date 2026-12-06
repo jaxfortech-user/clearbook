@@ -36,7 +36,7 @@ export function OpeningCutoverSetup({ clientId }: { clientId: string }) {
   const cr = tables.lines.filter(r => r.type === "credit").reduce((n,r) => n + Number(r.amount),0);
   return <section className={styles.panel} aria-label="Opening balances and migration">
     <h2>Opening balances and migration</h2>
-    <p>Prepare one plan for the trial balance, outstanding bills and stock. A different CA administrator approves it. Existing historical transactions are never overwritten.</p>
+    <p>Prepare one plan for the trial balance, outstanding bills and stock. An authorised CA administrator reviews and approves it, including when they prepared the plan. Approval applies the opening balances in Tally and records who prepared and approved them. Existing historical transactions are never overwritten.</p>
     {error && <p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
     <div className={styles.grid}>
     <label>Financial year starts <input type="date" value={financialYear} onChange={e=>setFinancialYear(e.target.value)}/></label>
@@ -76,7 +76,7 @@ export function OpeningCutoverSetup({ clientId }: { clientId: string }) {
     <label>Review note <textarea rows={4} value={note} onChange={e=>setNote(e.target.value)} placeholder="Explain the cutover source and completed reconciliations" /></label>
     <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy || !data?.setup?.company_guid || !date || !sources.length || !tables.lines.length || note.trim().length<10} onClick={()=>void act(async()=>{
       await api.post(root+"/opening-plan",{company_guid:data.setup.company_guid,cutover_date:date,financial_year_start:financialYear||null,mode,align_empty_company_books_begin:align,source_document_ids:sources,vat_control_ledgers:[inputVat,outputVat].filter(Boolean),...tables,review_note:note});
-    })}>Prepare for separate CA approval</Button>
+    })}>Prepare for CA review</Button>
     {jobs.map((job:any)=><div key={job.id} style={{marginTop:16,padding:12,background:"#f8fafc"}}>
       <strong>Opening plan {job.id} · {job.state}</strong>
       <pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify(job.payload,null,2)}</pre>

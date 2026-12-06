@@ -1,4 +1,4 @@
-"""Integrated cutover setup, separate preparation and approval."""
+"""Integrated cutover setup with explicit, audited CA approval."""
 import copy
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -22,17 +22,20 @@ async def prepare_opening(client_id: str, body: OpeningPlan, db=Depends(get_db),
 async def approve_opening(client_id: str, job_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     client=await scoped_client(client_id,db,user,lock=True)
     if user.role not in ("ca_admin","super_admin"):
-        raise HTTPException(403,"A separate CA admin must approve company cutover")
+        raise HTTPException(403,"A CA admin must approve company cutover")
     job=(await db.execute(select(TallySetupJob).where(TallySetupJob.id==job_id,
         TallySetupJob.client_id==client.id,TallySetupJob.tenant_id==client.tenant_id).with_for_update())).scalar_one_or_none()
     if not job or job.payload.get("kind")!="company_opening":
         raise HTTPException(404,"Opening plan not found")
-    if job.payload["prepared_by"]==user.email:
-        raise HTTPException(409,"The opening plan approver must differ from its preparer")
     if not job.payload.get("approved_by"):
-        job.payload={**copy.deepcopy(job.payload),"approved_by":user.email}
+        self_approved = job.payload["prepared_by"] == user.email
+        job.payload={**copy.deepcopy(job.payload),"approved_by":user.email,
+            "approval_mode": "single_ca" if self_approved else "independent",
+            "self_approved": self_approved}
         await audit_log(db,"client",client.id,"opening_plan_approved",client_id=client.id,
-            tenant_id=client.tenant_id,actor=user.email,details={"job_id":job.id})
+            tenant_id=client.tenant_id,actor=user.email,details={"job_id":job.id,
+                "prepared_by":job.payload["prepared_by"],"approved_by":user.email,
+                "approval_mode":job.payload["approval_mode"],"self_approved":self_approved})
         await db.commit()
     return await execute(db,client,job,user.email)
 
