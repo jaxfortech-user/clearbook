@@ -128,6 +128,8 @@ def document_party_draft(doc, client):
             resolved_value = resolved.get("counterparty_" + field)
             if field == "name":
                 resolved_value = counterparty
+            if field in ('address', 'city', 'country') and f'{counter_prefix}_{field}' in (getattr(doc, 'corrections', None) or {}):
+                continue
             if resolved_value:
                 data[counter_prefix + "_" + field] = resolved_value
     snapshot = {"document_id": doc.id, "client_id": doc.client_id, "side": doc.declared_side, "data": data}

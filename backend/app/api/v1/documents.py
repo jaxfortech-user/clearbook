@@ -580,6 +580,9 @@ def _write_back_resolution(doc, client_row) -> bool:
     else:
         verified = {"vendor_name": counter_name, "vendor_trn": counter_trn,
                     "buyer_name": own_name, "buyer_trn": client_row.trn}
+    prefix = 'buyer' if role == 'issuer' else 'vendor'
+    for field in ('address', 'city', 'country'):
+        verified[f'{prefix}_{field}'] = resolved.get(f'counterparty_{field}')
     corrected = set((doc.corrections or {}).keys())
     data = dict(doc.extracted_data)
     model_values = dict(data.get("model_values") or {})

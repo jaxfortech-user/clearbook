@@ -28,6 +28,38 @@ Description
         self.assertEqual(result['counterparty_name'], 'Oasis Pipe & Fittings LLC')
         self.assertEqual(result['counterparty_trn'], '100000000000201')
 
+    def test_sales_address_comes_from_buyer_block_instead_of_own_model_address(self):
+        source = self.two_column_text()
+        result = classify_invoice_direction({'document_type': 'sales_invoice', 'source_text': source,
+            'buyer_address': 'Warehouse 21, Oasis Industrial Estate, Ras Al Khor'}, '100000000000201')
+        self.assertEqual(result['buyer_address'], 'Unit 14, Crescent Trade Centre, Al Quoz Industrial Area 3')
+        self.assertEqual(result['buyer_city'], 'Dubai')
+        self.assertEqual(result['buyer_country'], 'United Arab Emirates')
+        self.assertEqual(result['model_values']['buyer_address'], 'Warehouse 21, Oasis Industrial Estate, Ras Al Khor')
+
+    def test_purchase_address_comes_from_supplier_block(self):
+        result = classify_invoice_direction({'document_type': 'purchase_invoice', 'source_text': self.two_column_text(),
+            'vendor_address': 'Our wrong address'}, '100000000000001')
+        self.assertEqual(result['vendor_address'], 'Warehouse 21, Oasis Industrial Estate, Ras Al Khor')
+
+    def test_unreadable_mailing_block_does_not_keep_an_unverified_address(self):
+        source = self.two_column_text().replace('Dubai, United Arab Emirates', 'No explicit city and country')
+        result = classify_invoice_direction({'document_type': 'sales_invoice', 'source_text': source,
+            'buyer_address': 'Own address guessed by model'}, '100000000000201')
+        self.assertIsNone(result['buyer_address'])
+
+    def test_saving_declaration_preserves_reviewed_address_correction(self):
+        from types import SimpleNamespace
+        from app.api.v1.documents import _write_back_resolution
+        client = SimpleNamespace(trn='100000000000201', name='Oasis', tally_company='Oasis')
+        doc = SimpleNamespace(declared_side='our_sales_invoice', corrections={'buyer_address': 'Reviewed office'},
+            extracted_data={'source_text': self.two_column_text(), 'buyer_address': 'Reviewed office'})
+        self.assertTrue(_write_back_resolution(doc, client))
+        self.assertEqual(doc.extracted_data['buyer_address'], 'Reviewed office')
+        doc.corrections = {}
+        self.assertTrue(_write_back_resolution(doc, client))
+        self.assertEqual(doc.extracted_data['buyer_address'], 'Unit 14, Crescent Trade Centre, Al Quoz Industrial Area 3')
+
     def test_wrong_or_absent_own_trn_is_still_rejected(self):
         for text in (self.two_column_text(buyer='100000000000999'),
                      self.two_column_text().replace('TRN 100000000000001', ''),

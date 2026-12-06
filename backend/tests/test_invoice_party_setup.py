@@ -119,6 +119,7 @@ class InvoicePartySetupTests(unittest.IsolatedAsyncioTestCase):
     async def test_blank_trn_cannot_be_filled_on_unverified_address_evidence(self):
         self.master.find('VATTINNUMBER').text = ''
         self.doc.extracted_data['vendor_address'] = 'Wrong AI address'
+        self.doc.corrections = {'vendor_address': 'Wrong AI address'}
         result, _, sync = await self.invoke(allow_create=True)
         self.assertIn('invoice block', result['message'])
         sync.assert_not_awaited()
@@ -154,17 +155,18 @@ class InvoicePartySetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_address_is_reviewed_instead_of_invented(self):
         self.doc.extracted_data['vendor_address'] = ''
+        self.doc.extracted_data['source_text'] = self.doc.extracted_data['source_text'].replace('Warehouse 1\n', '')
         result, _, sync = await self.invoke(existing=False, allow_create=True)
         self.assertEqual(result['code'], 'party_unverified')
         sync.assert_not_awaited()
         self.db.add.assert_not_called()
 
-    async def test_address_from_the_other_party_is_not_automatically_created(self):
+    async def test_address_from_the_other_party_is_corrected_from_source_before_creation(self):
         self.doc.extracted_data['vendor_address'] = 'Our office'
         result, _, sync = await self.invoke(existing=False, allow_create=True)
-        self.assertIn('invoice block', result['message'])
-        self.db.add.assert_not_called()
-        sync.assert_not_awaited()
+        self.assertIsNone(result)
+        self.assertEqual(self.db.add.call_args.args[0].address, 'Warehouse 1')
+        sync.assert_awaited_once()
 
     async def test_uncertain_transport_does_not_claim_party_verified(self):
         from fastapi import HTTPException

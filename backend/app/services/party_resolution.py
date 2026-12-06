@@ -114,6 +114,24 @@ def _letterhead(lines: list):
     return None
 
 
+def _counterparty_mailing(counter):
+    """Read UAE mailing fields from the same labelled block as its TRN."""
+    lines = [line.strip() for line in (counter.get('text') or '').splitlines() if line.strip()]
+    if lines and _name_from_line(lines[0]) == counter['name']:
+        lines.pop(0)
+    lines = [line for line in lines if not TRN_RE.search(line)]
+    if not lines:
+        return {}
+    location = re.fullmatch(r'(.+?),\s*(United Arab Emirates|UAE|U\.A\.E\.?)', lines[-1], re.IGNORECASE)
+    if not location:
+        return {}
+    address = '\n'.join(lines[:-1]).strip()
+    if not address:
+        return {}
+    return {'counterparty_address': address, 'counterparty_city': location.group(1).strip(),
+            'counterparty_country': location.group(2).strip()}
+
+
 def resolve_side(text: str, our_trn) -> dict:
     """Return role ('issuer' or 'buyer'), the counterparty TRN and name, and the evidence used."""
     ours = digits(our_trn)
@@ -127,14 +145,14 @@ def resolve_side(text: str, our_trn) -> dict:
         counter = party[0] if party else (head if head and head["trn"] != ours else None)
         if counter:
             return {"role": "buyer", "counterparty_trn": counter["trn"], "counterparty_name": counter["name"],
-                    "evidence": "our TRN in the Bill to block"}
+                    "evidence": "our TRN in the Bill to block", **_counterparty_mailing(counter)}
         return {"role": None, "reason": "we are the buyer but no counterparty block was found"}
 
     if head and head["trn"] == ours:
         counter = party[0] if party else (bill_to[0] if bill_to and bill_to[0]["trn"] != ours else None)
         if counter:
             return {"role": "issuer", "counterparty_trn": counter["trn"], "counterparty_name": counter["name"],
-                    "evidence": "our TRN in the letterhead"}
+                    "evidence": "our TRN in the letterhead", **_counterparty_mailing(counter)}
         return {"role": None, "reason": "we are the issuer but no counterparty block was found"}
 
     return {"role": None, "reason": "our TRN is not on this document's letterhead or Bill to block"}
@@ -184,4 +202,9 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
     else:
         result.update(buyer_name=counter, buyer_trn=counter_trn, vendor_trn=digits(our_trn))
         if own_name: result['vendor_name'] = own_name
+    prefix = 'vendor' if buyer else 'buyer'
+    for field in ('address', 'city', 'country'):
+        key = f'{prefix}_{field}'
+        originals.setdefault(key, result.get(key))
+        result[key] = resolved.get(f'counterparty_{field}')
     return result

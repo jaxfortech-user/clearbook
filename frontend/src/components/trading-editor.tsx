@@ -9,6 +9,9 @@ const emptyDispatchFields = { delivery_note_no: "", date: "", dispatch_doc_no: "
 type Dispatch = typeof emptyDispatchFields & { allocations: Allocation[] };
 const emptyDispatch: Dispatch = { ...emptyDispatchFields, allocations: [] };
 const inventoryMappingKey = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+const inventoryErrorMessage = (error: unknown) => error instanceof TypeError
+  ? "Connection lost during the Tally inventory check. Check Clearbook’s connection and that Tally is responsive, then click Refresh Tally inventory."
+  : error instanceof Error ? error.message : "Could not sync Tally inventory";
 const dispatchLabels: Record<keyof typeof emptyDispatchFields, string> = { delivery_note_no: "Delivery / receipt note number", date: "Delivery / receipt date", dispatch_doc_no: "Dispatch document number", dispatched_through: "Dispatched through", destination: "Destination", carrier_name: "Carrier / agent", bill_of_lading_no: "Bill of lading / LR-RR number", bill_of_lading_date: "Bill of lading / LR-RR date", motor_vehicle_no: "Vehicle number", consignee_name: "Consignee name", consignee_address: "Consignee address", consignee_state: "Consignee state / emirate", consignee_country: "Consignee country", notes: "Additional notes" };
 export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: any; onSaved: (value: any) => void; onDirtyChange: (value: boolean) => void }) {
   const [mode, setMode] = useState("accounting_invoice"), [stock, setStock] = useState<Stock[]>([]), [dispatch, setDispatch] = useState<Dispatch[]>([]), [address, setAddress] = useState("");
@@ -109,12 +112,13 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     autoInventoryAttemptedFor.current = voucher.id;
     void (async () => {
       setInventoryBusy(true);
+      setError("");
       try {
         const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory/resolve`, { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
         const result = await response.json();
         if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not sync Tally inventory");
         setTallyInventory(result);
-      } catch (e) { setError(e instanceof Error ? e.message : "Could not sync Tally inventory"); }
+      } catch (e) { setError(inventoryErrorMessage(e)); }
       finally { setInventoryBusy(false); }
     })();
   }, [voucher.id, mode, logisticsMode, voucher.raw_status, voucher.status]);
@@ -132,7 +136,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/tally-inventory/resolve`, { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
       const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not sync Tally inventory");
       setTallyInventory(result);
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not sync Tally inventory"); }
+    } catch (e) { setError(inventoryErrorMessage(e)); }
     finally { setInventoryBusy(false); }
   }
   async function saveInventoryMapping(sourceKind: "godowns" | "stock_items" | "batches", sourceName: string, tallyName: string, stockItemName?: string, tallyUnit?: string) {

@@ -473,10 +473,14 @@ async def resolve_tally_inventory(voucher_id: str, db: AsyncSession = Depends(ge
         all_maps = copy.deepcopy(client.tally_inventory_mappings or {})
         company_maps = all_maps.get(catalog["company_guid"], {})
         details, company_maps, learned = resolve_inventory_mappings(details, catalog, company_maps)
-        catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
+        missing_batch_items = {row.name for row in details.stock_items} - set(catalog['batches'])
+        if missing_batch_items:
+            catalog["batches"].update(await gateway.batch_masters(missing_batch_items))
         details, company_maps, learned_again = resolve_inventory_mappings(details, catalog, company_maps)
         for kind, values in learned_again.items(): learned.setdefault(kind, {}).update(values)
-        catalog["batches"].update(await gateway.batch_masters({row.name for row in details.stock_items}))
+        missing_batch_items = {row.name for row in details.stock_items} - set(catalog['batches'])
+        if missing_batch_items:
+            catalog["batches"].update(await gateway.batch_masters(missing_batch_items))
         if learned:
             all_maps[catalog["company_guid"]] = company_maps
             client.tally_inventory_mappings = all_maps

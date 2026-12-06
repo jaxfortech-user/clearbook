@@ -389,14 +389,21 @@ class TallyGateway:
     async def batch_masters(self, stock_names):
         names = set(stock_names)
         result = {name: set() for name in names}
-        for name in sorted(names):
+        if names:
             try:
-                node = await self.object("StockItem", name, ["Name", "IsBatchwiseOn", "BatchAllocations.*"])
-                for batch in node.findall(".//BATCHALLOCATIONS.LIST"):
-                    value = txt(batch, "BATCHNAME") or txt(batch, "NAME")
-                    if value: result[name].add(value)
+                # StockItem Object exports with batch allocations can stall
+                # native Tally. One company-scoped collection covers openings.
+                nodes = await self.collection('ItemOpeningBatches', 'StockItem', ['Name', 'BatchAllocations.*'])
+                for node in nodes:
+                    name = txt(node, 'NAME') or node.get('NAME', '')
+                    if name not in names:
+                        continue
+                    for batch in node.findall('.//BATCHALLOCATIONS.LIST'):
+                        value = txt(batch, 'BATCHNAME') or txt(batch, 'NAME')
+                        if value:
+                            result[name].add(value)
             except LinkedPostingError:
-                continue
+                pass
         if names:
             # Batch names also originate in receipt transactions, not just openings.
             vouchers = await self._vouchers(date(1900,1,1), self.last,
