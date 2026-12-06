@@ -981,7 +981,7 @@ function ClientDetailInner() {
                                       {new Date(item.completed_at).toLocaleDateString("en-AE")}
                                     </span>
                                   )}
-                                  {period.status === "OPEN" && item.item_key !== "ca_signoff" && <button onClick={()=>void handleTickItem(period.id,item.item_key,item.status,true)}>Review applicability</button>}
+                                  {period.status === "OPEN" && item.item_key !== "ca_signoff" && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void handleTickItem(period.id,item.item_key,item.status,true)}>Review applicability</Button>}
                                   {isNA && <span style={{ fontSize: "10.5px", color: "#a3a3a3", flexShrink: 0 }}>N/A</span>}
                                 </div>
                               );

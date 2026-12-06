@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/button";
 import { useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -42,7 +43,7 @@ export function DocumentPartyReview({ clientId, documentId }: { clientId: string
       <label>Credit period (days)<input style={style} type="number" required min={0} max={3650} value={review.draft.credit_days} onChange={e => update("credit_days", Number(e.target.value))} /></label>
       <label><input type="checkbox" checked={review.draft.maintain_billwise} onChange={e => update("maintain_billwise", e.target.checked)} /> Maintain balances bill by bill</label>
       <label style={{ gridColumn: "1 / -1" }}><input type="checkbox" required checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I reviewed these details against the source document.</label>
-      <button disabled={!confirmed || busy} type="submit">{busy ? "Saving…" : "Create reviewed party"}</button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" disabled={!confirmed || busy} type="submit">{busy ? "Saving…" : "Create reviewed party"}</Button>
     </fieldset></form>)}
   </section>;
 }

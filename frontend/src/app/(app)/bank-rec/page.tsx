@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/button";
 import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
 import { useEffect, useRef, useState } from "react";
@@ -89,7 +90,7 @@ export default function BankRecPage() {
       </div>
       {clientId && <label style={{margin:"12px 28px",display:"block"}}>Statement bank account <select value={bankLedger} onChange={e=>setBankLedger(e.target.value)}><option value="">Match the account printed on the statement</option>{bankAccounts.map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
       {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
-      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} <button disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</button></div>}
+      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
 
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
 

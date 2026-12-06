@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { api, uploadDocument } from "@/lib/api";
 import { parseInventoryImport } from "@/lib/inventory-import";
@@ -63,14 +64,14 @@ export function OpeningCutoverSetup({ clientId }: { clientId: string }) {
     <label>Opening output VAT control ledger (optional) <input value={outputVat} onChange={e=>setOutputVat(e.target.value)}/></label>
     <p>Select both control ledgers to present a single net VAT balance.</p>
     <label>Review note <input style={{width:"100%"}} value={note} onChange={e=>setNote(e.target.value)} placeholder="Explain the cutover source and completed reconciliations" /></label>
-    <button disabled={busy || !data?.setup?.company_guid || !date || !sources.length || !tables.lines.length || note.trim().length<10} onClick={()=>void act(async()=>{
+    <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy || !data?.setup?.company_guid || !date || !sources.length || !tables.lines.length || note.trim().length<10} onClick={()=>void act(async()=>{
       await api.post(root+"/opening-plan",{company_guid:data.setup.company_guid,cutover_date:date,financial_year_start:financialYear||null,mode,align_empty_company_books_begin:align,source_document_ids:sources,vat_control_ledgers:[inputVat,outputVat].filter(Boolean),...tables,review_note:note});
-    })}>Prepare for separate CA approval</button>
+    })}>Prepare for separate CA approval</Button>
     {jobs.map((job:any)=><div key={job.id} style={{marginTop:16,padding:12,background:"#f8fafc"}}>
       <strong>Opening plan {job.id} · {job.state}</strong>
       <pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify(job.payload,null,2)}</pre>
       {job.progress?.error && <p role="alert">{job.progress.error}</p>}
-      {job.state!=="verified" && <button disabled={busy} onClick={()=>void act(async()=>{await api.post(root+`/opening-plan/${job.id}/approve`,{});})}>Approve reviewed plan and verify in Tally</button>}
+      {job.state!=="verified" && <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={()=>void act(async()=>{await api.post(root+`/opening-plan/${job.id}/approve`,{});})}>Approve reviewed plan and verify in Tally</Button>}
     </div>)}
   </section>;
 }

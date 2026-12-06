@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { api, uploadDocument } from "@/lib/api";
 import { parseInventoryImport } from "@/lib/inventory-import";
@@ -32,8 +33,8 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
       <p>Columns: ledger_name,box,field,emirate. Box 1 needs the reviewed reporting emirate. Optional voucher_id restricts a rule to one source; optional normal_balance is debit or credit for reviewed reverse-charge classifications. Field is amount or vat. Use box 0 to explicitly exclude party, cash and other non-tax entries. Editable boxes are 1–7 and 9–10. Totals are calculated.</p>
       {rules.length>0&&<details><summary>Review {rules.length} ledger classifications</summary><table><tbody>{rules.map((r,i)=><tr key={i}><td>{r.ledger_name}</td><td>Box {r.box}</td><td>{r.field}</td></tr>)}</tbody></table></details>}
       <label>CA preparation note <textarea value={note} onChange={e=>setNote(e.target.value)}/></label>
-      <button onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare and reconcile workpaper</button>
-      <button disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve as separate CA reviewer</button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare and reconcile workpaper</Button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve as separate CA reviewer</Button>
     </fieldset>
     {data?.boxes&&<table style={{width:"100%",marginTop:12}}><thead><tr><th>VAT box</th><th>Amount AED</th><th>VAT AED</th></tr></thead><tbody>{[1,2,3,4,5,6,7,9,10,11,12].map(n=><tr key={n}><td>Box {n}{n===11?" — total inputs":n===12?" — total due tax":""}</td><td>{data.boxes[`box${n}`]?.amount?.toFixed(2)}</td><td>{data.boxes[`box${n}`]?.vat?.toFixed(2)}</td></tr>)}</tbody></table>}
     {data?.emirates && Object.keys(data.emirates).length>0 && <details><summary>Standard-rated supplies by reporting emirate</summary>{Object.entries(data.emirates).map(([key,value])=><p key={key}>{key.replaceAll("_"," ")}: {String(value)}</p>)}</details>}
@@ -41,7 +42,7 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
     {data?.status==="APPROVED"&&<fieldset disabled={busy}>
       <label>EmaraTax submission reference <input value={ack} onChange={e=>setAck(e.target.value)}/></label>
       <label>Filing acknowledgement <input type="file" onChange={e=>{const f=e.target.files?.[0];if(f)void act(async()=>setAckDoc((await uploadDocument(f,clientId)).id));}}/></label>
-      <button disabled={!ack.trim()||!ackDoc} onClick={()=>void act(async()=>{await api.post(root+"/ack",{emaratax_ref:ack,ack_document_id:ackDoc});setData(await api.get(root+"/vat"));})}>Record verified filing evidence</button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!ack.trim()||!ackDoc} onClick={()=>void act(async()=>{await api.post(root+"/ack",{emaratax_ref:ack,ack_document_id:ackDoc});setData(await api.get(root+"/vat"));})}>Record verified filing evidence</Button>
     </fieldset>}
   </section>;
 }

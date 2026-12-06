@@ -1,4 +1,5 @@
 "use client";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { parseInventoryImport } from "@/lib/inventory-import";
 import { uploadDocument } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
@@ -64,18 +65,18 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
   return <section style={{ padding: 20, border: "1px solid #cbd5e1", borderRadius: 10, background: "white", marginTop: 16 }}>
     <h2>Company Tally setup</h2>
     <p>Verify this company, review inventory requirements together, then approve any missing masters. Opening quantities belong to the integrated company cutover plan; creating items does not create stock.</p>
-    <button type="button" disabled={busy} onClick={() => void perform(async () => {
+    <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => {
       await request("/refresh", {}); await load(); setApproved(false);
       setMessage("Company identity and live inventory checked.");
-    })}>{busy ? "Working…" : "Read company setup from Tally"}</button>
+    })}>{busy ? "Working…" : "Read company setup from Tally"}</Button>
     {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
     {message && <p role="status">{message}</p>}
-    {error && <button type="button" disabled={busy} onClick={() => void perform(async () => { setIdentity(await request("/identity")); })}>Inspect connected company identity</button>}
+    {error && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => { setIdentity(await request("/identity")); })}>Inspect connected company identity</Button>}
     {identity && <div><p>Connected: {identity.company} · {identity.company_guid}. Previously verified: {identity.previous_guid || "none"}.</p>
-      <button type="button" disabled={busy} onClick={() => void perform(async () => {
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => {
         await request("/reconnect", { previous_guid: identity.previous_guid || "", company_guid: identity.company_guid });
         setIdentity(null); await load();
-      })}>Confirm this company identity and reconnect</button></div>}
+      })}>Confirm this company identity and reconnect</Button></div>}
     {catalog && <>
       <p>Verified company: <strong>{catalog.company}</strong> · {catalog.stock_items.length} items · {catalog.units.length} units · {catalog.godowns.length} godowns. Checked {new Date(catalog.synced_at).toLocaleString()}.</p>
       <p>Delivery/receipt tracking: {catalog.tracking_enabled ? "enabled" : "not enabled — enable it in the Tally company before linked-note posting"}.</p>
@@ -90,8 +91,8 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
         </label>}
       </li>)}</ul>
       <p>Use the Inventory matching section on an invoice to confirm an equivalent existing item. Those choices are remembered for this company.</p>
-      <p><a download="inventory-items.csv" href="data:text/csv;charset=utf-8,name%2Cunit%2Cparent_group%2Cbatchwise%2Cdecimal_places%0A">Download item-list template</a></p>
-      <button type="button" disabled={busy} onClick={addMissing}>Prepare missing items from documents</button>
+      <p><a className={buttonVariants({ variant: "outline" })} download="inventory-items.csv" href="data:text/csv;charset=utf-8,name%2Cunit%2Cparent_group%2Cbatchwise%2Cdecimal_places%0A">Download item-list template</a></p>
+      <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={addMissing}>Prepare missing items from documents</Button>
       <label style={{ display: "block", marginTop: 12 }}>Import a reviewed item list (CSV columns: name, unit, parent_group)
         <input type="file" accept=".csv,.json" disabled={busy} onChange={e => void perform(async () => {
           const file = e.target.files?.[0]; if (!file) return;
@@ -110,7 +111,7 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
           <label><input type="checkbox" checked={item.batchwise === true} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, batchwise: e.target.checked } : row)); setApproved(false); }} /> Track batches for this item</label>
         </div>)}
         <label><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)} /> I reviewed the names, simple units and their precision, stock groups and batch settings and approve creating missing masters in {catalog.company}.</label>
-        <p><button type="button" disabled={!approved || items.some(row => !row.name.trim() || !row.unit.trim() || !row.parent_group) || !!catalog.master_warnings?.length} onClick={() => void perform(async () => {
+        <p><Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!approved || items.some(row => !row.name.trim() || !row.unit.trim() || !row.parent_group) || !!catalog.master_warnings?.length} onClick={() => void perform(async () => {
           let job = await request("/approve", { company_guid: catalog.company_guid, items });
           while (job.state === "pending") {
             await load();
@@ -118,18 +119,18 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
           }
           await load(); setApproved(false);
           setMessage(job.state === "verified" ? "All approved masters verified in Tally." : "Setup needs attention. Review and resume the recorded operation below.");
-        })}>Create approved setup and verify</button></p>
+        })}>Create approved setup and verify</Button></p>
       </fieldset>}
     </>}
     <h3>Setup operation history</h3>
     {(data?.jobs || []).map((job: any) => <div key={job.id} style={{ borderTop: "1px solid #e2e8f0", padding: 10 }}>
       <strong>{job.state.replaceAll("_", " ")}</strong>
       {Object.entries(job.progress || {}).map(([key, step]: [string, any]) => <p key={key}>{key === "error" ? String(step) : key + ": " + step.state}</p>)}
-      {job.state !== "verified" && <button type="button" disabled={busy} onClick={() => void perform(async () => {
+      {job.state !== "verified" && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => {
         let result = await request("/jobs/" + job.id + "/resume", {});
         while (result.state === "pending") { await load(); result = await request("/jobs/" + job.id + "/resume", {}); }
         await load();
-      })}>Check Tally and resume this setup</button>}
+      })}>Check Tally and resume this setup</Button>}
     </div>)}
     <p>Opening quantities are imported with the trial balance and outstanding bills in the company Opening balances and migration panel.</p>
   </section>;
