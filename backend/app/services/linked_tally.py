@@ -354,7 +354,7 @@ class TallyGateway:
         result = {name: set() for name in names}
         for name in sorted(names):
             try:
-                node = await self.object("StockItem", name, ["Name", "IsBatchwiseOn", "BatchAllocations.List"])
+                node = await self.object("StockItem", name, ["Name", "IsBatchwiseOn", "BatchAllocations.*"])
                 for batch in node.findall(".//BATCHALLOCATIONS.LIST"):
                     value = txt(batch, "BATCHNAME") or txt(batch, "NAME")
                     if value: result[name].add(value)
@@ -424,7 +424,7 @@ class TallyGateway:
                   for n in plan for i in n["items"]}
         balances = defaultdict(Decimal)
         for name in sorted({key[0] for key in wanted}):
-            master = await self.object("StockItem", name, ["Name", "BaseUnits", "OpeningBalance", "BatchAllocations.List"])
+            master = await self.object("StockItem", name, ["Name", "BaseUnits", "OpeningBalance", "BatchAllocations.*"])
             opening = txt(master, "OPENINGBALANCE")
             total = quantity(opening)[0] if opening and opening.strip() not in ("0", "0.00") else Decimal(0)
             allocated = Decimal(0)

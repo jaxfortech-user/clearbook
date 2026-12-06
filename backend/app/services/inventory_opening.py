@@ -78,7 +78,7 @@ async def execute_opening_job(db, client, job, actor):
                 if any(row["unit"] != master["unit"] for row in rows): raise ValueError(f"Opening unit differs from Tally for {name}")
                 if any(row["godown"] not in catalog["godowns"] for row in rows): raise ValueError(f"Choose a verified godown for {name}")
                 if master["batchwise"] and any(not row.get("batch") for row in rows): raise ValueError(f"Provide opening batch names for {name}")
-                node = await gateway.object("StockItem", name, ["Name", "OpeningBalance", "OpeningValue", "BatchAllocations.List"])
+                node = await gateway.object("StockItem", name, ["Name", "OpeningBalance", "OpeningValue", "BatchAllocations.*"])
                 matches = signature_equal(opening_signature(node), expected_signature(rows))
                 if step.get("state") in ("sending", "verified") and matches:
                     step["state"] = "verified"
@@ -93,7 +93,7 @@ async def execute_opening_job(db, client, job, actor):
                     job.progress = copy.deepcopy(progress)
                     await db.commit()
                     xml_root(await route_tally_xml(client, opening_xml(client.tally_company, name, master["unit"], rows)))
-                    node = await gateway.object("StockItem", name, ["Name", "OpeningBalance", "OpeningValue", "BatchAllocations.List"])
+                    node = await gateway.object("StockItem", name, ["Name", "OpeningBalance", "OpeningValue", "BatchAllocations.*"])
                     if not signature_equal(opening_signature(node), expected_signature(rows)):
                         raise ValueError(f"Tally has not verified the opening allocations for {name}. Check the existing master before resuming")
                     step["state"] = "verified"

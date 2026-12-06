@@ -237,7 +237,7 @@ async def execute(db, client, job, actor):
             for line in plan["lines"]:
                 if line["group"] == "Stock-in-Hand": continue
                 key="ledger:"+line["ledger"]
-                fields=["Name","Parent","OpeningBalance","BillAllocations.List"]
+                fields=["Name","Parent","OpeningBalance","BillAllocations.*"]
                 nodes=await gateway.collection("CutoverLedgers","Ledger",["Name"])
                 if not any((n.get("NAME") or txt(n,"NAME")) == line["ledger"] for n in nodes):
                     if line["group"] != "Primary":
@@ -274,7 +274,7 @@ async def execute(db, client, job, actor):
                 if master["batchwise"] and any(not r["batch"] for r in rows):
                     raise ValueError(f"Review opening batch names for {name}")
                 key="stock:"+name
-                fields=["Name","OpeningValue","OpeningBalance","BatchAllocations.List"]
+                fields=["Name","OpeningValue","OpeningBalance","BatchAllocations.*"]
                 node=await gateway.object("StockItem",name,fields)
                 if not signature_equal(opening_signature(node),expected_signature(rows)):
                     if progress.get(key) == "verified" or num(txt(node,"OPENINGVALUE") or "0"):

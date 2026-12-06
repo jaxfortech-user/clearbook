@@ -11,6 +11,56 @@ const templates = {
   inventory: "name,unit,godown,batch,quantity,value\n",
 };
 
+const money = (value: unknown) => new Intl.NumberFormat("en-AE", {style:"currency",currency:"AED"}).format(Number(value || 0));
+const displayDate = (value: string) => value ? new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(value)) : "Not specified";
+
+function SavedOpeningPlan({job, busy, approve}: {job:any; busy:boolean; approve:()=>void}) {
+  const plan=job.payload || {};
+  const lines=plan.lines || [], bills=plan.bills || [], inventory=plan.inventory || [];
+  const debit=lines.filter((r:any)=>r.type==="debit").reduce((n:number,r:any)=>n+Number(r.amount),0);
+  const credit=lines.filter((r:any)=>r.type==="credit").reduce((n:number,r:any)=>n+Number(r.amount),0);
+  const stock=inventory.reduce((n:number,r:any)=>n+Number(r.value),0);
+  const verified=job.state==="verified";
+  const approved=Boolean(plan.approved_by);
+  const tables=[
+    {title:"Opening trial balance",rows:lines,columns:[["ledger","Ledger"],["group","Group"],["type","Debit / credit"],["amount","Amount"]]},
+    {title:"Outstanding customer and supplier bills",rows:bills,columns:[["ledger","Party"],["reference","Bill reference"],["date","Bill date"],["type","Debit / credit"],["amount","Amount"]]},
+    {title:"Opening stock allocations",rows:inventory,columns:[["name","Item"],["unit","Unit"],["godown","Warehouse"],["batch","Batch"],["quantity","Quantity"],["value","Value"]]},
+  ];
+  return <article className={styles.savedPlan} aria-label="Saved opening plan">
+    <h3>Saved opening plan — {verified?"Verified in Tally":job.state==="needs_attention"?"Needs attention":approved?"Approved; verification pending":"Ready for CA review"}</h3>
+    <p className={styles.hint}>Plan reference: {job.id}</p>
+    <div className={styles.grid}>
+      <div><strong>Financial year starts</strong><p>{displayDate(plan.financial_year_start)}</p></div>
+      <div><strong>Cutover date</strong><p>{displayDate(plan.cutover_date)}</p></div>
+      <div><strong>Setup type</strong><p>{plan.mode==="migration"?"Balances brought forward":"New books"}</p></div>
+      <div><strong>Supporting documents</strong><p>{plan.source_document_ids?.length || 0} saved with this plan</p></div>
+    </div>
+    <div className={styles.summary}>
+      <p>Debits {money(debit)} · Credits {money(credit)} · Difference {money(debit-credit)}</p>
+      <p>{bills.length} outstanding bills · {inventory.length} stock allocations · Stock value {money(stock)}</p>
+    </div>
+    {tables.map(({title,rows,columns})=><details key={title} className={styles.reviewDetails} open>
+      <summary>{title} ({rows.length})</summary>
+      {rows.length ? <div className={styles.reviewTable} role="region" aria-label={title} tabIndex={0}><table>
+        <thead><tr>{columns.map(([key,label])=><th key={key} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{rows.map((row:any,index:number)=><tr key={index}>{columns.map(([key])=><td key={key}>{key==="amount"||key==="value"?money(row[key]):key==="date"?displayDate(row[key]):key==="type"?(row[key]==="debit"?"Debit":"Credit"):String(row[key] || "—")}</td>)}</tr>)}</tbody>
+      </table></div>:<p>None included.</p>}
+    </details>)}
+    <p><strong>Date alignment:</strong> {plan.align_empty_company_books_begin?"Approved for the empty company if required":"Company dates must already match this plan"}</p>
+    <p><strong>VAT control ledgers:</strong> {plan.vat_control_ledgers?.length?plan.vat_control_ledgers.join(" / "):"No net VAT presentation selected"}</p>
+    <h3>Review note</h3><p className={styles.reviewNote}>{plan.review_note || "No review note recorded."}</p>
+    <p><strong>Prepared by:</strong> {plan.prepared_by}</p>
+    {approved && <p><strong>Approved by:</strong> {plan.approved_by}{plan.prepared_by===plan.approved_by?" (same CA as preparer)":""}</p>}
+    {verified && <p role="status">Opening balances, bills and stock were verified in Tally.</p>}
+    {job.progress?.error && <div role="alert"><strong>Verification needs attention</strong><p>{job.progress.error}</p><p>Some opening balances may already be applied. Keep this saved plan and resume it after resolving the issue.</p></div>}
+    {!verified && <>
+      <p>{approved?"Approval is recorded. Resume this plan to check existing balances and continue verification.":"Review the saved balances, bills, stock and evidence before approving. Approval applies this plan in Tally."}</p>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={approve}>{busy?"Checking Tally…":approved?"Resume approved plan and verify in Tally":"Approve reviewed plan and verify in Tally"}</Button>
+    </>}
+  </article>;
+}
+
 export function OpeningCutoverSetup({ clientId }: { clientId: string }) {
   const [data, setData] = useState<any>(null);
   const [financialYear,setFinancialYear]=useState("");
@@ -38,6 +88,9 @@ export function OpeningCutoverSetup({ clientId }: { clientId: string }) {
     <h2>Opening balances and migration</h2>
     <p>Prepare one plan for the trial balance, outstanding bills and stock. An authorised CA administrator reviews and approves it, including when they prepared the plan. Approval applies the opening balances in Tally and records who prepared and approved them. Existing historical transactions are never overwritten.</p>
     {error && <p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
+    {jobs.length>0 && <p role="status">Your saved opening plan is below. Its documents and imported balances are retained; you do not need to upload them again.</p>}
+    <details open={!jobs.length} className={styles.reviewDetails}>
+    <summary>{jobs.length?"Prepare a new opening plan":"Prepare opening balances"}</summary>
     <div className={styles.grid}>
     <label>Financial year starts <input type="date" value={financialYear} onChange={e=>setFinancialYear(e.target.value)}/></label>
     <label>Cutover date <input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
@@ -77,11 +130,7 @@ export function OpeningCutoverSetup({ clientId }: { clientId: string }) {
     <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy || !data?.setup?.company_guid || !date || !sources.length || !tables.lines.length || note.trim().length<10} onClick={()=>void act(async()=>{
       await api.post(root+"/opening-plan",{company_guid:data.setup.company_guid,cutover_date:date,financial_year_start:financialYear||null,mode,align_empty_company_books_begin:align,source_document_ids:sources,vat_control_ledgers:[inputVat,outputVat].filter(Boolean),...tables,review_note:note});
     })}>Prepare for CA review</Button>
-    {jobs.map((job:any)=><div key={job.id} style={{marginTop:16,padding:12,background:"#f8fafc"}}>
-      <strong>Opening plan {job.id} · {job.state}</strong>
-      <pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify(job.payload,null,2)}</pre>
-      {job.progress?.error && <p role="alert">{job.progress.error}</p>}
-      {job.state!=="verified" && <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={()=>void act(async()=>{await api.post(root+`/opening-plan/${job.id}/approve`,{});})}>Approve reviewed plan and verify in Tally</Button>}
-    </div>)}
+    </details>
+    {jobs.map((job:any)=><SavedOpeningPlan key={job.id} job={job} busy={busy} approve={()=>void act(async()=>{await api.post(root+`/opening-plan/${job.id}/approve`,{});})}/>)}
   </section>;
 }

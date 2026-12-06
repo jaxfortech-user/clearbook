@@ -1,0 +1,94 @@
+"""Opening read-back must fetch native subcollection methods, not XML list tags."""
+import copy
+import unittest
+from contextlib import asynccontextmanager
+from datetime import datetime
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+from xml.etree import ElementTree as ET
+
+from app.services.opening_plan import execute
+
+
+class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
+    async def run_plan(self, accepted=False, conflicting=False):
+        party=ET.fromstring('<LEDGER NAME="Customer"><PARENT>Sundry Debtors</PARENT><OPENINGBALANCE>-100</OPENINGBALANCE><BILLALLOCATIONS.LIST><NAME>APR-1</NAME><BILLDATE>20260424</BILLDATE><OPENINGBALANCE>-100</OPENINGBALANCE></BILLALLOCATIONS.LIST></LEDGER>')
+        capital=ET.fromstring('<LEDGER NAME="Capital"><PARENT>Capital Account</PARENT><OPENINGBALANCE>140</OPENINGBALANCE></LEDGER>')
+        stock=ET.fromstring('<STOCKITEM NAME="Pipe"><OPENINGBALANCE>10 Metre</OPENINGBALANCE><OPENINGVALUE>40</OPENINGVALUE><BATCHALLOCATIONS.LIST><GODOWNNAME>Main Warehouse</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME><OPENINGBALANCE>10 Metre</OPENINGBALANCE><OPENINGVALUE>40</OPENINGVALUE></BATCHALLOCATIONS.LIST></STOCKITEM>')
+        state={"Customer":party,"Capital":capital,"Pipe":stock}
+        if conflicting:
+            party.find('BILLALLOCATIONS.LIST/NAME').text='OTHER-BILL'
+        if not accepted:
+            party.remove(party.find('BILLALLOCATIONS.LIST'))
+            party.find('OPENINGBALANCE').text='0'
+            stock.remove(stock.find('BATCHALLOCATIONS.LIST'))
+            stock.find('OPENINGVALUE').text='0'
+            stock.find('OPENINGBALANCE').text='0'
+        writes=[]
+
+        async def transport(client, xml):
+            root=ET.fromstring(xml)
+            if root.findtext('HEADER/TALLYREQUEST')=='Export':
+                name=root.findtext('HEADER/ID')
+                node=copy.deepcopy(state[name])
+                fields=[n.text for n in root.findall('.//FETCH')]
+                # Tally returns an empty list placeholder for the old .List fetch.
+                collection='BillAllocations' if node.tag=='LEDGER' else 'BatchAllocations'
+                if collection+'.*' not in fields:
+                    for child in node.findall(collection.upper()+'.LIST'):
+                        child.clear()
+                return '<ENVELOPE><BODY><DATA><TALLYMESSAGE>'+ET.tostring(node,encoding='unicode')+'</TALLYMESSAGE></DATA></BODY></ENVELOPE>'
+            node=root.find('.//LEDGER')
+            if node is None:
+                node=root.find('.//STOCKITEM')
+            name=node.get('NAME')
+            writes.append(name)
+            existing=state[name]
+            for child in node:
+                for old in existing.findall(child.tag):
+                    existing.remove(old)
+                existing.append(copy.deepcopy(child))
+            return '<RESPONSE><ALTERED>1</ALTERED></RESPONSE>'
+
+        async def collection(gateway, name, entity, fields):
+            return [copy.deepcopy(stock)] if entity=='StockItem' else [copy.deepcopy(party),copy.deepcopy(capital)]
+
+        @asynccontextmanager
+        async def unlocked(*args):
+            yield
+
+        plan={'kind':'company_opening','prepared_by':'ca','approved_by':'ca','cutover_date':'2026-05-01',
+            'align_empty_company_books_begin':False,'lines':[
+                {'ledger':'Customer','group':'Sundry Debtors','type':'debit','amount':'100'},
+                {'ledger':'Capital','group':'Capital Account','type':'credit','amount':'140'},
+                {'ledger':'Stock-in-Hand','group':'Stock-in-Hand','type':'debit','amount':'40'}],
+            'bills':[{'ledger':'Customer','reference':'APR-1','date':'2026-04-24','type':'debit','amount':'100'}],
+            'inventory':[{'name':'Pipe','unit':'Metre','godown':'Main Warehouse','batch':'Primary Batch','quantity':'10','value':'40'}]}
+        client=NS(id='c',tenant_id='t',tally_company='Company',tally_setup={},tally_inventory_mappings={})
+        job=NS(id='j',company_guid='guid',payload=plan,progress={'ledger:Customer':'sending'} if accepted else {},state='needs_attention',updated_at=datetime.now())
+        catalog={'company_guid':'guid','books_begin':'20260501','stock_items':[{'name':'Pipe','unit':'Metre','batchwise':True}],'godowns':['Main Warehouse']}
+        with patch('app.services.opening_plan.company_post_lock',unlocked), \
+             patch('app.services.opening_plan.refresh_company',AsyncMock(return_value=catalog)), \
+             patch('app.services.linked_tally.TallyGateway.collection',collection), \
+             patch('app.services.linked_tally.TallyGateway._vouchers',AsyncMock(return_value=[])), \
+             patch('app.services.linked_tally.route_tally_xml',side_effect=transport), \
+             patch('app.services.opening_plan.route_tally_xml',side_effect=transport), \
+             patch('app.services.opening_plan.audit_log',AsyncMock()):
+            result=await execute(NS(commit=AsyncMock()),client,job,'ca')
+        return result,writes
+
+    async def test_new_bill_and_stock_writes_are_verified_with_full_details(self):
+        result,writes=await self.run_plan()
+        self.assertEqual(result['state'],'verified',result)
+        self.assertEqual(writes,['Customer','Pipe'])
+
+    async def test_resume_recognizes_accepted_bill_and_stock_without_duplicate_writes(self):
+        result,writes=await self.run_plan(accepted=True)
+        self.assertEqual(result['state'],'verified',result)
+        self.assertEqual(writes,[])
+
+    async def test_real_bill_mismatch_still_blocks_without_overwriting(self):
+        result,writes=await self.run_plan(accepted=True,conflicting=True)
+        self.assertEqual(result['state'],'needs_attention')
+        self.assertIn('Conflicting opening balance',result['progress']['error'])
+        self.assertEqual(writes,[])
