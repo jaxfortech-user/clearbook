@@ -242,6 +242,7 @@ function DocumentDetailPage() {
     journal_voucher: "journal_voucher",
     opening_balance: "journal_voucher",
     delivery_note: "delivery_note",
+    receipt_note: "grn",
     grn: "grn",
     purchase_order: "purchase_order",
   };
