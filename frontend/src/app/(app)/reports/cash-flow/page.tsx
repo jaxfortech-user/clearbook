@@ -13,9 +13,9 @@ function CFBlock({ title, section, inColor, outColor }: { title: string; section
   const [open, setOpen] = useState(true);
   return (
     <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-      <div style={{ padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }} onClick={() => setOpen(o => !o)}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }} onClick={() => setOpen(o => !o)}>
         <span style={{ fontSize: 13, fontWeight: 700 }}>{title}</span>
-        <div style={{ display: "flex", gap: 20, alignItems: "center" }}>
+        <div style={{ flexWrap: "wrap",  display: "flex", gap: 20, alignItems: "center" }}>
           <span style={{ fontSize: 13, fontFamily: "monospace", color: inColor }}>+{fmt(section.total_inflows)}</span>
           <span style={{ fontSize: 13, fontFamily: "monospace", color: outColor }}>−{fmt(section.total_outflows)}</span>
           <span style={{ fontSize: 14, fontFamily: "monospace", fontWeight: 700, color: section.net >= 0 ? COLORS.green : COLORS.red }}>Net: {fmt(section.net)}</span>
@@ -23,7 +23,7 @@ function CFBlock({ title, section, inColor, outColor }: { title: string; section
         </div>
       </div>
       {open && (
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
           <tbody>
             {section.inflows.map((r, i) => (
               <tr key={`in-${i}`} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}>
@@ -47,7 +47,7 @@ function CFBlock({ title, section, inColor, outColor }: { title: string; section
               <td style={{ padding: "10px 20px", textAlign: "right" as const, fontFamily: "monospace", fontWeight: 700, fontSize: 14, color: section.net >= 0 ? COLORS.green : COLORS.red }}>{fmt(section.net)}</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       )}
     </div>
   );
@@ -102,7 +102,7 @@ export default function CashFlowPage() {
         </div>
 
         {report && (
-          <div style={{ display: "flex", gap: 12 }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
             {[
               { label: "Operating Cash Flow", value: report.operating.net, },
               { label: "Investing Cash Flow", value: report.investing.net, },
@@ -117,8 +117,8 @@ export default function CashFlowPage() {
           </div>
         )}
 
-        {loading && <div style={{ display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading cash flow…</span></div>}
-        {!loading && error && <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading cash flow…</span></div>}
+        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && (<>
           <CFBlock title="Operating Activities" section={report.operating} inColor={COLORS.green} outColor={COLORS.red} />

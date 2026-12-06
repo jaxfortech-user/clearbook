@@ -286,7 +286,7 @@ export default function DocumentsPage() {
             </div>
           ) : (
             <div style={{ width: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
-            <table style={{ width: "100%", minWidth: 900, borderCollapse: "collapse" }}>
+            <table className="action-table" style={{ width: "100%", minWidth: 900, borderCollapse: "collapse" }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid #ebebeb" }}>
                   {cols.map(h => (

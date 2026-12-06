@@ -39,7 +39,7 @@ function CopyField({ label, value, mono }: { label: string; value: string; mono?
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
       <label style={{ fontSize: "12px", fontWeight: 600, color: "#525252", letterSpacing: "0.01em" }}>{label}</label>
-      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "8px" }}>
         <div style={{
           flex: 1, height: "36px", padding: "0 11px", borderRadius: "7px",
           border: "1px solid #e0e0e0", fontSize: "12.5px", color: "#0a0a0a",
@@ -265,7 +265,7 @@ function TallySettingsInner() {
         {/* Tally PC assignment */}
         {clientId && (
           <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-            <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", display: "flex", alignItems: "center", gap: "8px" }}>
                 <Monitor size={14} color="#5266eb" /> Tally PC
               </span>
@@ -326,7 +326,7 @@ function TallySettingsInner() {
                 </p>
               )}
             </Field>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
               <Field label="Tally Host" hint="IP or hostname where Tally is running">
                 <input
                   value={mounted ? host : ""}
@@ -359,7 +359,7 @@ function TallySettingsInner() {
               </div>
             )}
           </div>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 24px", borderTop: "1px solid #ebebeb" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 24px", borderTop: "1px solid #ebebeb" }}>
             <button
               onClick={handleTest}
               disabled={testing}
@@ -408,7 +408,7 @@ function TallySettingsInner() {
                   </div>
                 </div>
               )}
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "flex-end" }}>
                 <button
                   onClick={handlePushLedgers}
                   disabled={pushingLedgers || !company.trim()}

@@ -98,7 +98,7 @@ export default function DashboardPage() {
         {loading && (
           <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
             {/* Skeleton stats */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "16px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "16px" }}>
               {[0, 1, 2, 3].map((i) => (
                 <div
                   key={i}
@@ -179,7 +179,7 @@ export default function DashboardPage() {
         {!loading && !error && data && (
           <>
             {/* Stats */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "16px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "16px" }}>
               {statConfig.map(({ key, label, icon: Icon, urgent }) => {
                 const value = data.stats[key as keyof typeof data.stats];
                 return (
@@ -197,7 +197,7 @@ export default function DashboardPage() {
                     }}
                   >
                     <div
-                      style={{
+                      style={{ flexWrap: "wrap", minWidth: 0,
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
@@ -261,7 +261,7 @@ export default function DashboardPage() {
 
             {/* Voucher Pipeline KPIs */}
             {data.extraStats && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "16px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "16px" }}>
                 {[
                   {
                     label: "Pending Review",
@@ -359,7 +359,7 @@ export default function DashboardPage() {
               }}
             >
               <div
-                style={{
+                style={{ flexWrap: "wrap", minWidth: 0,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
@@ -411,7 +411,7 @@ export default function DashboardPage() {
                 data.recentActivity.map(({ client, action, time, status }, i) => (
                   <div
                     key={i}
-                    style={{
+                    style={{ flexWrap: "wrap", minWidth: 0,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",

@@ -67,21 +67,21 @@ export default function SalesAnalysisPage() {
             </div>
           ))}
           <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
-          <div style={{ marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
             <button onClick={() => setView("month")} style={tab(view === "month")}>By Month</button>
             <button onClick={() => setView("customer")} style={tab(view === "customer")}>By Customer</button>
           </div>
         </div>
 
         {report && (
-          <div style={{ display: "flex", gap: 12 }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
             {[
               { label: "Total Revenue", value: report.total_sales, color: COLORS.green },
               { label: "Invoices Issued", value: report.invoice_count, color: COLORS.primary, isCount: true },
               { label: "Avg. Invoice Value", value: report.invoice_count > 0 ? report.total_sales / report.invoice_count : 0, color: COLORS.amber },
               { label: "Top Customer", value: report.by_customer[0]?.amount ?? 0, label2: report.by_customer[0]?.customer, color: COLORS.primary },
             ].map(({ label, value, color, isCount, label2 }) => (
-              <div key={label} style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+              <div key={label} style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
                 <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "monospace", color }}>{isCount ? value : `AED ${fmt(value as number)}`}</div>
                 {label2 && <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{label2}</div>}
@@ -90,8 +90,8 @@ export default function SalesAnalysisPage() {
           </div>
         )}
 
-        {loading && <div style={{ display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Analysing sales…</span></div>}
-        {!loading && error && <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Analysing sales…</span></div>}
+        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && rows.length > 0 && (
           <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
@@ -102,7 +102,7 @@ export default function SalesAnalysisPage() {
               {rows.map((r, i) => {
                 const label = "month" in r ? (r as { month: string }).month : (r as { customer: string }).customer;
                 return (
-                  <div key={i} style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "180px 1fr 140px", gap: 16, alignItems: "center" }}
+                  <div key={i} className="layout-grid" style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "180px 1fr 140px", gap: 16, alignItems: "center" }}
                     onMouseEnter={e => (e.currentTarget.style.background = COLORS.subtle)}
                     onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
                     <span style={{ fontSize: 13, color: COLORS.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{label}</span>

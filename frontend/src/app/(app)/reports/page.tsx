@@ -29,14 +29,14 @@ function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
   );
   return (
     <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
-      <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <div>
           <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Trial Balance</span>
           <span style={{ marginLeft: "10px", fontSize: "12px", color: "#a3a3a3" }}>{report.period}</span>
         </div>
         <span style={{ fontSize: "12px", color: "#059669", fontWeight: 600 }}>Live from Tally · AED</span>
       </div>
-      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
         <thead>
           <tr style={{ borderBottom: "1px solid #ebebeb", background: "#fafafa" }}>
             <th style={{ padding: "9px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Ledger</th>
@@ -81,7 +81,7 @@ function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
             <td style={{ padding: "11px 16px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#16a34a" }}>{fmt(report.totals.credit)}</td>
           </tr>
         </tbody>
-      </table>
+      </table></div>
     </div>
   );
 }
@@ -91,7 +91,7 @@ function PLView({ report }: { report: PLReport }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       {/* Summary cards */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "12px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "12px" }}>
         {[
           { label: "Total Income", value: report.total_income, color: "#059669", bg: "#f0fdf4" },
           { label: "Total Expenses", value: report.total_expenses, color: "#dc2626", bg: "#fef2f2" },
@@ -105,13 +105,13 @@ function PLView({ report }: { report: PLReport }) {
       </div>
 
       {/* Income + Expense tables side by side */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
         {/* Income */}
         <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
           <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#f0fdf4" }}>
             <span style={{ fontSize: "12px", fontWeight: 600, color: "#059669", textTransform: "uppercase", letterSpacing: "0.05em" }}>Income</span>
           </div>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
             <tbody>
               {report.income.map((item, i) => (
                 <tr key={i} style={{ borderBottom: i < report.income.length - 1 ? "1px solid #f5f5f5" : "none" }}>
@@ -124,7 +124,7 @@ function PLView({ report }: { report: PLReport }) {
                 <td style={{ padding: "10px 20px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#059669" }}>{fmt(report.total_income)}</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
         </div>
 
         {/* Expenses */}
@@ -132,7 +132,7 @@ function PLView({ report }: { report: PLReport }) {
           <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#fef2f2" }}>
             <span style={{ fontSize: "12px", fontWeight: 600, color: "#dc2626", textTransform: "uppercase", letterSpacing: "0.05em" }}>Expenses</span>
           </div>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
             <tbody>
               {report.expenses.map((item, i) => (
                 <tr key={i} style={{ borderBottom: i < report.expenses.length - 1 ? "1px solid #f5f5f5" : "none" }}>
@@ -145,12 +145,12 @@ function PLView({ report }: { report: PLReport }) {
                 <td style={{ padding: "10px 20px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#dc2626" }}>{fmt(report.total_expenses)}</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
         </div>
       </div>
 
       {/* Net profit row */}
-      <div style={{ padding: "16px 24px", background: profit ? "#f0fdf4" : "#fef2f2", border: `1px solid ${profit ? "#bbf7d0" : "#fecaca"}`, borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 24px", background: profit ? "#f0fdf4" : "#fef2f2", border: `1px solid ${profit ? "#bbf7d0" : "#fecaca"}`, borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span style={{ fontSize: "14px", fontWeight: 600, color: profit ? "#059669" : "#dc2626" }}>{profit ? "Net Profit" : "Net Loss"} — {report.period}</span>
         <span style={{ fontSize: "20px", fontWeight: 700, fontFamily: "monospace", color: profit ? "#059669" : "#dc2626" }}>AED {fmt(Math.abs(report.net_profit))}</span>
       </div>
@@ -231,14 +231,14 @@ export default function ReportsPage() {
         </div>
 
         {loading && (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
             <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
             <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Fetching from Tally…</span>
           </div>
         )}
 
         {!loading && error && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{error}</span>
           </div>

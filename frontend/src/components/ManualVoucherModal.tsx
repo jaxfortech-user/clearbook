@@ -150,7 +150,7 @@ export default function ManualVoucherModal({ clientId, onClose, onSaved }: Props
           </div>
 
           {/* Header fields */}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="block text-xs text-gray-500 mb-1">Type</label>
               <select value={voucherType} onChange={e => setVoucherType(e.target.value)}
@@ -180,7 +180,7 @@ export default function ManualVoucherModal({ clientId, onClose, onSaved }: Props
 
           {/* Line items */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-wrap gap-2 items-center justify-between mb-2">
               <p className="text-xs text-gray-500 font-medium uppercase tracking-wide">Ledger Entries</p>
               <div className={`text-xs font-medium px-2 py-0.5 rounded ${balanced ? "bg-green-100 text-green-700" : "bg-red-100 text-red-600"}`}>
                 Dr {totalDr.toFixed(2)} / Cr {totalCr.toFixed(2)}
@@ -188,9 +188,9 @@ export default function ManualVoucherModal({ clientId, onClose, onSaved }: Props
             </div>
             <div className="space-y-2">
               {lines.map((line, idx) => (
-                <div key={idx} className="flex gap-2 items-center">
+                <div key={idx} className="flex flex-wrap gap-2 items-center">
                   <input value={line.ledger} onChange={e => updateLine(idx, "ledger", e.target.value)}
-                    placeholder="Ledger name" className="flex-1 border rounded-lg px-3 py-2 text-sm" />
+                    placeholder="Ledger name" className="min-w-0 basis-full sm:basis-40 flex-1 border rounded-lg px-3 py-2 text-sm" />
                   <select value={line.type} onChange={e => updateLine(idx, "type", e.target.value)}
                     className="w-24 border rounded-lg px-2 py-2 text-sm">
                     <option value="debit">Dr</option>
@@ -217,7 +217,7 @@ export default function ManualVoucherModal({ clientId, onClose, onSaved }: Props
           {showBillByBill && (
             <div className="bg-blue-50 rounded-lg p-3 space-y-2">
               <p className="text-xs font-medium text-blue-700">Bill-by-Bill Settlement (optional)</p>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs text-gray-500 mb-1">Invoice Ref</label>
                   <input value={billRef} onChange={e => setBillRef(e.target.value)}
@@ -233,7 +233,7 @@ export default function ManualVoucherModal({ clientId, onClose, onSaved }: Props
           )}
 
           {/* Recurring template */}
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer">
               <input type="checkbox" checked={saveAsTemplate} onChange={e => setSaveAsTemplate(e.target.checked)} />
               Save as recurring template
@@ -247,7 +247,7 @@ export default function ManualVoucherModal({ clientId, onClose, onSaved }: Props
           {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
         </div>
 
-        <div className="p-6 border-t flex gap-3 justify-end">
+        <div className="p-6 border-t flex flex-wrap gap-3 justify-end">
           <button onClick={onClose} className="px-4 py-2 text-sm border rounded-lg hover:bg-gray-50">Cancel</button>
           <button onClick={handleSave} disabled={saving || !balanced}
             className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50">

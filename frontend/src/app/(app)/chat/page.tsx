@@ -159,8 +159,8 @@ export default function ChatPage() {
 
       {/* Input bar */}
       <div style={{ flexShrink: 0, padding: "14px 28px 20px", background: "#ffffff", borderTop: "1px solid #ebebeb" }}>
-        <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", maxWidth: "800px", margin: "0 auto" }}>
-          <div style={{ flex: 1, display: "flex", alignItems: "flex-end", background: "#fafafa", border: "1px solid #e0e0e0", borderRadius: "12px", padding: "10px 14px", gap: "8px", transition: "border-color 0.15s", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}
+        <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "flex-end", gap: "10px", maxWidth: "800px", margin: "0 auto" }}>
+          <div style={{ flex: "1 1 180px", display: "flex", alignItems: "flex-end", background: "#fafafa", border: "1px solid #e0e0e0", borderRadius: "12px", padding: "10px 14px", gap: "8px", transition: "border-color 0.15s", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}
             onFocusCapture={e => (e.currentTarget.style.borderColor = "#5266eb")}
             onBlurCapture={e => (e.currentTarget.style.borderColor = "#e0e0e0")}
           >

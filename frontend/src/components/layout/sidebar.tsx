@@ -18,6 +18,8 @@ import {
   Building2,
   BookMarked,
   Monitor,
+  Menu,
+  X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { clearToken, getAuthUser } from "@/lib/auth";
@@ -56,11 +58,18 @@ export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [userOpen, setUserOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [authUser, setAuthUser] = useState<ReturnType<typeof getAuthUser>>(null);
   const isSuperAdmin = authUser?.role === "super_admin";
 
   useEffect(() => {
     setAuthUser(getAuthUser());
+  }, []);
+
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileOpen(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
   }, []);
 
   function handleLogout() {
@@ -70,7 +79,15 @@ export function Sidebar() {
 
 
   return (
-    <aside style={{
+    <>
+    <div className="mobile-navigation">
+      <button type="button" aria-label={mobileOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileOpen} aria-controls="app-sidebar" onClick={() => setMobileOpen(!mobileOpen)}>
+        {mobileOpen ? <X size={20} /> : <Menu size={20} />}
+      </button>
+      <span>Clearbook</span>
+    </div>
+    {mobileOpen && <button type="button" className="navigation-backdrop" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
+    <aside id="app-sidebar" className="app-sidebar" data-open={mobileOpen} onClick={event => { if ((event.target as HTMLElement).closest("a")) setMobileOpen(false); }} style={{
       position: "fixed",
       top: 0,
       left: 0,
@@ -341,5 +358,6 @@ export function Sidebar() {
         )}
       </div>
     </aside>
+    </>
   );
 }

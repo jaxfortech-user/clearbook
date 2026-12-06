@@ -1,6 +1,7 @@
 "use client";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Download, ListPlus, RefreshCw } from "lucide-react";
+import styles from "./setup-form.module.css";
 import { parseInventoryImport } from "@/lib/inventory-import";
 import { uploadDocument } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
@@ -62,8 +63,7 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
     setItems(missing.map((row: any) => ({ name: row.name, unit: row.unit, parent_group: "" })));
     setApproved(false);
   };
-  const field = { padding: 8, border: "1px solid #cbd5e1", borderRadius: 6, minWidth: 0, width: "100%" };
-  return <section style={{ padding: 20, border: "1px solid #cbd5e1", borderRadius: 10, background: "white", marginTop: 16 }}>
+  return <section className={styles.panel} style={{ marginTop: 16 }} aria-label="Company Tally setup">
     <h2>Company Tally setup</h2>
     <p>Verify this company, review inventory requirements together, then approve any missing masters. Opening quantities belong to the integrated company cutover plan; creating items does not create stock.</p>
     <Button className="my-4 h-auto min-h-10 max-w-full whitespace-normal py-2.5" type="button" disabled={busy} onClick={() => void perform(async () => {
@@ -104,11 +104,11 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
       </label>
       {!!items.length && <fieldset disabled={busy}>
         <legend>Review proposed master creation</legend>
-        {items.map((item, index) => <div key={index} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 8, marginBottom: 10 }}>
-          <label>Item name<input style={field} value={item.name} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, name: e.target.value } : row)); setApproved(false); }} /></label>
-          <label>Simple unit<input style={field} value={item.unit} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, unit: e.target.value } : row)); setApproved(false); }} /></label>
-          <label>Stock group<select style={field} value={item.parent_group} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, parent_group: e.target.value } : row)); setApproved(false); }}><option value="">Choose group…</option>{catalog.stock_groups.map((name: string) => <option key={name} value={name}>{name === "Primary" ? "Primary (Tally built-in root)" : name}</option>)}</select></label>
-          <label>Decimal places for a missing unit<select style={field} value={item.decimal_places ?? 6} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, decimal_places: Number(e.target.value) } : row)); setApproved(false); }}>{[0,1,2,3,4,5,6].map(value => <option key={value}>{value}</option>)}</select></label>
+        {items.map((item, index) => <div key={index} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 160px),1fr))", gap: 8, marginBottom: 10 }}>
+          <label>Item name<input value={item.name} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, name: e.target.value } : row)); setApproved(false); }} /></label>
+          <label>Simple unit<input value={item.unit} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, unit: e.target.value } : row)); setApproved(false); }} /></label>
+          <label>Stock group<select value={item.parent_group} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, parent_group: e.target.value } : row)); setApproved(false); }}><option value="">Choose group…</option>{catalog.stock_groups.map((name: string) => <option key={name} value={name}>{name === "Primary" ? "Primary (Tally built-in root)" : name}</option>)}</select></label>
+          <label>Decimal places for a missing unit<select value={item.decimal_places ?? 6} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, decimal_places: Number(e.target.value) } : row)); setApproved(false); }}>{[0,1,2,3,4,5,6].map(value => <option key={value}>{value}</option>)}</select></label>
           <label><input type="checkbox" checked={item.batchwise === true} onChange={e => { setItems(items.map((row, i) => i === index ? { ...row, batchwise: e.target.checked } : row)); setApproved(false); }} /> Track batches for this item</label>
         </div>)}
         <label><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)} /> I reviewed the names, simple units and their precision, stock groups and batch settings and approve creating missing masters in {catalog.company}.</label>

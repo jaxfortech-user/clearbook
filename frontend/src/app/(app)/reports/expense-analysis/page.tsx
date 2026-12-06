@@ -67,29 +67,29 @@ export default function ExpenseAnalysisPage() {
         </div>
 
         {report && (
-          <div style={{ display: "flex", gap: 12 }}>
-            <div style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
+            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Expenses</div>
               <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "monospace", color: COLORS.red }}>AED {fmt(report.total_expenses)}</div>
             </div>
-            <div style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Categories</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.primary }}>{rows.length}</div>
             </div>
-            <div style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Largest Category</div>
               <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{rows[0]?.category ?? "—"}</div>
               {rows[0] && <div style={{ fontSize: 12, color: COLORS.muted, marginTop: 4 }}>AED {fmt(rows[0].amount)} · {report.total_expenses > 0 ? ((rows[0].amount / report.total_expenses) * 100).toFixed(1) : 0}%</div>}
             </div>
-            <div style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Transactions</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.text }}>{rows.reduce((s, r) => s + r.count, 0)}</div>
             </div>
           </div>
         )}
 
-        {loading && <div style={{ display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Analysing expenses…</span></div>}
-        {!loading && error && <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Analysing expenses…</span></div>}
+        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && rows.length > 0 && (
           <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
@@ -101,10 +101,10 @@ export default function ExpenseAnalysisPage() {
                 const color = CAT_COLORS[i % CAT_COLORS.length];
                 const pct = report.total_expenses > 0 ? ((r.amount / report.total_expenses) * 100).toFixed(1) : "0.0";
                 return (
-                  <div key={r.category} style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "200px 1fr 140px 60px 80px", gap: 16, alignItems: "center" }}
+                  <div key={r.category} className="layout-grid" style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "200px 1fr 140px 60px 80px", gap: 16, alignItems: "center" }}
                     onMouseEnter={e => (e.currentTarget.style.background = COLORS.subtle)}
                     onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 8 }}>
                       <div style={{ width: 10, height: 10, borderRadius: "50%", background: color, flexShrink: 0 }} />
                       <span style={{ fontSize: 13, color: COLORS.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{r.category}</span>
                     </div>
@@ -116,7 +116,7 @@ export default function ExpenseAnalysisPage() {
                 );
               })}
             </div>
-            <div style={{ padding: "12px 20px", borderTop: `2px solid ${COLORS.border}`, background: COLORS.subtle, display: "flex", justifyContent: "space-between" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderTop: `2px solid ${COLORS.border}`, background: COLORS.subtle, display: "flex", justifyContent: "space-between" }}>
               <span style={{ fontSize: 13, fontWeight: 700 }}>Total</span>
               <span style={{ fontSize: 14, fontFamily: "monospace", fontWeight: 700, color: COLORS.red }}>AED {fmt(report.total_expenses)}</span>
             </div>

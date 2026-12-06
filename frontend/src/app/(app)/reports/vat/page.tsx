@@ -45,7 +45,7 @@ function EntryTable({ entries, label, color }: { entries: VatEntry[]; label: str
         <span style={{ fontSize: "12px", fontWeight: 600, color, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{label}</span>
         <span style={{ marginLeft: "8px", fontSize: "12px", color: "#a3a3a3" }}>{entries.length} lines</span>
       </div>
-      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
         <thead>
           <tr style={{ borderBottom: "1px solid #ebebeb" }}>
             {["Date", "Type", "Narration", "Ledger", "Amount"].map(h => (
@@ -64,7 +64,7 @@ function EntryTable({ entries, label, color }: { entries: VatEntry[]; label: str
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </div>
   );
 }
@@ -138,7 +138,7 @@ export default function VatWorkingsPage() {
         {report && !loading && (
           <>
             {/* Summary boxes */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "12px" }}>
               {[
                 { label: "Output VAT (collected)", value: report.output_vat, color: "#0ea5e9", bg: "#f0f9ff" },
                 { label: "Input VAT (recoverable)", value: report.input_vat, color: "#059669", bg: "#f0fdf4" },

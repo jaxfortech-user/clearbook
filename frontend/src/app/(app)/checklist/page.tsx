@@ -118,7 +118,7 @@ export default function ChecklistPage() {
           </div>
           {checklist && (
             <div style={{ marginLeft: "auto", display: "flex", flexDirection: "column", gap: "4px", minWidth: "200px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between" }}>
                 <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Progress</span>
                 <span style={{ fontSize: "11px", color: "#a3a3a3" }}>
                   {checklist.summary.na > 0 && `${checklist.summary.na} N/A`}
@@ -146,7 +146,7 @@ export default function ChecklistPage() {
         {!loading && checklist && (
           <>
             {/* Summary row */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "12px" }}>
               {[
                 { label: "Complete", value: checklist.summary.complete, color: "#059669", bg: "#f0fdf4" },
                 { label: "Pending", value: checklist.summary.pending, color: "#b45309", bg: "#fef3c7" },

@@ -23,7 +23,7 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
     }}>
 
       {/* Page title */}
-      <div style={{ flex: "0 0 auto" }}>
+      <div style={{ flex: "0 1 auto", minWidth: 0, maxWidth: "100%" }}>
         <h1 style={{ fontSize: "15px", fontWeight: 650, color: "#0a0a0a", letterSpacing: "-0.2px", lineHeight: 1 }}>
           {title}
         </h1>
@@ -51,7 +51,7 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setSearchFocused(false)}
             style={{
-              flex: 1, border: "none", outline: "none",
+              flex: 1, minWidth: 0, border: "none", outline: "none",
               background: "transparent", fontSize: "12.5px",
               color: "#0a0a0a", fontFamily: "var(--font-family-sans)",
             }}

@@ -55,7 +55,7 @@ function AgeingTable({ title, data, color }: { title: string; data: AgeingLedger
   return (
     <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
       {/* Header */}
-      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <span style={{ fontSize: "13px", fontWeight: 600, color }}>{title}</span>
         <span style={{ fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color }}>
           Total: AED {fmt(data.grand_total)}
@@ -63,7 +63,7 @@ function AgeingTable({ title, data, color }: { title: string; data: AgeingLedger
       </div>
 
       {/* Bucket summary */}
-      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "8px" }}>
+      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "8px" }}>
         {BUCKETS.map(b => (
           <div key={b} style={{ padding: "8px 12px", borderRadius: "8px", background: `${BUCKET_COLORS[b]}12`, border: `1px solid ${BUCKET_COLORS[b]}30` }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: BUCKET_COLORS[b], marginBottom: "2px" }}>{b} days</div>
@@ -75,7 +75,7 @@ function AgeingTable({ title, data, color }: { title: string; data: AgeingLedger
       </div>
 
       {/* Detail rows */}
-      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
         <thead>
           <tr style={{ background: "#fafafa", borderBottom: "1px solid #ebebeb" }}>
             <th style={{ padding: "8px 20px", textAlign: "left" as const, fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Party</th>
@@ -104,7 +104,7 @@ function AgeingTable({ title, data, color }: { title: string; data: AgeingLedger
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </div>
   );
 }
@@ -185,7 +185,7 @@ export default function AgeingPage() {
           <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
             Load
           </button>
-          <div style={{ marginLeft: "auto", display: "flex", gap: "4px", background: "#f5f5f5", borderRadius: "8px", padding: "3px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: "4px", background: "#f5f5f5", borderRadius: "8px", padding: "3px" }}>
             <button onClick={() => setView("both")} style={tabStyle(view === "both")}>Both</button>
             <button onClick={() => setView("ar")} style={tabStyle(view === "ar")}>AR</button>
             <button onClick={() => setView("ap")} style={tabStyle(view === "ap")}>AP</button>
@@ -193,14 +193,14 @@ export default function AgeingPage() {
         </div>
 
         {loading && (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
             <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
             <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Computing ageing…</span>
           </div>
         )}
 
         {!loading && error && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{error}</span>
           </div>

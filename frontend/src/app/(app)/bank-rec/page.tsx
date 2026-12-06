@@ -139,7 +139,7 @@ export default function BankRecPage() {
         {rec && (
           <>
             {/* Summary cards */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "12px" }}>
               {[
                 { label: "Total Transactions", value: rec.summary.total, unit: "txns", color: "#0a0a0a", bg: "#ffffff" },
                 { label: "Matched", value: rec.summary.matched, unit: "txns", color: "#059669", bg: "#f0fdf4" },
@@ -160,7 +160,7 @@ export default function BankRecPage() {
                   <AlertCircle size={13} color="#b45309" />
                   <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309" }}>{unmatched.length} Unmatched Transactions — need Tally reference</span>
                 </div>
-                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
                     <tr style={{ borderBottom: "1px solid #ebebeb" }}>
                       {["Date", "Description", "Debit", "Credit", "Status", "Voucher reference", ""].map(h => (
@@ -194,7 +194,7 @@ export default function BankRecPage() {
                         </td>
                         <td style={{ padding: "10px 16px", whiteSpace: "nowrap" }}>
                           {matchingId === txn.id ? (
-                            <div style={{ display: "flex", gap: "6px" }}>
+                            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px" }}>
                               <input aria-label="Reason for delayed bank clearance" placeholder="Reason for late clearance, if needed" value={matchReason[txn.id]||""} onChange={e=>setMatchReason(old=>({...old,[txn.id]:e.target.value}))} />
                               <button onClick={() => handleMatch(txn)} style={{ height: "28px", padding: "0 10px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Save</button>
                               <button onClick={() => setMatchingId(null)} style={{ height: "28px", padding: "0 10px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Cancel</button>
@@ -212,7 +212,7 @@ export default function BankRecPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               </div>
             )}
 
@@ -223,7 +223,7 @@ export default function BankRecPage() {
                 <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#059669" }}>{matched.length} Matched Transactions</span>
                 <span style={{ marginLeft: "auto", fontSize: "12px", color: "#a3a3a3" }}>{rec.filename}</span>
               </div>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr style={{ borderBottom: "1px solid #ebebeb" }}>
                     {["Date", "Description", "Debit", "Credit", "Balance", "Status", "Voucher reference"].map(h => (
@@ -246,7 +246,7 @@ export default function BankRecPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </div>
           </>
         )}

@@ -527,7 +527,7 @@ function DocumentDetailPage() {
         title={docName}
         subtitle={docType.replace(/_/g, " ")}
         actions={
-          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
             {doc.file_url && (
               <Button variant="outline" size="sm" onClick={() => window.open(doc.file_url, "_blank")}
                 style={{ display: "flex", gap: "5px", alignItems: "center" }}>
@@ -558,7 +558,7 @@ function DocumentDetailPage() {
               </Button>
             )}
             {canCreateVoucher && (
-              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px", alignItems: "center" }}>
                 <select
                   value={declaredSide || doc?.declared_side || ""}
                   onChange={e => setDeclaredSide(e.target.value)}
@@ -603,7 +603,7 @@ function DocumentDetailPage() {
               </Button>
             )}
             {canCreateVoucher && doc?.declared_side === "supplier_invoice" && supplierName && (
-              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px", alignItems: "center" }}>
                 <input
                   value={expenseLedger}
                   onChange={e => { setExpenseLedger(e.target.value); setLedgerSaved(false); }}
@@ -641,7 +641,7 @@ function DocumentDetailPage() {
         {/* Back */}
         <button
           onClick={() => router.back()}
-          style={{ display: "flex", alignItems: "center", gap: "5px", background: "none", border: "none", cursor: "pointer", fontSize: "12px", color: "#a3a3a3", padding: 0, width: "fit-content" }}
+          style={{ flexWrap: "wrap", maxWidth: "100%",  display: "flex", alignItems: "center", gap: "5px", background: "none", border: "none", cursor: "pointer", fontSize: "12px", color: "#a3a3a3", padding: 0, width: "fit-content" }}
           onMouseEnter={e => (e.currentTarget.style.color = "#525252")}
           onMouseLeave={e => (e.currentTarget.style.color = "#a3a3a3")}
         >
@@ -679,7 +679,7 @@ function DocumentDetailPage() {
 
         {/* Success banner */}
         {voucher && (
-          <div style={{ padding: "12px 16px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "10px", display: "flex", alignItems: "center", gap: "10px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 16px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "10px", display: "flex", alignItems: "center", gap: "10px" }}>
             <CheckCircle size={15} color="#059669" style={{ flexShrink: 0 }} />
             <span style={{ fontSize: "13px", color: "#059669", fontWeight: 500 }}>
               Voucher {voucher.voucher_number ?? voucher.id} created successfully
@@ -715,12 +715,12 @@ function DocumentDetailPage() {
         {doc && extracted && doc.status !== "voucher_created" && (
           <Section title="Review & Correct">
             {!editing ? (
-              <div style={{ padding: "12px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                 <span style={{ fontSize: "13px", color: "#737373" }}>Fix any wrong field before creating a voucher. Every change is recorded.</span>
                 <Button size="sm" variant="outline" onClick={startEditing}>Edit fields</Button>
               </div>
             ) : (
-              <div style={{ padding: "12px 20px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <div style={{ padding: "12px 20px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "10px" }}>
                 {CORRECTABLE.map(f => (
                   <label key={f.key} style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#737373" }}>
                     {f.label}
@@ -731,7 +731,7 @@ function DocumentDetailPage() {
                     />
                   </label>
                 ))}
-                <div style={{ gridColumn: "1 / -1", display: "flex", gap: "8px", alignItems: "center" }}>
+                <div style={{ flexWrap: "wrap", minWidth: 0,  gridColumn: "1 / -1", display: "flex", gap: "8px", alignItems: "center" }}>
                   <Button size="sm" disabled={savingFields} onClick={handleSaveFields}>
                     {savingFields ? "Saving…" : "Save corrections"}
                   </Button>
@@ -811,7 +811,7 @@ function DocumentDetailPage() {
 
         {/* Approve shortcut (if voucher already exists for this doc) */}
         {doc.status === "voucher_created" && !voucher && (
-          <div style={{ padding: "14px 18px", background: "#eef0fd", border: "1px solid #c7d2fe", borderRadius: "10px", display: "flex", alignItems: "center", gap: "10px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 18px", background: "#eef0fd", border: "1px solid #c7d2fe", borderRadius: "10px", display: "flex", alignItems: "center", gap: "10px" }}>
             <ThumbsUp size={15} color="#5266eb" />
             <span style={{ fontSize: "13px", color: "#5266eb", fontWeight: 500 }}>Voucher already created for this document</span>
             <Button

@@ -58,7 +58,7 @@ export default function LedgerMasterPage() {
 
   return (
     <div style={{ maxWidth: "900px", padding: "32px 24px", fontFamily: "var(--font-family-sans)" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px" }}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px" }}>
         <div>
           <h1 style={{ fontSize: "18px", fontWeight: 700, color: "#0a0a0a", margin: 0 }}>Ledger Master</h1>
           <p style={{ fontSize: "13px", color: "#6b7280", margin: "4px 0 0" }}>
@@ -77,7 +77,7 @@ export default function LedgerMasterPage() {
       {(showNew || editId) && (
         <div style={{ background: "#f8f9ff", border: "1px solid #c7d0fb", borderRadius: "10px", padding: "18px", marginBottom: "20px" }}>
           <div style={{ fontSize: "13px", fontWeight: 600, color: "#3730a3", marginBottom: "14px" }}>{editId ? "Edit Ledger" : "New Ledger"}</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "12px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px", marginBottom: "12px" }}>
             <div>
               <label style={{ fontSize: "11px", fontWeight: 600, color: "#6b7280", display: "block", marginBottom: "4px" }}>Platform Name *</label>
               <input style={inp} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Sales Revenue" />
@@ -98,7 +98,7 @@ export default function LedgerMasterPage() {
               <input style={inp} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} placeholder="Optional note" />
             </div>
           </div>
-          <div style={{ display: "flex", gap: "8px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
             <button onClick={handleSave} disabled={saving} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
               <Check size={13} /> {saving ? "Saving…" : "Save"}
             </button>
@@ -111,7 +111,8 @@ export default function LedgerMasterPage() {
 
       {/* Table */}
       <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "10px", overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr 1fr 1fr 80px", padding: "10px 16px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable register"><div style={{ minWidth: 700 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 80px", padding: "10px 16px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
           <span>Platform Name</span><span>Tally Name</span><span>Group</span><span>Description</span><span></span>
         </div>
         {loading && <div style={{ padding: "24px", textAlign: "center", color: "#a0a0a0", fontSize: "13px" }}>Loading…</div>}
@@ -121,12 +122,12 @@ export default function LedgerMasterPage() {
           </div>
         )}
         {ledgers.map((l, i) => (
-          <div key={l.id} style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr 1fr 1fr 80px", padding: "12px 16px", borderBottom: i < ledgers.length - 1 ? "1px solid #f5f5f5" : "none", alignItems: "center" }}>
+          <div key={l.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 80px", padding: "12px 16px", borderBottom: i < ledgers.length - 1 ? "1px solid #f5f5f5" : "none", alignItems: "center" }}>
             <div style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>{l.name}</div>
             <div style={{ fontSize: "13px", color: "#374151", fontFamily: "monospace" }}>{l.tally_name}</div>
             <div style={{ fontSize: "12px", color: "#6b7280" }}>{l.group || "—"}</div>
             <div style={{ fontSize: "12px", color: "#9ca3af", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.description || "—"}</div>
-            <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px", justifyContent: "flex-end" }}>
               <button onClick={() => startEdit(l)} title="Edit" style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "#6b7280" }}>
                 <Pencil size={13} />
               </button>
@@ -136,6 +137,7 @@ export default function LedgerMasterPage() {
             </div>
           </div>
         ))}
+        </div></div>
       </div>
     </div>
   );

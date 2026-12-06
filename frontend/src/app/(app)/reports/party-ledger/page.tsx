@@ -73,13 +73,13 @@ export default function PartyLedgerPage() {
         </div>
 
         {report && (
-          <div style={{ display: "flex", gap: 12 }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
             {[
               { label: "Total Debit", value: report.total_debit, color: COLORS.red },
               { label: "Total Credit", value: report.total_credit, color: COLORS.green },
               { label: "Closing Balance", value: Math.abs(report.closing_balance), color: isCredit ? COLORS.green : COLORS.primary },
             ].map(({ label, value, color }) => (
-              <div key={label} style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+              <div key={label} style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
                 <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "monospace", color }}>AED {fmt(value)}</div>
                 {label === "Closing Balance" && <div style={{ fontSize: 11, color, marginTop: 4 }}>{isCredit ? "Credit (you owe)" : "Debit (owed to you)"}</div>}
@@ -88,8 +88,8 @@ export default function PartyLedgerPage() {
           </div>
         )}
 
-        {loading && <div style={{ display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading ledger…</span></div>}
-        {!loading && error && <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading ledger…</span></div>}
+        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && !report && !error && (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "60px 0" }}>
@@ -99,11 +99,11 @@ export default function PartyLedgerPage() {
 
         {!loading && report && (
           <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-            <div style={{ padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between" }}>
               <span style={{ fontSize: 13, fontWeight: 600 }}>Statement: {report.party_name}</span>
               <span style={{ fontSize: 12, color: COLORS.muted }}>{report.from_date} to {report.to_date}</span>
             </div>
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr style={{ background: COLORS.bg, borderBottom: `1px solid ${COLORS.border}` }}>
                   {["Date", "Type", "Reference", "Narration", "Debit (AED)", "Credit (AED)", "Balance (AED)"].map((h, i) => (
@@ -135,7 +135,7 @@ export default function PartyLedgerPage() {
                   <td style={{ padding: "11px 16px", textAlign: "right" as const, fontFamily: "monospace", fontWeight: 700, color: isCredit ? COLORS.green : COLORS.primary }}>{fmt(Math.abs(report.closing_balance))} {isCredit ? "Cr" : "Dr"}</td>
                 </tr>
               </tfoot>
-            </table>
+            </table></div>
           </div>
         )}
       </div>

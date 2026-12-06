@@ -61,7 +61,7 @@ export default function OutstandingPage() {
             </select>
           </div>
           <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
-          <div style={{ marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
             <button onClick={() => setSort("overdue")} style={tab(sort === "overdue")}>By Overdue</button>
             <button onClick={() => setSort("amount")} style={tab(sort === "amount")}>By Amount</button>
           </div>
@@ -69,7 +69,7 @@ export default function OutstandingPage() {
         </div>
 
         {s && (
-          <div style={{ display: "flex", gap: 12 }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
             <div style={{ flex: 2, padding: "18px 20px", background: "#fff8f8", border: "1px solid #fca5a5", borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Outstanding</div>
               <div style={{ fontSize: 26, fontWeight: 700, fontFamily: "monospace", color: COLORS.red }}>AED {fmt(s.total_outstanding)}</div>
@@ -81,7 +81,7 @@ export default function OutstandingPage() {
               { label: "61–90 days", value: s.overdue_90, color: COLORS.red },
               { label: "90+ days", value: s.overdue_90_plus, color: "#7f1d1d" },
             ].map(({ label, value, color }) => (
-              <div key={label} style={{ flex: 1, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
+              <div key={label} style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
                 <div style={{ fontSize: 20, fontWeight: 700, fontFamily: "monospace", color }}>AED {fmt(value)}</div>
               </div>
@@ -89,8 +89,8 @@ export default function OutstandingPage() {
           </div>
         )}
 
-        {loading && <div style={{ display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading outstanding invoices…</span></div>}
-        {!loading && error && <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading outstanding invoices…</span></div>}
+        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && (
           <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>

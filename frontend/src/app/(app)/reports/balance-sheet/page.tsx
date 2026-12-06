@@ -14,7 +14,7 @@ interface BalanceSheet {
 
 function KPI({ label, value, color }: { label: string; value: number; color: string }) {
   return (
-    <div style={{ padding: "20px 24px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, flex: 1 }}>
+    <div style={{ padding: "20px 24px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, flex: "1 1 180px" }}>
       <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
       <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "monospace", color }}>{fmt(value)}</div>
       <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4 }}>AED</div>
@@ -28,7 +28,7 @@ function Section({ title, rows, color }: { title: string; rows: BSRow[]; color: 
       <div style={{ padding: "12px 20px", background: `${color}10`, borderBottom: `1px solid ${color}25` }}>
         <span style={{ fontSize: 12, fontWeight: 700, color, textTransform: "uppercase" as const, letterSpacing: "0.06em" }}>{title}</span>
       </div>
-      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
         <tbody>
           {rows.map((r, i) => (
             <tr key={i} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}
@@ -46,7 +46,7 @@ function Section({ title, rows, color }: { title: string; rows: BSRow[]; color: 
             <td style={{ padding: "12px 20px", textAlign: "right" as const, fontFamily: "monospace", fontWeight: 700, fontSize: 14, color }}>{fmt(rows.reduce((s, r) => s + r.amount, 0))}</td>
           </tr>
         </tbody>
-      </table>
+      </table></div>
     </div>
   );
 }
@@ -96,22 +96,22 @@ export default function BalanceSheetPage() {
           <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
         </div>
 
-        {loading && <div style={{ display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Computing Balance Sheet…</span></div>}
-        {!loading && error && <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Computing Balance Sheet…</span></div>}
+        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && (<>
           {/* KPI row */}
-          <div style={{ display: "flex", gap: 12 }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
             <KPI label="Total Assets" value={report.total_assets} color={COLORS.primary} />
             <KPI label="Total Liabilities" value={report.total_liabilities} color={COLORS.red} />
             <KPI label="Total Equity" value={report.total_equity} color={COLORS.green} />
-            <div style={{ padding: "20px 24px", background: report.balanced ? "#f0fdf4" : "#fef2f2", border: `1px solid ${report.balanced ? "#bbf7d0" : "#fecaca"}`, borderRadius: 12, flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+            <div style={{ padding: "20px 24px", background: report.balanced ? "#f0fdf4" : "#fef2f2", border: `1px solid ${report.balanced ? "#bbf7d0" : "#fecaca"}`, borderRadius: 12, flex: "1 1 180px", display: "flex", flexDirection: "column", justifyContent: "center" }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Balance Check</div>
               <div style={{ fontSize: 20, fontWeight: 700, color: report.balanced ? COLORS.green : COLORS.red }}>{report.balanced ? "✓ Balanced" : "⚠ Out of balance"}</div>
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: 12 }}>
             <Section title="Assets" rows={report.assets} color={COLORS.primary} />
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <Section title="Liabilities" rows={report.liabilities} color={COLORS.red} />
@@ -119,7 +119,7 @@ export default function BalanceSheetPage() {
             </div>
           </div>
 
-          <div style={{ padding: "14px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span style={{ fontSize: 11, color: COLORS.muted }}>As of {report.as_of_date} · Source: Clearbook vouchers</span>
             <span style={{ fontSize: 13, color: COLORS.muted }}>Assets = Liabilities + Equity: <b style={{ color: report.balanced ? COLORS.green : COLORS.red }}>{fmt(report.total_assets)} = {fmt(report.total_liabilities_and_equity)}</b></span>
           </div>

@@ -2,7 +2,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-2 border border-transparent font-semibold leading-5 transition-all duration-150 cursor-pointer enabled:active:translate-y-px disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 [&_svg]:size-4 [&_svg]:shrink-0",
+  "inline-flex max-w-full items-center justify-center gap-2 whitespace-normal text-center border border-transparent font-semibold leading-5 transition-all duration-150 cursor-pointer enabled:active:translate-y-px disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 [&_svg]:size-4 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -18,9 +18,9 @@ export const buttonVariants = cva(
           "bg-[var(--color-danger)] text-white hover:opacity-90 focus:ring-[var(--color-danger)]",
       },
       size: {
-        sm: "h-7 px-3 text-xs rounded-[var(--radius-sm)]",
-        md: "h-10 px-4 text-sm rounded-[var(--radius-md)]",
-        lg: "h-11 px-6 text-sm rounded-[var(--radius-md)]",
+        sm: "min-h-7 px-3 py-1 text-xs rounded-[var(--radius-sm)]",
+        md: "min-h-10 px-4 py-2 text-sm rounded-[var(--radius-md)]",
+        lg: "min-h-11 px-6 py-2.5 text-sm rounded-[var(--radius-md)]",
       },
     },
     defaultVariants: {

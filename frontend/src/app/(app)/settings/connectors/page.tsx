@@ -71,7 +71,7 @@ function KeyBox({ label, value }: { label: string; value: string }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
       <span style={{ fontSize: "12px", fontWeight: 600, color: "#525252" }}>{label}</span>
-      <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
         <div style={{ flex: 1, height: "36px", padding: "0 11px", borderRadius: "7px", border: "1px solid #e0e0e0", background: "#f5f5f5", fontFamily: "monospace", fontSize: "12.5px", display: "flex", alignItems: "center", overflow: "hidden", whiteSpace: "nowrap" }}>
           {value}
         </div>
@@ -237,7 +237,7 @@ export default function ConnectorsPage() {
               ClearbookConnector.exe, then run the exe. It connects by itself, with no key to type.
               Keep the file private; it contains the key.
             </p>
-            <div style={{ display: "flex", gap: "8px" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
               <button onClick={() => downloadSetupFile(newKey.id).catch((e: any) => setError(e.message))} style={btn(true)}>
                 <Download size={13} /> Download setup file
               </button>
@@ -246,7 +246,7 @@ export default function ConnectorsPage() {
               <summary style={{ cursor: "pointer" }}>Or paste the key manually</summary>
               <div style={{ marginTop: "8px" }}><KeyBox label="Connector key (shown once)" value={newKey.api_key} /></div>
             </details>
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "flex-end" }}>
               <button onClick={() => setNewKey(null)} style={btn()}>Done</button>
             </div>
           </div>
@@ -260,7 +260,7 @@ export default function ConnectorsPage() {
         )}
 
         {/* Add PC */}
-        <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", gap: "10px", alignItems: "center" }}>
+        <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", gap: "10px", alignItems: "center" }}>
           <input
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -286,7 +286,7 @@ export default function ConnectorsPage() {
             const isEditing = editing === c.id;
             return (
               <div key={c.id} style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-                <div style={{ padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", borderBottom: "1px solid #ebebeb" }}>
+                <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", borderBottom: "1px solid #ebebeb" }}>
                   <Monitor size={16} color="#5266eb" />
                   <div style={{ flex: 1 }}>
                     <div style={{ fontSize: "13.5px", fontWeight: 650, color: "#0a0a0a" }}>{c.name}</div>
@@ -317,7 +317,7 @@ export default function ConnectorsPage() {
 
                 {isEditing && listing && (
                   <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
                       <div style={{ flex: 1, position: "relative" }}>
                         <Search size={13} color="#a3a3a3" style={{ position: "absolute", left: 10, top: 11 }} />
                         <input
@@ -354,9 +354,9 @@ export default function ConnectorsPage() {
                         );
                       })}
                     </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span style={{ fontSize: "12px", color: "#737373" }}>{picked.size} selected</span>
-                      <div style={{ display: "flex", gap: "8px" }}>
+                      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
                         <button onClick={() => setEditing(null)} style={btn()}>Cancel</button>
                         <button onClick={() => saveAssignments(c)} disabled={busy === c.id} style={btn(true)}>
                           {busy === c.id ? <Loader2 size={12} /> : <CheckCircle size={12} />} Save clients

@@ -187,7 +187,7 @@ export default function VouchersPage() {
 
         {/* Error */}
         {!loading && loadError && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{loadError}</span>
             <button onClick={() => fetchData()} style={{ marginLeft: "auto", fontSize: "12px", color: "#5266eb", background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Retry</button>
@@ -208,9 +208,9 @@ export default function VouchersPage() {
 
             {/* Table */}
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
                 <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>All Vouchers</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: 16 }}>
                   <button onClick={() => { const next = !showVoided; setShowVoided(next); fetchData(next); }} style={{ border: "none", background: "none", color: "#5266eb", cursor: "pointer", fontSize: 12, fontFamily: "var(--font-family-sans)" }}>{showVoided ? "Hide removed" : "Show removed"}</button>
                   <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}><CheckCircle size={12} color="#059669" />{vouchers.filter(v => v.status === "approved").length} approved</span>
                 </div>
@@ -224,7 +224,7 @@ export default function VouchersPage() {
                 </div>
               ) : (
                 <div style={{ width: "100%", overflowX: "auto" }}>
-                <table style={{ width: "100%", minWidth: 1120, tableLayout: "fixed", borderCollapse: "collapse" }}>
+                <table className="action-table" style={{ width: "100%", minWidth: 1120, tableLayout: "fixed", borderCollapse: "collapse" }}>
                   <colgroup>
                     <col style={{ width: "18%" }} /><col style={{ width: "22%" }} /><col style={{ width: "15%" }} />
                     <col style={{ width: "11%" }} /><col style={{ width: "8%" }} /><col style={{ width: "14%" }} /><col style={{ width: "12%" }} />
@@ -314,7 +314,7 @@ export default function VouchersPage() {
             style={{ background: "#ffffff", borderRadius: "14px", boxShadow: "0 20px 60px rgba(0,0,0,0.15)", width: "100%", maxWidth: "520px", maxHeight: "90vh", overflow: "auto", display: "flex", flexDirection: "column" }}
           >
             {/* Header */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 20px", borderBottom: "1px solid #ebebeb", flexShrink: 0 }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 20px", borderBottom: "1px solid #ebebeb", flexShrink: 0 }}>
               <div>
                 <h2 style={{ fontSize: "15px", fontWeight: 650, color: "#0a0a0a", letterSpacing: "-0.2px" }}>New Voucher</h2>
                 <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "2px" }}>Enter the voucher details below</p>
@@ -345,7 +345,7 @@ export default function VouchersPage() {
                   style={inputStyle} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
               </Field>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                 <Field label="Amount (AED)" required>
                   <input type="number" min="0" step="0.01" value={form.amount} onChange={e => set("amount", e.target.value)} placeholder="0.00"
                     style={{ ...inputStyle, fontFamily: "monospace" }} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
@@ -360,7 +360,7 @@ export default function VouchersPage() {
                 </Field>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                 <Field label="Date" required>
                   <input type="date" value={form.date} onChange={e => set("date", e.target.value)}
                     style={inputStyle} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
@@ -384,7 +384,7 @@ export default function VouchersPage() {
             </div>
 
             {/* Footer */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", padding: "14px 20px", borderTop: "1px solid #ebebeb", flexShrink: 0 }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", padding: "14px 20px", borderTop: "1px solid #ebebeb", flexShrink: 0 }}>
               <button onClick={closeModal} disabled={saving}
                 style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
                 onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}

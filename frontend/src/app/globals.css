@@ -49,6 +49,45 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--color-border-strong); border-radius: 99px; }
 
+.app-content {
+  margin-left: 236px;
+  min-height: 100vh;
+  min-width: 0;
+}
+
+/* Flex/grid children must be allowed to shrink to the available content width. */
+.app-content :where(main, section, article, form, fieldset, header, div, label) { min-width: 0; }
+.app-content :where(input, select, textarea, button, pre, img, iframe) { max-width: 100%; }
+.app-content :where(p, h1, h2, h3, h4, label, pre) { overflow-wrap: anywhere; }
+.layout-grid > * { min-width: 0; }
+.layout-grid > [style*="grid-column"] { grid-column: 1 / -1 !important; }
+.table-scroll { max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
+.table-scroll:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.action-table th:last-child, .action-table td:last-child {
+  position: sticky; right: 0; z-index: 1;
+  background: var(--color-surface);
+  box-shadow: -1px 0 0 var(--color-border), -4px 0 8px rgb(0 0 0 / 3%);
+}
+.mobile-navigation, .navigation-backdrop { display: none; }
+
+@media (max-width: 720px) {
+  .layout-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
+
+@media (max-width: 900px) {
+  .app-content { margin-left: 0; padding-top: 56px; }
+  .mobile-navigation {
+    display: flex; align-items: center; gap: 12px;
+    position: fixed; inset: 0 0 auto; height: 56px; z-index: 80;
+    padding: 8px 16px; background: var(--color-surface);
+    border-bottom: 1px solid var(--color-border); font-weight: 650;
+  }
+  .mobile-navigation button { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--color-accent-soft); color: var(--color-accent); }
+  .app-sidebar { transform: translateX(-100%); visibility: hidden; transition: transform 150ms, visibility 150ms; padding-top: 56px; z-index: 70 !important; }
+  .app-sidebar[data-open="true"] { transform: translateX(0); visibility: visible; }
+  .navigation-backdrop { display: block; position: fixed; inset: 56px 0 0; z-index: 60; background: rgb(15 23 42 / 30%); }
+}
+
 /* Keep native upload actions visible after the CSS reset removes their chrome. */
 @layer base {
   input[type="file"]::file-selector-button {

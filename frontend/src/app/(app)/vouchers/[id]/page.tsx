@@ -397,7 +397,7 @@ function VoucherDetailPage() {
         title="Voucher Detail"
         subtitle={voucher?.id ? `#${voucher.id.slice(0, 8)}…` : "Loading…"}
         actions={
-          <div style={{ display: "flex", gap: "8px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
             {voucher && (
               <a
                 href={`${API}/vouchers/${voucher.id}/pdf`}
@@ -471,7 +471,7 @@ function VoucherDetailPage() {
         )}
 
         {postError && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{postError}</span>
             <button onClick={() => setPostError("")} style={{ marginLeft: "auto", fontSize: "12px", color: "#525252", background: "none", border: "none", cursor: "pointer" }}>Dismiss</button>
@@ -488,7 +488,7 @@ function VoucherDetailPage() {
         {!loading && !error && voucher && (
           <>
             {/* Header card — status + action buttons */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                 <span style={{ fontSize: "12px", color: "#a3a3a3", fontWeight: 500 }}>Status</span>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "13px", fontWeight: 600, padding: "4px 10px", borderRadius: "9999px", background: statusSt.bg, color: statusSt.color }}>
@@ -497,7 +497,7 @@ function VoucherDetailPage() {
                 </span>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "10px" }}>
                 {isDraft && !approveSuccess && (
                   <button onClick={handleSubmit} disabled={approving || tradingDirty || entriesDirty || savingEntries}
                     style={{ height: "36px", padding: "0 20px", background: approving ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: approving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
@@ -595,7 +595,7 @@ function VoucherDetailPage() {
               <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
                 <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Voucher Information</span>
               </div>
-              <div style={{ padding: "20px 24px", display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "20px" }}>
+              <div style={{ padding: "20px 24px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "20px" }}>
                 <FieldRow label="Voucher ID" value={voucher.id} />
                 <FieldRow label="Client" value={clientName} />
                 <FieldRow label="Type" value={voucher.voucher_type || voucher.type} />
@@ -610,7 +610,7 @@ function VoucherDetailPage() {
                     {!["cancelled_in_tally", "rejected"].includes(voucher.status) && <button onClick={() => setEditingNarration(true)} style={{ marginTop: "8px", border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "5px 10px", cursor: "pointer" }}>Edit narration</button>}
                   </> : <div style={{ display: "grid", gap: "8px" }}>
                     <textarea value={narrationDraft} onChange={e => setNarrationDraft(e.target.value)} rows={3} style={{ width: "100%", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "8px", font: "inherit" }} />
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
                       <button onClick={saveNarration} disabled={savingNarration} style={{ border: "none", background: "#5266eb", color: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>{savingNarration ? "Saving…" : "Save narration"}</button>
                       <button onClick={() => { setEditingNarration(false); setNarrationDraft(voucher.narration || ""); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>Cancel</button>
                       {narrationError && <span style={{ color: "#dc2626", fontSize: "12px" }}>{narrationError}</span>}
@@ -711,7 +711,7 @@ function VoucherDetailPage() {
                 </div>
               )}
               {saveEntriesError && (
-                <div style={{ margin: "10px 20px 0", display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px" }}>
+                <div style={{ flexWrap: "wrap", minWidth: 0,  margin: "10px 20px 0", display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px" }}>
                   <AlertCircle size={13} color="#dc2626" />
                   <span style={{ fontSize: "12.5px", color: "#dc2626" }}>{saveEntriesError}</span>
                   <button onClick={() => setSaveEntriesError("")} style={{ marginLeft: "auto", fontSize: "12px", color: "#525252", background: "none", border: "none", cursor: "pointer" }}>✕</button>
@@ -838,7 +838,7 @@ function VoucherDetailPage() {
                   <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginTop: "10px", paddingTop: "10px", borderTop: "2px solid #ebebeb" }}>
                     <span style={{ fontSize: "12px", fontWeight: 700, color: "#525252", textAlign: "right", paddingRight: "8px" }}>Total</span>
                     <span />
-                    <div style={{ display: "flex", justifyContent: "space-between", padding: "0 4px", fontSize: "12px", fontWeight: 700 }}>
+                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", padding: "0 4px", fontSize: "12px", fontWeight: 700 }}>
                       <span style={{ color: "#1d4ed8" }}>DR {totalDebit.toFixed(2)}</span>
                       <span style={{ color: "#16a34a" }}>CR {totalCredit.toFixed(2)}</span>
                     </div>
@@ -860,7 +860,7 @@ function VoucherDetailPage() {
 
             {/* Source document link */}
             {(voucher.document_id || voucher.source_document_id) && (
-              <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                 <div>
                   <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Source Document</span>
                   <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "2px" }}>This voucher was created from an extracted document</p>

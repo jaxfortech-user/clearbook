@@ -148,7 +148,7 @@ export default function ClientsPage() {
 
         {/* Error */}
         {!loading && loadError && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{loadError}</span>
             <button
@@ -174,7 +174,7 @@ export default function ClientsPage() {
 
             {/* Table */}
             <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr style={{ borderBottom: "1px solid #ebebeb" }}>
                     {cols.map(h => <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>)}
@@ -198,7 +198,7 @@ export default function ClientsPage() {
                       <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>{client.docs ?? 0}</td>
                       <td style={{ padding: "12px 20px", fontSize: "13px", color: "#a3a3a3", whiteSpace: "nowrap" }}>{client.lastActivity ?? "—"}</td>
                       <td style={{ padding: "12px 24px 12px 20px", whiteSpace: "nowrap", textAlign: "right" }}>
-                        <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                        <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px", justifyContent: "flex-end" }}>
                           <button
                             onClick={() => router.push(`/clients/${client.id}`)}
                             style={{ height: "28px", padding: "0 12px", background: "none", border: "1px solid #ebebeb", borderRadius: "6px", fontSize: "12px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
@@ -229,7 +229,7 @@ export default function ClientsPage() {
                     </tr>
                   )}
                 </tbody>
-              </table>
+              </table></div>
             </div>
           </>
         )}
@@ -246,7 +246,7 @@ export default function ClientsPage() {
             style={{ background: "#ffffff", borderRadius: "14px", boxShadow: "0 20px 60px rgba(0,0,0,0.15)", width: "100%", maxWidth: "520px", maxHeight: "90vh", overflow: "auto", display: "flex", flexDirection: "column" }}
           >
             {/* Header */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 20px", borderBottom: "1px solid #ebebeb", flexShrink: 0 }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 20px", borderBottom: "1px solid #ebebeb", flexShrink: 0 }}>
               <div>
                 <h2 style={{ fontSize: "15px", fontWeight: 650, color: "#0a0a0a", letterSpacing: "-0.2px" }}>Add New Client</h2>
                 <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "2px" }}>Enter the company details below</p>
@@ -263,7 +263,7 @@ export default function ClientsPage() {
 
             {/* Form */}
             <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px", flex: 1 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                 <Field label="Company Name" required>
                   <input value={form.name} onChange={e => set("name", e.target.value)} placeholder="Al Faris Trading LLC"
                     style={inputStyle} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
@@ -274,7 +274,7 @@ export default function ClientsPage() {
                 </Field>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                 <Field label="Entity Type" required>
                   <select value={form.type} onChange={e => set("type", e.target.value)}
                     style={{ ...inputStyle, cursor: "pointer" }} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")}>
@@ -295,7 +295,7 @@ export default function ClientsPage() {
                   style={inputStyle} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
               </Field>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                 <Field label="Email">
                   <input type="email" value={form.email} onChange={e => set("email", e.target.value)} placeholder="accounts@company.ae"
                     style={inputStyle} onFocus={e => (e.target.style.borderColor = "#5266eb")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
@@ -319,7 +319,7 @@ export default function ClientsPage() {
             </div>
 
             {/* Footer */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", padding: "14px 20px", borderTop: "1px solid #ebebeb", flexShrink: 0 }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", padding: "14px 20px", borderTop: "1px solid #ebebeb", flexShrink: 0 }}>
               <button onClick={closeModal} disabled={saving}
                 style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
                 onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}
@@ -359,7 +359,7 @@ export default function ClientsPage() {
                 </p>
               </div>
             </div>
-            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 onClick={() => setConfirmDelete(null)}
                 disabled={!!deletingId}

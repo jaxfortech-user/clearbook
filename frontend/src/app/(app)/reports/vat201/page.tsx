@@ -131,14 +131,14 @@ export default function Vat201Page() {
         </div>
 
         {loading && (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
             <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
             <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Computing Form 201…</span>
           </div>
         )}
 
         {!loading && error && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
             <span style={{ fontSize: "13px", color: "#dc2626" }}>{error}</span>
           </div>
@@ -151,7 +151,7 @@ export default function Vat201Page() {
               {report.blocking_issues.map(issue => <div key={issue}>Blocked: {issue}</div>)}
             </div>
             {/* Header */}
-            <div style={{ padding: "16px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
                 <span style={{ fontSize: "14px", fontWeight: 700, color: "#0a0a0a" }}>UAE VAT Return — Form 201</span>
                 <span style={{ marginLeft: "12px", fontSize: "12px", color: "#a3a3a3" }}>{report.period}</span>
@@ -162,7 +162,7 @@ export default function Vat201Page() {
             </div>
 
             {/* Table */}
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr style={{ background: "#fafafa", borderBottom: "1px solid #ebebeb" }}>
                   <th style={{ padding: "9px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "60px" }}>Box</th>
@@ -197,12 +197,12 @@ export default function Vat201Page() {
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
 
             <div style={{ padding: "14px 20px", borderTop: "1px solid #ebebeb" }}>
               <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "8px" }}>Source vouchers and documents ({report.source_vouchers.length})</div>
               <div style={{ maxHeight: "260px", overflow: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead><tr style={{ textAlign: "left", color: "#737373", fontSize: "11px" }}><th>Date</th><th>Type / reference</th><th>Party</th><th>Source document</th><th style={{ textAlign: "right" }}>Amount</th><th>Read-back</th></tr></thead>
                   <tbody>{report.source_vouchers.map(v => <tr key={v.voucher_id} style={{ borderTop: "1px solid #f0f0f0", fontSize: "12px" }}>
                     <td style={{ padding: "7px 4px" }}>{v.date ?? "—"}</td>
@@ -212,13 +212,13 @@ export default function Vat201Page() {
                     <td style={{ padding: "7px 4px", textAlign: "right", fontFamily: "monospace" }}>{fmt(v.amount)}</td>
                     <td style={{ padding: "7px 4px", color: v.tally_verified_at ? "#047857" : "#b91c1c" }}>{v.tally_verified_at ? "Verified" : "Unverified"}</td>
                   </tr>)}</tbody>
-                </table>
+                </table></div>
                 {!report.source_vouchers.length && <div style={{ padding: "10px 0", color: "#737373", fontSize: "12px" }}>No posted vouchers were found for this period.</div>}
               </div>
             </div>
 
             {/* Net payable highlight */}
-            <div style={{ padding: "16px 20px", background: report.boxes["14"] == null ? "#fffbeb" : report.boxes["14"] >= 0 ? "#fef9ec" : "#f0fdf4", borderTop: "2px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", background: report.boxes["14"] == null ? "#fffbeb" : report.boxes["14"] >= 0 ? "#fef9ec" : "#f0fdf4", borderTop: "2px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: "14px", fontWeight: 700, color: "#0a0a0a" }}>
                 Net VAT {report.boxes["14"] == null ? "position" : report.boxes["14"] >= 0 ? "Payable" : "Refundable"} to FTA
               </span>

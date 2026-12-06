@@ -37,7 +37,7 @@ export function DocumentPartyReview({ clientId, documentId }: { clientId: string
         await request("POST", { expected_source_hash: review.source_hash, reviewed: true, party: { ...review.draft, trn: review.draft.trn || null, email: review.draft.email || null, phone: review.draft.phone || null } });
         setSaved(true); setConfirmed(false);
       } catch (err) { setError(err instanceof Error ? err.message : "Could not create party"); } finally { setBusy(false); }
-    }}><fieldset disabled={busy} style={{ border: 0, padding: "16px 0", display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 12 }}>
+    }}><fieldset disabled={busy} style={{ border: 0, padding: "16px 0", display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 220px),1fr))", gap: 12 }}>
       <p style={{ gridColumn: "1 / -1" }}>Party type: <strong>{review.draft.kind}</strong>. Check that this is the customer or supplier, rather than your own client.</p>
       {(Object.keys(labels) as (keyof typeof labels)[]).map(key => <label key={key}>{labels[key]}{key === "address" ? <textarea style={style} required maxLength={2000} value={review.draft[key]} onChange={e => update(key, e.target.value)} /> : <input style={style} required={["name", "city", "country"].includes(key)} maxLength={key === "trn" ? 15 : key === "city" || key === "country" ? 100 : key === "phone" ? 50 : 255} type={key === "email" ? "email" : "text"} value={review.draft[key]} onChange={e => update(key, e.target.value)} />}</label>)}
       <label>Credit period (days)<input style={style} type="number" required min={0} max={3650} value={review.draft.credit_days} onChange={e => update("credit_days", Number(e.target.value))} /></label>

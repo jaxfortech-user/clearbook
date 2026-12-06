@@ -82,7 +82,7 @@ export default function TenantsPage() {
 
       <div style={{ maxWidth: "1100px", margin: "0 auto", padding: "32px 24px" }}>
         {/* Header */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "24px" }}>
+        <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "24px" }}>
           <div>
             <h1 style={{ fontSize: "20px", fontWeight: 700, color: "#0a0a0a", margin: 0 }}>CA Tenants</h1>
             <p style={{ fontSize: "13px", color: "#6b7280", margin: "4px 0 0" }}>Manage CA firms on the Clearbook platform</p>
@@ -96,7 +96,7 @@ export default function TenantsPage() {
         {error && <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px", fontSize: "13px", color: "#991b1b", marginBottom: "16px" }}>{error}</div>}
 
         {/* Summary cards */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px", marginBottom: "24px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "16px", marginBottom: "24px" }}>
           {[
             { label: "Total Tenants", value: tenants.length, icon: Building2 },
             { label: "Active Firms", value: tenants.filter(t => t.is_active).length, icon: CheckCircle },
@@ -116,7 +116,8 @@ export default function TenantsPage() {
 
         {/* Tenant table */}
         <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "10px", overflow: "hidden" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 90px 80px 80px 100px", padding: "10px 20px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable register"><div style={{ minWidth: 700 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) 90px 80px 80px 100px", padding: "10px 20px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
             <span>CA Firm</span><span>Contact</span><span>Plan</span><span>Users</span><span>Clients</span><span>Status</span>
           </div>
           {loading && <div style={{ padding: "32px", textAlign: "center", color: "#a0a0a0", fontSize: "13px" }}>Loading…</div>}
@@ -126,7 +127,7 @@ export default function TenantsPage() {
             </div>
           )}
           {tenants.map((t, i) => (
-            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 90px 80px 80px 100px", padding: "14px 20px", borderBottom: i < tenants.length - 1 ? "1px solid #f5f5f5" : "none", alignItems: "center" }}>
+            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) 90px 80px 80px 100px", padding: "14px 20px", borderBottom: i < tenants.length - 1 ? "1px solid #f5f5f5" : "none", alignItems: "center" }}>
               <div>
                 <div style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>{t.name}</div>
                 <div style={{ fontSize: "11px", color: "#a0a0a0", marginTop: "2px" }}>{t.slug}</div>
@@ -137,7 +138,7 @@ export default function TenantsPage() {
               </div>
               <div style={{ fontSize: "13px", color: "#374151", display: "flex", alignItems: "center", gap: "5px" }}><Users size={12} color="#a0a0a0" />{t.user_count}</div>
               <div style={{ fontSize: "13px", color: "#374151", display: "flex", alignItems: "center", gap: "5px" }}><Briefcase size={12} color="#a0a0a0" />{t.client_count}</div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "8px" }}>
                 <button onClick={() => toggleActive(t)} title={t.is_active ? "Deactivate" : "Activate"} style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}>
                   {t.is_active
                     ? <CheckCircle size={16} color="#16a34a" />
@@ -148,12 +149,12 @@ export default function TenantsPage() {
             </div>
           ))}
         </div>
-      </div>
+      </div></div></div>
 
       {/* New tenant modal */}
       {showNew && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }} onClick={() => setShowNew(false)}>
-          <div style={{ background: "#fff", borderRadius: "12px", padding: "28px", width: "480px", maxHeight: "90vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
+          <div style={{ maxWidth: "calc(100vw - 32px)",  background: "#fff", borderRadius: "12px", padding: "28px", width: "480px", maxHeight: "90vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
             <h2 style={{ fontSize: "16px", fontWeight: 700, color: "#0a0a0a", margin: "0 0 20px" }}>Add CA Firm</h2>
             <form onSubmit={handleCreate}>
               <div style={{ display: "grid", gap: "14px" }}>
@@ -161,7 +162,7 @@ export default function TenantsPage() {
                   <label style={{ fontSize: "12px", fontWeight: 600, color: "#374151", display: "block", marginBottom: "5px" }}>Firm Name *</label>
                   <input style={inp} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} required placeholder="Al Farooq & Associates CA" />
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                   <div>
                     <label style={{ fontSize: "12px", fontWeight: 600, color: "#374151", display: "block", marginBottom: "5px" }}>Contact Email</label>
                     <input style={inp} type="email" value={form.contact_email} onChange={e => setForm(f => ({ ...f, contact_email: e.target.value }))} placeholder="info@cafirm.ae" />
@@ -192,7 +193,7 @@ export default function TenantsPage() {
                 </div>
               </div>
               {error && <div style={{ marginTop: "12px", fontSize: "12px", color: "#dc2626" }}>{error}</div>}
-              <div style={{ display: "flex", gap: "10px", marginTop: "20px" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "10px", marginTop: "20px" }}>
                 <button type="button" onClick={() => setShowNew(false)} style={{ flex: 1, height: "36px", background: "#f5f5f5", border: "none", borderRadius: "8px", fontSize: "13px", cursor: "pointer" }}>Cancel</button>
                 <button type="submit" disabled={saving} style={{ flex: 2, height: "36px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer", opacity: saving ? 0.7 : 1 }}>
                   {saving ? "Creating…" : "Create Tenant"}
