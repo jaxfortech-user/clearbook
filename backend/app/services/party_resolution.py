@@ -13,10 +13,10 @@ import re
 TRN_RE = re.compile(r"TRN[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
 BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to)\s*:?\s*(.*)$", re.IGNORECASE)
 PARTY_LABEL_RE = re.compile(
-    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*issuer)?|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
+    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
     re.IGNORECASE)
 LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
-               "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note"}
+               "supplier / invoice issuer", "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note"}
 MAX_TEXT = 20000
 
 
@@ -46,35 +46,54 @@ def _is_label(line: str) -> bool:
 
 
 def _labelled_blocks(lines: list) -> list:
-    """Each labelled party block: the label, the TRN printed within the next few lines, and the name."""
-    blocks = []
-    for i, line in enumerate(lines):
+    """Read labelled blocks, including adjacent headings from two-column PDFs.
+
+    Some text layers emit both headings, then the full left party, then the
+    full right party. Consume one TRN-terminated block per heading in order;
+    never attach the first party's TRN to both headings.
+    """
+    def heading(line):
         m = BILL_TO_RE.match(line)
         kind = "buyer" if m else None
         if not m:
             m = PARTY_LABEL_RE.match(line)
             kind = "party" if m else None
         if not m:
+            return None
+        return kind, (m.group(m.lastindex) if m.lastindex else "").strip()
+
+    blocks = []
+    i = 0
+    while i < len(lines):
+        first = heading(lines[i])
+        if first is None:
+            i += 1
             continue
-        inline = (m.group(m.lastindex) if m.lastindex else "").strip()
-        # Address blocks put name, street and emirate between the party label
-        # and TRN. Search the complete block instead of only the next 3 lines.
-        window = [inline] + lines[i + 1:i + 9]
-        for j, cand in enumerate(window):
-            t = TRN_RE.search(cand)
-            if t:
-                name = _name_from_line(cand) if j == 0 else ""
-                if not name:
-                    # The first non-empty line after a block label is the
-                    # party name. Reversing here picked the emirate/address
-                    # line for PDFs that place several address lines before
-                    # the TRN.
-                    for prev in window[:j]:
-                        if prev.strip() and not _is_label(prev) and not TRN_RE.search(prev):
-                            name = _name_from_line(prev)
-                            break
-                blocks.append({"kind": kind, "trn": t.group(1), "name": name})
+        headings = [first]
+        cursor = i + 1
+        if not first[1]:
+            while cursor < len(lines):
+                following = heading(lines[cursor])
+                if following is None or following[1]:
+                    break
+                headings.append(following)
+                cursor += 1
+        for kind, inline in headings:
+            content = [inline] if inline else []
+            found = TRN_RE.search(inline)
+            limit = min(cursor + 8, len(lines))
+            while not found and cursor < limit and heading(lines[cursor]) is None:
+                content.append(lines[cursor])
+                found = TRN_RE.search(lines[cursor])
+                cursor += 1
+            if not found:
+                # An incomplete block cannot justify shifting the remaining
+                # column labels onto a different party.
                 break
+            name = next((_name_from_line(value) for value in content
+                         if value.strip() and not _is_label(value) and _name_from_line(value)), "")
+            blocks.append({"kind": kind, "trn": found.group(1), "name": name})
+        i = max(i + 1, cursor)
     return blocks
 
 
