@@ -299,6 +299,47 @@ class ExportSafetyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(LinkedPostingError,'already uses this source number'):
                 await gateway.find('our-id',source_number='NOTE-1',voucher_type='Delivery Note')
 
+    async def test_native_reduced_export_must_not_hide_imported_clearbook_identity(self):
+        v=voucher(True)
+        note=linked_note_plan(v.id,details_for(v))[0]
+        actual=ET.fromstring(note_xml(v,'Test',note)).find('.//VOUCHER')
+        actual.find('GUID').text='native-company-guid-00000005'
+        reduced=copy.deepcopy(actual)
+        reduced.set('REMOTEID','native-company-guid-00000005')
+        def export(client,xml):
+            request=ET.fromstring(xml)
+            fetch=request.findtext('.//FETCH') or ''
+            node=actual if '*' in fetch.split(',') else reduced
+            return '<ENVELOPE><COLLECTION>'+ET.tostring(node,encoding='unicode')+'</COLLECTION></ENVELOPE>'
+        gateway=TallyGateway(SimpleNamespace(),'Test',date(2026,5,1),date(2026,5,31))
+        with patch('app.services.linked_tally.route_tally_xml',new=AsyncMock(side_effect=export)) as route:
+            for args in ({'source_number':note['number'],'voucher_type':'Receipt Note'},{}):
+                found=await gateway.find(note['remote_id'],**args)
+                self.assertIsNotNone(found)
+                self.assertEqual(found.get('REMOTEID'),note['remote_id'])
+                expected=ET.fromstring(note_xml(v,'Test',note)).find('.//VOUCHER')
+                self.assertTrue(verify_node(found,expected)['verified'])
+        self.assertTrue(all(ET.fromstring(call.args[1]).findtext('HEADER/TALLYREQUEST')=='Export'
+                            for call in route.await_args_list))
+
+    async def test_stock_note_empty_ledger_placeholders_are_not_financial_entries(self):
+        v=voucher(True); note=linked_note_plan(v.id,details_for(v))[0]
+        expected=ET.fromstring(note_xml(v,'Test',note)).find('.//VOUCHER')
+        actual=copy.deepcopy(expected)
+        for tag in ('LEDGERENTRIES.LIST','ALLLEDGERENTRIES.LIST'):
+            row=ET.SubElement(actual,tag)
+            ET.SubElement(row,'LEDGERNAME')
+            ET.SubElement(row,'AMOUNT')
+        self.assertTrue(verify_node(actual,expected)['verified'])
+        for tag,value in (('LEDGERNAME','Bank'),('AMOUNT','0'),('AMOUNT','4200')):
+            changed=copy.deepcopy(actual)
+            changed.find('LEDGERENTRIES.LIST/'+tag).text=value
+            self.assertFalse(verify_node(changed,expected)['checks']['no_financial_ledger_rows'])
+        changed=copy.deepcopy(actual)
+        bill=ET.SubElement(changed.find('LEDGERENTRIES.LIST'),'BILLALLOCATIONS.LIST')
+        ET.SubElement(bill,'NAME').text='INV-1'
+        self.assertFalse(verify_node(changed,expected)['checks']['no_financial_ledger_rows'])
+
     async def test_explicit_guid_can_identify_export_without_remote_attribute(self):
         gateway=TallyGateway(SimpleNamespace(),'Test',date(2026,5,1),date(2026,5,31))
         raw='<ENVELOPE><COLLECTION><VOUCHER><GUID>our-id</GUID><DATE>20260519</DATE></VOUCHER><VOUCHER><GUID>foreign-id</GUID><DATE>20260519</DATE></VOUCHER></COLLECTION></ENVELOPE>'

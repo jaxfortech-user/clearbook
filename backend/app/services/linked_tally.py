@@ -250,7 +250,14 @@ def verify_node(actual, expected, *, financial=False, stock_items=None):
         if expected.find("ADDRESS.LIST") is not None:
             checks["party_address"] = [x.text or "" for x in actual.findall("ADDRESS.LIST/ADDRESS")] == [x.text or "" for x in expected.findall("ADDRESS.LIST/ADDRESS")]
     else:
-        checks["no_financial_ledger_rows"] = not actual.findall("LEDGERENTRIES.LIST") and not actual.findall("ALLLEDGERENTRIES.LIST")
+        # Native receipt-note exports include empty ledger collection placeholders.
+        # They are not financial entries; any populated ledger, amount (even zero)
+        # or bill allocation must still fail the inventory-only check.
+        rows = actual.findall("LEDGERENTRIES.LIST") + actual.findall("ALLLEDGERENTRIES.LIST")
+        checks["no_financial_ledger_rows"] = not any(
+            txt(row, "LEDGERNAME") or txt(row, "AMOUNT") or any(
+                txt(bill, "NAME") or txt(bill, "AMOUNT") or txt(bill, "BILLTYPE")
+                for bill in row.findall("BILLALLOCATIONS.LIST")) for row in rows)
         for tag in TRANSPORT_TAGS.values():
             if txt(expected, tag): checks[tag.lower()] = txt(actual, tag) == txt(expected, tag)
         if expected.find("BASICBUYERADDRESS.LIST") is not None:
@@ -493,7 +500,11 @@ class TallyGateway:
         # Search identity headers across company history, not just expected dates: a
         # manually moved voucher must never look absent and trigger another Create.
         vouchers = await self._vouchers(date(1900,1,1), date(2099,12,31),
-            "GUID,RemoteID,Date,VoucherTypeName,VoucherNumber,Reference,PartyLedgerName,IsCancelled,IsOptional")
+            # Tally's reduced native-method export substitutes the native GUID
+            # in the REMOTEID attribute, even when RemoteID is requested. The
+            # complete voucher export preserves the imported Clearbook REMOTEID.
+            # Use the same export shape for identity discovery and verification.
+            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
         if source_number:
             conflicts = [n for n in vouchers if active(n) and identity(n) != remote_id
                 and txt(n, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
