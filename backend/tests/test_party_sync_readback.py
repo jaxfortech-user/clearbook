@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 from xml.etree import ElementTree as ET
 from fastapi import HTTPException
-from app.api.v1.parties import party_xml, read_xml, sync
+from app.api.v1.parties import party_xml, read_xml, sync, party_master_hash
 from app.models.party import Party
 
 
@@ -29,9 +29,12 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('LedMailingDetails.*',fetch)
         self.assertIn('VATTINNumber',fetch)
 
-    async def scenario(self,wrong_trn=False,changed_opening=False,wrong_company=False):
+    async def scenario(self,wrong_trn=False,changed_opening=False,wrong_company=False,auto_enrich=False,changed_since_read=False):
         p=self.party()
         state=ET.fromstring('<LEDGER NAME="Oasis Pipe &amp; Fittings LLC"><PARENT>Sundry Creditors</PARENT><OPENINGBALANCE>4200.00</OPENINGBALANCE><BILLALLOCATIONS.LIST><NAME>OP-APR-081</NAME><BILLDATE>20260424</BILLDATE><OPENINGBALANCE>4200.00</OPENINGBALANCE></BILLALLOCATIONS.LIST></LEDGER>')
+        expected = party_master_hash(state) if auto_enrich else None
+        if changed_since_read:
+            ET.SubElement(state, 'VATTINNUMBER').text = '100000000000999'
         writes=[]
         async def transport(client,xml):
             nonlocal state
@@ -62,7 +65,7 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
              patch('app.api.v1.parties.route_tally_xml',side_effect=transport), \
              patch('app.services.linked_tally.route_tally_xml',side_effect=transport), \
              patch('app.api.v1.parties.log',AsyncMock()):
-            try:await sync('client','party',True,db,user)
+            try:await sync('client','party',True,db,user,expected_existing_hash=expected)
             except HTTPException as exc:error=exc
         return p,writes,error
 
@@ -87,3 +90,22 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writes,[])
         self.assertEqual(p.sync_status,'verification_required')
         self.assertIn('company identity',error.detail)
+
+    async def test_automatic_blank_enrichment_preserves_opening_balance_and_bills(self):
+        p,writes,error=await self.scenario(auto_enrich=True)
+        self.assertIsNone(error)
+        self.assertEqual(p.sync_status,'verified')
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0].get('ACTION'),'Alter')
+        self.assertIsNone(writes[0].find('OPENINGBALANCE'))
+        self.assertIsNone(writes[0].find('BILLALLOCATIONS.LIST'))
+
+    async def test_automatic_enrichment_stops_if_master_changes_between_reads(self):
+        _,writes,error=await self.scenario(auto_enrich=True,changed_since_read=True)
+        self.assertEqual(writes,[])
+        self.assertIn('changed during automatic setup',error.detail)
+
+    async def test_automatic_enrichment_still_checks_financial_readback(self):
+        p,_,error=await self.scenario(auto_enrich=True,changed_opening=True)
+        self.assertEqual(p.sync_status,'verification_required')
+        self.assertIn('Opening balance or bill allocations changed',error.detail)

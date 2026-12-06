@@ -1,8 +1,8 @@
 """Prepare invoice parties without a separate manual master-onboarding trip.
 
 Readiness may adopt a matching live master, but never writes to Tally. Only an
-approved posting request can create a missing master; existing masters are never
-altered automatically.
+approved posting request can create a missing master or complete blank details
+from its source. Populated conflicting fields always require review.
 """
 import re
 from datetime import datetime
@@ -30,7 +30,7 @@ def source_details_match(doc, draft):
                    for field in ('address', 'city', 'country')) for block in blocks)
 
 
-def matching_master(root, name, kind, trn):
+def matching_master(root, name, kind, trn, *, allow_blank_trn=False):
     matches = [node for node in root.iter('LEDGER')
                if inventory_key(node.get('NAME') or node.findtext('NAME')) == inventory_key(name)]
     if not matches:
@@ -39,8 +39,12 @@ def matching_master(root, name, kind, trn):
         raise ValueError('Multiple Tally masters match the invoice party; review Customers & Suppliers')
     ledger = matches[0]
     group = 'Sundry Creditors' if kind == 'supplier' else 'Sundry Debtors'
-    if ledger.findtext('PARENT') != group or (ledger.findtext('VATTINNUMBER') or '').strip() != trn:
-        raise ValueError('The existing Tally party group or TRN conflicts with the invoice. Review Customers & Suppliers')
+    actual_group = ledger.findtext('PARENT') or ''
+    actual_trn = (ledger.findtext('VATTINNUMBER') or '').strip()
+    if actual_group != group:
+        raise ValueError(f"The Tally party group '{actual_group or 'blank'}' conflicts with the invoice's expected '{group}'. Review Customers & Suppliers")
+    if actual_trn != trn and not (allow_blank_trn and not actual_trn):
+        raise ValueError(f"The Tally party TRN '{actual_trn or 'blank'}' conflicts with invoice TRN '{trn}'. Review Customers & Suppliers")
     if (ledger.findtext('ISBILLWISEON') or '').lower() != 'yes':
         raise ValueError('Enable and review bill-wise tracking for the existing Tally party in Customers & Suppliers')
     return ledger
@@ -75,7 +79,7 @@ async def ensure_invoice_party(db, client, voucher, *, allow_create=False, prefl
         return None
     if allow_create and voucher.status not in ('approved', 'queued_for_tally'):
         return issue('Approve this invoice before automatic party creation')
-    from app.api.v1.parties import document_party_draft, PartyInput, read_xml, sync
+    from app.api.v1.parties import document_party_draft, PartyInput, read_xml, sync, party_master_hash
     from types import SimpleNamespace
 
     key = inventory_key(voucher.party_name)
@@ -111,7 +115,7 @@ async def ensure_invoice_party(db, client, voucher, *, allow_create=False, prefl
             if not named and any((node.findtext('VATTINNUMBER') or '').strip() == draft['trn'] for node in names):
                 return issue('This TRN already belongs to another Tally ledger name. Review Customers & Suppliers before creating a duplicate')
             root = xml_root(await route_tally_xml(client, read_xml(client.tally_company, draft['name']))) if named else xml_root('<ENVELOPE/>')
-            ledger = matching_master(root, draft['name'], kind, draft['trn'])
+            ledger = matching_master(root, draft['name'], kind, draft['trn'], allow_blank_trn=True)
             if named and ledger is None:
                 return issue('Tally listed this party but did not return its details. Nothing was created; retry verification')
             if ledger is not None:
@@ -120,23 +124,31 @@ async def ensure_invoice_party(db, client, voucher, *, allow_create=False, prefl
                 if not source_details_match(doc, draft):
                     return issue('Confirm the party address, city and country against its invoice block before automatic creation')
                 details = draft
+            enrich = ledger is not None and not (ledger.findtext('VATTINNUMBER') or '').strip()
+            if enrich:
+                if not source_details_match(doc, draft):
+                    return issue('Confirm the party address, city and country against its invoice block before filling blank Tally details')
+                # live_details keeps each populated live value. If it disagrees
+                # with the source, do not silently bind this TRN to that master.
+                if any(inventory_key(details[field]) != inventory_key(draft[field]) for field in ('address', 'city', 'country')):
+                    return issue('Existing Tally mailing details conflict with the invoice. Review Customers & Suppliers before filling its blank TRN')
             validated = PartyInput.model_validate(details)
             if party is not None and ledger is not None:
                 differing = [field for field in ('address', 'city', 'country', 'email', 'phone')
                     if inventory_key(getattr(party, field, None)) != inventory_key(details.get(field))]
                 if differing or party.maintain_billwise is not True or party.credit_days != details['credit_days']:
                     return issue('The saved party details differ from Tally. Review Customers & Suppliers; no existing master was changed')
-            if ledger is None and not allow_create:
+            if (ledger is None or enrich) and not allow_create:
                 # No Tally mutation in a readiness check. The approved posting
                 # request repeats these checks before creating this master.
-                return None if preflight else issue('A CA admin must post this approved invoice to create and verify its missing party automatically')
+                return None if preflight else issue('A CA admin must post this approved invoice to prepare and verify its party automatically')
             if party is None:
                 party = Party(client_id=client.id, tenant_id=client.tenant_id, name_key=key,
                     source_document_id=doc.id, source_data_hash=source['source_hash'],
                     **validated.model_dump())
                 db.add(party)
                 await db.flush()
-            if ledger is not None:
+            if ledger is not None and not enrich:
                 party.sync_status = 'verified'
                 party.synced_at = datetime.utcnow()
                 party.synced_company = client.tally_company
@@ -147,14 +159,16 @@ async def ensure_invoice_party(db, client, voucher, *, allow_create=False, prefl
                 return None
             if party.sync_status == 'verification_required':
                 return issue('A previous party creation is uncertain. Review the live master in Customers & Suppliers before retrying')
-            await log(db, 'party', party.id, 'invoice_party_auto_create_requested', client_id=client.id,
+            before_hash = party_master_hash(ledger) if enrich else None
+            await log(db, 'party', party.id, 'invoice_party_auto_enrichment_requested' if enrich else 'invoice_party_auto_create_requested', client_id=client.id,
                 tenant_id=client.tenant_id, actor=actor, details={'source_document_id': doc.id,
-                    'voucher_id': voucher.id, 'company_guid': bound,
+                    'voucher_id': voucher.id, 'company_guid': bound, 'before_hash': before_hash,
                     'fields': {field: getattr(party, field) for field in PartyInput.model_fields}})
             await db.commit()
-            # Existing sync performs Create and full read-back. An existing
-            # master found on its second read is rejected, never overwritten.
-            await sync(client.id, party.id, replace_existing=False, create_only=True, db=db,
+            # The second read must still match before filling blank details.
+            # Sync also verifies opening balances and bills stayed unchanged.
+            await sync(client.id, party.id, replace_existing=enrich, create_only=not enrich,
+                       expected_existing_hash=before_hash, db=db,
                        user=SimpleNamespace(role='ca_admin', tenant_id=client.tenant_id, email=actor))
             return None
     except (HTTPException, ValueError) as exc:

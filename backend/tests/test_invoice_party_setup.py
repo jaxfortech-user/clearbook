@@ -89,6 +89,40 @@ class InvoicePartySetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sync.await_args.kwargs['user'].email, 'ca@example.test')
         self.db.commit.assert_awaited_once()
 
+    async def test_blank_tally_trn_and_mailing_are_completed_from_approved_source(self):
+        self.master.find('VATTINNUMBER').text = ''
+        self.master.find('ADDRESS.LIST').clear()
+        self.master.find('STATENAME').text = ''
+        self.master.find('COUNTRYOFRESIDENCE').text = ''
+        result, _, sync = await self.invoke(allow_create=True)
+        self.assertIsNone(result)
+        self.assertTrue(sync.await_args.kwargs['replace_existing'])
+        self.assertFalse(sync.await_args.kwargs['create_only'])
+        self.assertEqual(len(sync.await_args.kwargs['expected_existing_hash']), 64)
+        self.assertEqual(self.db.add.call_args.args[0].trn, '100000000000002')
+        self.assertEqual(self.db.add.call_args.args[0].address, 'Warehouse 1')
+
+    async def test_blank_trn_is_preparable_but_readiness_does_not_alter_tally(self):
+        self.master.find('VATTINNUMBER').text = ''
+        result, _, sync = await self.invoke(preflight=True)
+        self.assertIsNone(result)
+        sync.assert_not_awaited()
+        self.db.add.assert_not_called()
+
+    async def test_blank_trn_with_conflicting_address_still_needs_review(self):
+        self.master.find('VATTINNUMBER').text = ''
+        self.master.find('ADDRESS.LIST/ADDRESS').text = 'Different warehouse'
+        result, _, sync = await self.invoke(allow_create=True)
+        self.assertIn('mailing details conflict', result['message'])
+        sync.assert_not_awaited()
+
+    async def test_blank_trn_cannot_be_filled_on_unverified_address_evidence(self):
+        self.master.find('VATTINNUMBER').text = ''
+        self.doc.extracted_data['vendor_address'] = 'Wrong AI address'
+        result, _, sync = await self.invoke(allow_create=True)
+        self.assertIn('invoice block', result['message'])
+        sync.assert_not_awaited()
+
     async def test_missing_party_cannot_bypass_admin_creation_at_post(self):
         result, _, sync = await self.invoke(existing=False)
         self.assertIn('CA admin', result['message'])

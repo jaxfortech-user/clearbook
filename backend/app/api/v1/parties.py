@@ -289,8 +289,23 @@ def party_xml(p, company, action, effective_from=None):
     return f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE><LEDGER NAME={quoteattr(p.name)} ACTION="{action}"><NAME>{escape(p.name)}</NAME><PARENT>{group}</PARENT><ADDRESS.LIST TYPE="String">{addresses}</ADDRESS.LIST><COUNTRYOFRESIDENCE>{escape(p.country)}</COUNTRYOFRESIDENCE><VATTINNUMBER>{escape(p.trn or "")}</VATTINNUMBER><EMAIL>{escape(p.email or "")}</EMAIL><LEDGERPHONE>{escape(p.phone or "")}</LEDGERPHONE><ISBILLWISEON>{"Yes" if p.maintain_billwise else "No"}</ISBILLWISEON><BILLCREDITPERIOD>{p.credit_days} Days</BILLCREDITPERIOD>{mailing}</LEDGER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
 
 
+def party_master_hash(ledger):
+    """Fence an automatic enrichment against changes since its first read."""
+    if ledger is None:
+        return None
+    fields = ['PARENT', 'VATTINNUMBER', 'ISBILLWISEON', 'BILLCREDITPERIOD',
+              'EMAIL', 'LEDGERPHONE', 'COUNTRYOFRESIDENCE', 'STATENAME']
+    data = {field: ledger.findtext(field) or '' for field in fields}
+    data['name'] = ledger.get('NAME') or ledger.findtext('NAME')
+    data['address'] = [node.text or '' for node in ledger.findall('ADDRESS.LIST/ADDRESS')]
+    data['mailing'] = [ET.tostring(node, encoding='unicode') for node in ledger.findall('LEDMAILINGDETAILS.LIST')]
+    data['opening'] = str(num(ledger.findtext('OPENINGBALANCE') or '0'))
+    data['bills'] = sorted(bill_signature(ledger).items(), key=lambda item: repr(item[0]))
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
 @router.post("/{client_id}/{party_id}/sync")
-async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user), *, create_only: bool = False):
+async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user), *, create_only: bool = False, expected_existing_hash: str | None = None):
     if user.role not in ("ca_admin", "super_admin"):
         raise HTTPException(403, "A CA admin must synchronize party masters")
     client = await client_for(db, user, client_id)
@@ -309,6 +324,8 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
         existing = next((e for e in root.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
         if found and existing is None:
             raise ValueError('Tally listed this party but did not return its details; no master update was sent')
+        if expected_existing_hash and party_master_hash(existing) != expected_existing_hash:
+            raise HTTPException(409, 'The Tally party changed during automatic setup. Recheck the saved plan; no master update was sent')
         if existing is not None and create_only:
             raise HTTPException(409, 'A Tally master appeared during automatic creation. Recheck the invoice plan to verify it; no existing master was changed')
         if existing is not None and (not p.synced_at or p.synced_company != client.tally_company) and not replace_existing:
