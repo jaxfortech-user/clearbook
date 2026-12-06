@@ -272,6 +272,26 @@ async def execute(db, client, job, actor):
             for row in plan["inventory"]: grouped[row["name"]].append(row)
             progress["current_step"]="Refreshing inventory setup"; await save()
             catalog=await refresh_company(db,client)
+            async def read_opening_stocks():
+                # StockItem object exports freeze some TallyPrime installations.
+                # The native collection export was verified against the affected
+                # company. Fetch batch storage fields explicitly; Name is not a
+                # batch-name method and must not be requested in that context.
+                nodes=await gateway.collection("CutoverStockDetails","StockItem",
+                    ["Name","GUID","OpeningBalance","OpeningValue",
+                     "BatchAllocations.GodownName","BatchAllocations.BatchName",
+                     "BatchAllocations.OpeningBalance","BatchAllocations.OpeningValue"])
+                result={}
+                for node in nodes:
+                    name=node.get("NAME") or txt(node,"NAME")
+                    if name in result:
+                        raise ValueError(f"Duplicate opening stock export for {name}")
+                    result[name]=node
+                return result
+            stocks={}
+            if grouped:
+                progress["current_step"]="Reading opening stock allocations"; await save()
+                stocks=await read_opening_stocks()
             for name,rows in grouped.items():
                 master=next((m for m in catalog["stock_items"] if m["name"] == name),None)
                 if not master or any(r["unit"] != master["unit"] or r["godown"] not in catalog["godowns"] for r in rows):
@@ -280,10 +300,9 @@ async def execute(db, client, job, actor):
                     raise ValueError(f"Review opening batch names for {name}")
                 key="stock:"+name
                 progress["current_step"]="Checking opening stock: "+name; await save()
-                fields=["Name","OpeningValue","OpeningBalance","BatchAllocations.GodownName",
-                    "BatchAllocations.BatchName","BatchAllocations.Name",
-                    "BatchAllocations.OpeningBalance","BatchAllocations.OpeningValue"]
-                node=await gateway.object("StockItem",name,fields)
+                node=stocks.get(name)
+                if node is None:
+                    raise ValueError(f"Tally did not return opening stock details for {name}")
                 if not signature_equal(opening_signature(node),expected_signature(rows)):
                     if progress.get(key) == "verified" or num(txt(node,"OPENINGVALUE") or "0"):
                         raise ValueError(f"Conflicting opening stock for {name}")
@@ -291,8 +310,9 @@ async def execute(db, client, job, actor):
                     progress["current_step"]="Applying opening stock: "+name; await save()
                     xml_root(await route_tally_xml(client,opening_xml(client.tally_company,name,master["unit"],rows)))
                     progress["current_step"]="Verifying opening stock: "+name; await save()
-                    node=await gateway.object("StockItem",name,fields)
-                    if not signature_equal(opening_signature(node),expected_signature(rows)):
+                    stocks=await read_opening_stocks()
+                    node=stocks.get(name)
+                    if node is None or not signature_equal(opening_signature(node),expected_signature(rows)):
                         raise ValueError(f"Tally has not verified opening stock for {name}")
                 progress[key]="verified"; await save()
             progress["current_step"]="Reconciling final opening totals"; await save()

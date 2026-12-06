@@ -29,17 +29,25 @@ class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
         async def transport(client, xml):
             root=ET.fromstring(xml)
             if root.findtext('HEADER/TALLYREQUEST')=='Export':
+                if root.findtext('HEADER/TYPE')=='Collection':
+                    entity=root.findtext('.//COLLECTION/TYPE')
+                    fields=(root.findtext('.//COLLECTION/FETCH') or '').split(',')
+                    if entity=='StockItem' and any(f.startswith('BatchAllocations') for f in fields):
+                        self.assertNotIn('BatchAllocations.*',fields)
+                        self.assertNotIn('BatchAllocations.Name',fields)
+                        self.assertTrue({'BatchAllocations.GodownName','BatchAllocations.BatchName',
+                            'BatchAllocations.OpeningBalance','BatchAllocations.OpeningValue'}.issubset(fields))
+                        self.assertIsNone(root.find('.//SVFROMDATE'))
+                        if stock_timeout:
+                            raise TimeoutError('Tally did not respond')
+                    nodes=[stock] if entity=='StockItem' else [party,capital]
+                    return '<ENVELOPE><BODY><DATA><COLLECTION>'+''.join(ET.tostring(n,encoding='unicode') for n in nodes)+'</COLLECTION></DATA></BODY></ENVELOPE>'
                 name=root.findtext('HEADER/ID')
                 node=copy.deepcopy(state[name])
+                self.assertNotEqual(node.tag,'STOCKITEM','StockItem object exports must not be used for opening verification')
                 fields=[n.text for n in root.findall('.//FETCH')]
                 self.assertEqual(root.findtext('.//SVFROMDATE'),'20260501')
                 self.assertEqual(root.findtext('.//SVTODATE'),'20260501')
-                if node.tag=='STOCKITEM':
-                    self.assertNotIn('BatchAllocations.*',fields)
-                    self.assertTrue({'BatchAllocations.GodownName','BatchAllocations.BatchName',
-                        'BatchAllocations.OpeningBalance','BatchAllocations.OpeningValue'}.issubset(fields))
-                    if stock_timeout:
-                        raise TimeoutError('Tally did not respond')
                 # Tally returns an empty list placeholder for the old .List fetch.
                 collection='BillAllocations' if node.tag=='LEDGER' else 'BatchAllocations'
                 if collection+'.*' not in fields and not any(f.startswith(collection+'.Opening') for f in fields):
@@ -58,9 +66,6 @@ class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
                 existing.append(copy.deepcopy(child))
             return '<RESPONSE><ALTERED>1</ALTERED></RESPONSE>'
 
-        async def collection(gateway, name, entity, fields):
-            return [copy.deepcopy(stock)] if entity=='StockItem' else [copy.deepcopy(party),copy.deepcopy(capital)]
-
         @asynccontextmanager
         async def unlocked(*args):
             yield
@@ -77,7 +82,6 @@ class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
         catalog={'company_guid':'guid','books_begin':'20260501','stock_items':[{'name':'Pipe','unit':'Metre','batchwise':True}],'godowns':['Main Warehouse']}
         with patch('app.services.opening_plan.company_post_lock',unlocked), \
              patch('app.services.opening_plan.refresh_company',AsyncMock(return_value=catalog)), \
-             patch('app.services.linked_tally.TallyGateway.collection',collection), \
              patch('app.services.linked_tally.TallyGateway._vouchers',AsyncMock(return_value=[])), \
              patch('app.services.linked_tally.route_tally_xml',side_effect=transport), \
              patch('app.services.opening_plan.route_tally_xml',side_effect=transport), \
@@ -104,6 +108,6 @@ class OpeningReadbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_stock_timeout_records_exact_step_without_another_write(self):
         result,writes=await self.run_plan(accepted=True,stock_timeout=True)
         self.assertEqual(result['state'],'needs_attention')
-        self.assertEqual(result['progress']['current_step'],'Checking opening stock: Pipe')
-        self.assertIn('Checking opening stock: Pipe: Tally did not respond',result['progress']['error'])
+        self.assertEqual(result['progress']['current_step'],'Reading opening stock allocations')
+        self.assertIn('Reading opening stock allocations: Tally did not respond',result['progress']['error'])
         self.assertEqual(writes,[])
