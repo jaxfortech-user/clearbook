@@ -379,7 +379,10 @@ function DocumentDetailPage() {
   const confidence = doc?.confidence_score ?? doc?.confidence ?? 0;
   const extracted = reextracting || doc?.status === "processing" ? undefined : doc?.extracted_data;
   const logisticsSide = ["delivery_note", "grn", "purchase_order"].includes(declaredSide || doc?.declared_side || "");
-  const transactions = extracted?.transactions ?? extracted?.line_items ?? [];
+  const transactions = extracted?.transactions ?? (extracted?.line_items ?? []).map(item => {
+    if (!["receipt_note", "grn", "delivery_note"].includes(String(extracted?.document_type || doc?.document_type || "").toLowerCase().replace(/[\s-]+/g, "_"))) return item;
+    return { ...item, godown: item.godown || extracted?.godown, batch: item.batch || extracted?.batch };
+  });
 
   // Supplier key used by the backend: TRN digits when known, otherwise the normalised name.
   const supplierKey = (name: string, trn: string) => {
@@ -775,6 +778,8 @@ function DocumentDetailPage() {
             {(extracted.vat_amount != null) && <FieldRow label="VAT Amount" value={`${extracted.currency ?? "AED"} ${fmt(extracted.vat_amount)}`} />}
             {(extracted.total_amount != null) && <FieldRow label="Total Amount" value={`${extracted.currency ?? "AED"} ${fmt(extracted.total_amount)}`} />}
             {extracted.notes && <FieldRow label="Notes" value={extracted.notes} />}
+            {extracted.godown != null && <FieldRow label="Document Godown" value={extracted.godown} />}
+            {extracted.batch != null && <FieldRow label="Document Batch" value={extracted.batch} />}
           </Section>
         )}
 

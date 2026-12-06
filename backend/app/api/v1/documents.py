@@ -24,6 +24,7 @@ from app.models.ledger import Ledger
 from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
 from app.services.party_resolution import extract_text, resolve_side
+from app.services.logistics_extraction import normalize_logistics_locations
 from app.models.vendor_default import VendorDefault, vendor_key
 from app.services.audit_service import log as audit_log
 from pydantic import BaseModel
@@ -127,6 +128,7 @@ async def _run_extraction(doc_id: str):
 
             result_data = extract_document(tmp_path)
             result_data["source_text"] = extract_text(tmp_path)
+            result_data = normalize_logistics_locations(result_data)
 
             confidence = float(result_data.get("overall_confidence") or 0)
             is_handwritten = bool(result_data.get("is_handwritten", False))
