@@ -28,7 +28,10 @@
   --shadow-card-hover: 0 4px 16px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.04);
 }
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
+/* Resets must stay below utilities so button padding and spacing can apply. */
+@layer base {
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+}
 
 html { font-size: 14px; }
 
@@ -53,15 +56,15 @@ body {
     padding: 0.5rem 0.875rem;
     border: 1px solid var(--color-border-strong);
     border-radius: var(--radius-md);
-    background: var(--color-surface);
-    color: var(--color-text-primary);
+    background: var(--color-accent-soft);
+    color: var(--color-accent-hover);
     font: inherit;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
   }
 
   input[type="file"]:not(:disabled)::file-selector-button:hover {
-    background: var(--color-surface-raised);
+    background: #e0e5ff;
   }
 
   input[type="file"]:focus-visible {

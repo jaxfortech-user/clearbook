@@ -2,24 +2,24 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 font-medium transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-1",
+  "inline-flex shrink-0 items-center justify-center gap-2 border border-transparent font-semibold leading-5 transition-all duration-150 cursor-pointer enabled:active:translate-y-px disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 [&_svg]:size-4 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
         primary:
-          "bg-[var(--color-accent)] text-white hover:bg-[var(--color-accent-hover)] focus:ring-[var(--color-accent)]",
+          "bg-[var(--color-accent)] text-white shadow-sm enabled:hover:bg-[var(--color-accent-hover)] enabled:hover:shadow-md",
         secondary:
-          "bg-[var(--color-surface-raised)] text-[var(--color-text-primary)] hover:bg-[var(--color-border)] focus:ring-[var(--color-border-strong)]",
+          "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-sm enabled:hover:bg-[var(--color-surface-raised)]",
         ghost:
           "bg-transparent text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-raised)] hover:text-[var(--color-text-primary)]",
         outline:
-          "bg-transparent border border-[var(--color-border-strong)] text-[var(--color-text-primary)] hover:bg-[var(--color-surface-raised)]",
+          "border-indigo-200 bg-[var(--color-accent-soft)] text-[var(--color-accent-hover)] shadow-sm enabled:hover:border-indigo-300 enabled:hover:bg-indigo-100",
         danger:
           "bg-[var(--color-danger)] text-white hover:opacity-90 focus:ring-[var(--color-danger)]",
       },
       size: {
         sm: "h-7 px-3 text-xs rounded-[var(--radius-sm)]",
-        md: "h-9 px-4 text-sm rounded-[var(--radius-md)]",
+        md: "h-10 px-4 text-sm rounded-[var(--radius-md)]",
         lg: "h-11 px-6 text-sm rounded-[var(--radius-md)]",
       },
     },

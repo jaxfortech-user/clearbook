@@ -1,5 +1,6 @@
 "use client";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Download, ListPlus, RefreshCw } from "lucide-react";
 import { parseInventoryImport } from "@/lib/inventory-import";
 import { uploadDocument } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
@@ -65,10 +66,10 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
   return <section style={{ padding: 20, border: "1px solid #cbd5e1", borderRadius: 10, background: "white", marginTop: 16 }}>
     <h2>Company Tally setup</h2>
     <p>Verify this company, review inventory requirements together, then approve any missing masters. Opening quantities belong to the integrated company cutover plan; creating items does not create stock.</p>
-    <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => {
+    <Button className="my-4 h-auto min-h-10 max-w-full whitespace-normal py-2.5" type="button" disabled={busy} onClick={() => void perform(async () => {
       await request("/refresh", {}); await load(); setApproved(false);
       setMessage("Company identity and live inventory checked.");
-    })}>{busy ? "Working…" : "Read company setup from Tally"}</Button>
+    })}><RefreshCw className={busy ? "animate-spin" : ""} />{busy ? "Working…" : "Read company setup from Tally"}</Button>
     {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
     {message && <p role="status">{message}</p>}
     {error && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => { setIdentity(await request("/identity")); })}>Inspect connected company identity</Button>}
@@ -91,8 +92,8 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
         </label>}
       </li>)}</ul>
       <p>Use the Inventory matching section on an invoice to confirm an equivalent existing item. Those choices are remembered for this company.</p>
-      <p><a className={buttonVariants({ variant: "outline" })} download="inventory-items.csv" href="data:text/csv;charset=utf-8,name%2Cunit%2Cparent_group%2Cbatchwise%2Cdecimal_places%0A">Download item-list template</a></p>
-      <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={addMissing}>Prepare missing items from documents</Button>
+      <p className="my-3"><a className={buttonVariants({ variant: "secondary" })} download="inventory-items.csv" href="data:text/csv;charset=utf-8,name%2Cunit%2Cparent_group%2Cbatchwise%2Cdecimal_places%0A"><Download />Download item-list template</a></p>
+      <Button variant="outline" className="my-2 h-auto min-h-10 max-w-full whitespace-normal py-2.5" type="button" disabled={busy} onClick={addMissing}><ListPlus />Prepare missing items from documents</Button>
       <label style={{ display: "block", marginTop: 12 }}>Import a reviewed item list (CSV columns: name, unit, parent_group)
         <input type="file" accept=".csv,.json" disabled={busy} onChange={e => void perform(async () => {
           const file = e.target.files?.[0]; if (!file) return;
