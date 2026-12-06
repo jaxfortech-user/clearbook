@@ -20,6 +20,8 @@ from app.models.party import Party
 from app.models.document import Document
 from app.services.audit_service import log
 from app.services.party_resolution import resolve_side
+from app.services.linked_tally import xml_root, num, TallyGateway
+from app.services.opening_plan import bill_signature
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -272,13 +274,19 @@ async def edit(client_id: str, party_id: str, body: PartyEdit, db=Depends(get_db
 
 
 def read_xml(company, name):
-    return f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Ledger</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>Address</FETCH><FETCH>CountryOfResidence</FETCH><FETCH>VATRegistrationNumber</FETCH><FETCH>IsBillWiseOn</FETCH><FETCH>BillCreditPeriod</FETCH><FETCH>Email</FETCH><FETCH>LedgerPhone</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>'
+    return f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Ledger</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>Address.*</FETCH><FETCH>LedMailingDetails.*</FETCH><FETCH>CountryOfResidence</FETCH><FETCH>VATTINNumber</FETCH><FETCH>OpeningBalance</FETCH><FETCH>BillAllocations.*</FETCH><FETCH>IsBillWiseOn</FETCH><FETCH>BillCreditPeriod</FETCH><FETCH>Email</FETCH><FETCH>LedgerPhone</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>'
 
 
-def party_xml(p, company, action):
+def party_xml(p, company, action, effective_from=None):
     group = "Sundry Debtors" if p.kind == "customer" else "Sundry Creditors"
     addresses = "".join(f"<ADDRESS>{escape(line)}</ADDRESS>" for line in (p.address.splitlines() + [p.city]))
-    return f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE><LEDGER NAME={quoteattr(p.name)} ACTION="{action}"><NAME>{escape(p.name)}</NAME><PARENT>{group}</PARENT><ADDRESS.LIST TYPE="String">{addresses}</ADDRESS.LIST><COUNTRYOFRESIDENCE>{escape(p.country)}</COUNTRYOFRESIDENCE><VATREGISTRATIONNUMBER>{escape(p.trn or "")}</VATREGISTRATIONNUMBER><EMAIL>{escape(p.email or "")}</EMAIL><LEDGERPHONE>{escape(p.phone or "")}</LEDGERPHONE><ISBILLWISEON>{"Yes" if p.maintain_billwise else "No"}</ISBILLWISEON><BILLCREDITPERIOD>{p.credit_days} Days</BILLCREDITPERIOD></LEDGER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
+    mailing = ""
+    if effective_from:
+        mailing = (f'<LEDMAILINGDETAILS.LIST><APPLICABLEFROM>{effective_from}</APPLICABLEFROM>'
+            f'<MAILINGNAME>{escape(p.name)}</MAILINGNAME><STATE>{escape(p.city)}</STATE>'
+            f'<COUNTRY>{escape(p.country)}</COUNTRY><ADDRESS.LIST TYPE="String">{addresses}</ADDRESS.LIST>'
+            '</LEDMAILINGDETAILS.LIST>')
+    return f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE><LEDGER NAME={quoteattr(p.name)} ACTION="{action}"><NAME>{escape(p.name)}</NAME><PARENT>{group}</PARENT><ADDRESS.LIST TYPE="String">{addresses}</ADDRESS.LIST><COUNTRYOFRESIDENCE>{escape(p.country)}</COUNTRYOFRESIDENCE><VATTINNUMBER>{escape(p.trn or "")}</VATTINNUMBER><EMAIL>{escape(p.email or "")}</EMAIL><LEDGERPHONE>{escape(p.phone or "")}</LEDGERPHONE><ISBILLWISEON>{"Yes" if p.maintain_billwise else "No"}</ISBILLWISEON><BILLCREDITPERIOD>{p.credit_days} Days</BILLCREDITPERIOD>{mailing}</LEDGER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
 
 
 @router.post("/{client_id}/{party_id}/sync")
@@ -291,36 +299,58 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
     p = (await db.execute(select(Party).where(Party.id == party_id, Party.client_id == client_id).with_for_update())).scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Party not found")
+    phase = "reading the existing Tally ledger"
     try:
         raw = await route_tally_xml(client, read_xml(client.tally_company, p.name))
-        root = ET.fromstring(raw)
+        root = xml_root(raw)
         existing = next((e for e in root.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
         if existing is not None and (not p.synced_at or p.synced_company != client.tally_company) and not replace_existing:
             raise HTTPException(409, "An existing Tally ledger needs explicit review. Select 'Update existing Tally ledger' to synchronize its details")
-        reply = ET.fromstring(await route_tally_xml(client, party_xml(p, client.tally_company, "Alter" if existing is not None else "Create")))
+        # Bind mailing details to the company's opening date, not the server's
+        # current date, so historical test-period documents use the reviewed address.
+        phase = "checking company identity and mailing date"
+        from datetime import date
+        company = await TallyGateway(client, client.tally_company, date.today(), date.today()).object(
+            "Company", client.tally_company, ["Name", "GUID", "BooksFrom"])
+        bound_guid = (client.tally_setup or {}).get("company_guid")
+        if not bound_guid or company.findtext("GUID") != bound_guid:
+            raise ValueError("The connected company identity is not the verified company")
+        effective_from = company.findtext("BOOKSFROM") or ""
+        if not re.fullmatch(r"[0-9]{8}", effective_from):
+            raise ValueError("The company books-beginning date could not be verified")
+        before_opening = (num(existing.findtext("OPENINGBALANCE") or "0"), bill_signature(existing)) if existing is not None else None
+        phase = "updating reviewed supplier details"
+        reply = xml_root(await route_tally_xml(client, party_xml(p, client.tally_company, "Alter" if existing is not None else "Create", effective_from)))
         if reply.findtext(".//LINEERROR") or sum(int(reply.findtext(f".//{tag}") or 0) for tag in ("CREATED", "ALTERED")) != 1:
             raise ValueError("Tally did not confirm exactly one master update")
-        verified = ET.fromstring(await route_tally_xml(client, read_xml(client.tally_company, p.name)))
+        phase = "verifying updated supplier details"
+        verified = xml_root(await route_tally_xml(client, read_xml(client.tally_company, p.name)))
         ledger = next((e for e in verified.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
         expected_group = "Sundry Debtors" if p.kind == "customer" else "Sundry Creditors"
-        if ledger is None or ledger.findtext("PARENT") != expected_group or (ledger.findtext("VATREGISTRATIONNUMBER") or "") != (p.trn or "") or (ledger.findtext("ISBILLWISEON") or "").lower() != ("yes" if p.maintain_billwise else "no"):
+        if ledger is None or ledger.findtext("PARENT") != expected_group or (ledger.findtext("VATTINNUMBER") or "") != (p.trn or "") or (ledger.findtext("ISBILLWISEON") or "").lower() != ("yes" if p.maintain_billwise else "no"):
             raise ValueError("Tally read-back did not confirm party group, TRN and bill-wise settings")
-        if [e.text or "" for e in ledger.findall(".//ADDRESS")] != p.address.splitlines() + [p.city] or ledger.findtext("COUNTRYOFRESIDENCE") != p.country:
+        mailing = next((entry for entry in ledger.findall("LEDMAILINGDETAILS.LIST")
+            if entry.findtext("APPLICABLEFROM") == effective_from), None)
+        address_node = mailing if mailing is not None else ledger
+        country = mailing.findtext("COUNTRY") if mailing is not None else ledger.findtext("COUNTRYOFRESIDENCE")
+        if [e.text or "" for e in address_node.findall("ADDRESS.LIST/ADDRESS")] != p.address.splitlines() + [p.city] or country != p.country:
             raise ValueError("Tally read-back did not confirm the full party address and country")
         credit = ledger.findtext("BILLCREDITPERIOD") or ""
         if int((re.search(r"\d+", credit).group() if re.search(r"\d+", credit) else "0")) != p.credit_days:
             raise ValueError("Tally read-back did not confirm the credit period")
         if (ledger.findtext("EMAIL") or "") != (p.email or "") or (ledger.findtext("LEDGERPHONE") or "") != (p.phone or ""):
             raise ValueError("Tally read-back did not confirm the party contact details")
+        if before_opening is not None and (num(ledger.findtext("OPENINGBALANCE") or "0"), bill_signature(ledger)) != before_opening:
+            raise ValueError("Opening balance or bill allocations changed; reconcile in Tally before continuing")
         p.sync_status = "verified"
         p.synced_at = datetime.utcnow()
         p.synced_company = client.tally_company
         error = None
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         p.sync_status = "verification_required"
-        error = "Synchronization is not verified. Check the live Tally master before retrying; an update may have reached Tally"
+        error = f"Synchronization is not verified while {phase}: {str(exc)[:350]}. Check the live Tally master before retrying; an update may have reached Tally"
     await log(db, "party", p.id, "party_sync_result", client_id=client_id, tenant_id=client.tenant_id, actor=user.email, details={"status": p.sync_status, "company": client.tally_company})
     await db.commit()
     if error:
