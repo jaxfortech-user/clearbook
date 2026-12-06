@@ -320,6 +320,20 @@ class ExportSafetyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(LinkedPostingError,'absence cannot'):
                 await gateway.find('remote')
 
+    async def test_empty_collection_ignores_company_voucher_counter(self):
+        gateway=TallyGateway(SimpleNamespace(),'Test',date(1900,1,1),date(2100,12,31))
+        raw='<ENVELOPE><BODY><DESC><CMPINFO><VOUCHER>0</VOUCHER></CMPINFO></DESC><DATA><COLLECTION ISCMPDEPTYPE="Yes" /></DATA></BODY></ENVELOPE>'
+        with patch('app.services.linked_tally.route_tally_xml',new=AsyncMock(return_value=raw)):
+            self.assertEqual(await gateway._vouchers(gateway.first,gateway.last,'GUID,Date,IsCancelled,IsOptional'),[])
+
+    async def test_collection_keeps_actual_vouchers_and_excludes_summary(self):
+        gateway=TallyGateway(SimpleNamespace(),'Test',date(1900,1,1),date(2100,12,31))
+        raw='<ENVELOPE><BODY><DESC><CMPINFO><VOUCHER>1</VOUCHER></CMPINFO></DESC><DATA><COLLECTION><VOUCHER><GUID>real-voucher</GUID><DATE>20260501</DATE></VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>'
+        with patch('app.services.linked_tally.route_tally_xml',new=AsyncMock(return_value=raw)):
+            rows=await gateway._vouchers(gateway.first,gateway.last,'GUID,Date,IsCancelled,IsOptional')
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0].findtext('GUID'),'real-voucher')
+
     async def test_duplicate_remote_ids_are_rejected(self):
         gateway=TallyGateway(SimpleNamespace(),'Test',date(2026,5,1),date(2026,5,31))
         raw='<ENVELOPE><COLLECTION><VOUCHER REMOTEID="same"/><VOUCHER REMOTEID="same"/></COLLECTION></ENVELOPE>'

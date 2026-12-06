@@ -482,9 +482,12 @@ class TallyGateway:
     async def _vouchers(self, first, last, fetch):
         xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
         root = xml_root(await route_tally_xml(self.client, xml))
-        if root.find(".//COLLECTION") is None:
+        collection = root.find(".//COLLECTION")
+        if collection is None:
             raise LinkedPostingError("Tally export did not return a voucher collection; absence cannot be established safely")
-        return list(root.iter("VOUCHER"))
+        # CMPINFO also contains <VOUCHER>count</VOUCHER>. Only collection
+        # objects are transactions; summary counters must never enter checks.
+        return list(collection.iter("VOUCHER"))
 
     async def find(self, remote_id, source_number=None, voucher_type=None, party_name=None):
         # Search identity headers across company history, not just expected dates: a
