@@ -124,9 +124,9 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
       </fieldset>}
     </>}
     <h3>Setup operation history</h3>
-    {(data?.jobs || []).map((job: any) => <div key={job.id} style={{ borderTop: "1px solid #e2e8f0", padding: 10 }}>
+    {(data?.jobs || []).filter((job: any) => job.kind !== "company_opening" && job.payload?.kind !== "company_opening").map((job: any) => <div key={job.id} style={{ borderTop: "1px solid #e2e8f0", padding: 10 }}>
       <strong>{job.state.replaceAll("_", " ")}</strong>
-      {Object.entries(job.progress || {}).map(([key, step]: [string, any]) => <p key={key}>{key === "error" ? String(step) : key + ": " + step.state}</p>)}
+      {Object.entries(job.progress || {}).map(([key, step]: [string, any]) => <p key={key}>{key === "error" ? String(step) : key + ": " + (typeof step === "string" ? step.replaceAll("_", " ") : step?.state?.replaceAll("_", " ") || "Pending")}</p>)}
       {job.state !== "verified" && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => {
         let result = await request("/jobs/" + job.id + "/resume", {});
         while (result.state === "pending") { await load(); result = await request("/jobs/" + job.id + "/resume", {}); }

@@ -44,7 +44,7 @@ function SavedOpeningPlan({job, busy, approve}: {job:any; busy:boolean; approve:
       <summary>{title} ({rows.length})</summary>
       {rows.length ? <div className={styles.reviewTable} role="region" aria-label={title} tabIndex={0}><table>
         <thead><tr>{columns.map(([key,label])=><th key={key} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{rows.map((row:any,index:number)=><tr key={index}>{columns.map(([key])=><td key={key}>{key==="amount"||key==="value"?money(row[key]):key==="date"?displayDate(row[key]):key==="type"?(row[key]==="debit"?"Debit":"Credit"):String(row[key] || "—")}</td>)}</tr>)}</tbody>
+        <tbody>{rows.map((row:any,index:number)=><tr key={index}>{columns.map(([key,label])=><td key={key} data-label={label}>{key==="amount"||key==="value"?money(row[key]):key==="date"?displayDate(row[key]):key==="type"?(row[key]==="debit"?"Debit":"Credit"):String(row[key] || "—")}</td>)}</tr>)}</tbody>
       </table></div>:<p>None included.</p>}
     </details>)}
     <p><strong>Date alignment:</strong> {plan.align_empty_company_books_begin?"Approved for the empty company if required":"Company dates must already match this plan"}</p>
