@@ -1,6 +1,6 @@
 import unittest
 
-from app.services.party_resolution import resolve_side
+from app.services.party_resolution import resolve_side, classify_invoice_direction
 
 
 class PartyResolutionTests(unittest.TestCase):
@@ -33,6 +33,57 @@ Description
                      self.two_column_text().replace('TRN 100000000000001', ''),
                      'Buyer / bill to\nNo TRN supplied\nSupplier / invoice issuer\nOther LLC\nTRN 100000000000001'):
             self.assertIsNone(resolve_side(text, '100000000000001')['role'])
+
+    def test_wrong_ai_sale_becomes_purchase_using_company_trn(self):
+        original = {'document_type': 'sales_invoice', 'vendor_name': 'Wrong AI name',
+                    'source_text': self.two_column_text(), 'line_items': [{'amount': 4000}]}
+        result = classify_invoice_direction(original, '100000000000001', 'Our Company')
+        self.assertEqual(result['document_type'], 'purchase_invoice')
+        self.assertEqual(result['verified_declared_side'], 'supplier_invoice')
+        self.assertEqual(result['vendor_name'], 'Oasis Pipe & Fittings LLC')
+        self.assertEqual(result['vendor_trn'], '100000000000201')
+        self.assertEqual(result['buyer_name'], 'Our Company')
+        self.assertEqual(result['model_values']['document_type'], 'sales_invoice')
+        self.assertEqual(original['document_type'], 'sales_invoice')
+        self.assertNotIn('model_values', original)
+        result['line_items'][0]['amount'] = 1
+        self.assertEqual(original['line_items'][0]['amount'], 4000)
+
+    def test_wrong_ai_purchase_becomes_sale_for_issuing_company(self):
+        result = classify_invoice_direction({'document_type': 'purchase_invoice',
+            'source_text': self.two_column_text()}, '100000000000201', 'Oasis Pipe & Fittings LLC')
+        self.assertEqual(result['document_type'], 'sales_invoice')
+        self.assertEqual(result['verified_declared_side'], 'our_sales_invoice')
+        self.assertEqual(result['buyer_name'], 'Meridian Coast Plumbing Trading LLC')
+        self.assertEqual(result['buyer_trn'], '100000000000001')
+        self.assertEqual(result['vendor_trn'], '100000000000201')
+
+    def test_uncertain_invoice_requires_review_instead_of_trusting_ai_verification(self):
+        for text, trn in [('', '100000000000001'), (self.two_column_text(), None),
+                          (self.two_column_text(), '100000000000999'),
+                          (self.two_column_text(supplier='100000000000001'), '100000000000001')]:
+            with self.subTest(text=text, trn=trn):
+                result = classify_invoice_direction({'document_type': 'sales_invoice',
+                    'source_text': text, 'verified_declared_side': 'our_sales_invoice'}, trn)
+                self.assertTrue(result['invoice_direction_review'])
+                self.assertNotIn('verified_declared_side', result)
+
+    def test_non_invoice_documents_keep_their_meaning(self):
+        for kind in ['receipt_note', 'delivery_note', 'credit_note', 'debit_note',
+                     'payment_voucher', 'receipt', 'purchase_order', 'other']:
+            with self.subTest(kind=kind):
+                result = classify_invoice_direction({'document_type': kind,
+                    'source_text': self.two_column_text(), 'verified_declared_side': 'supplier_invoice'},
+                    '100000000000001')
+                self.assertEqual(result['document_type'], kind)
+                self.assertNotIn('verified_declared_side', result)
+                self.assertNotIn('invoice_direction_review', result)
+
+    def test_existing_raw_model_values_are_preserved(self):
+        result = classify_invoice_direction({'document_type': 'purchase_invoice',
+            'source_text': self.two_column_text(), 'model_values': {'document_type': 'sales_invoice'}},
+            '100000000000001')
+        self.assertEqual(result['model_values']['document_type'], 'sales_invoice')
 
     def test_generated_sales_invoice_resolves_customer_trn_after_address_lines(self):
         text = """Supplier / issuer

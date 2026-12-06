@@ -28,6 +28,8 @@ interface LineItem {
 }
 
 interface ExtractedData {
+  verified_declared_side?: string;
+  invoice_direction_review?: string;
   document_type?: string;
   vendor_name?: string;
   vendor_trn?: string;
@@ -216,7 +218,9 @@ function DocumentDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ client_id: clientId }),
       });
-      setDoc({ ...doc, client_id: clientId });
+      const updated = await fetchJson<DocumentDetail>(`${API}/api/v1/documents/${doc.id}`);
+      setDoc(updated);
+      setDeclaredSide(updated.extracted_data?.verified_declared_side || updated.declared_side || "");
       setShowClientPicker(false);
     } catch (e: unknown) {
       alert("Failed to assign client: " + (e instanceof Error ? e.message : String(e)));
@@ -255,7 +259,11 @@ function DocumentDetailPage() {
         setDoc(d);
         setLoading(false);
         // Auto-suggest declared side if not yet set
-        if (!d.declared_side) {
+        if (d.extracted_data?.verified_declared_side) {
+          setDeclaredSide(d.extracted_data.verified_declared_side);
+        } else if (d.extracted_data?.invoice_direction_review) {
+          setDeclaredSide(d.declared_side || "");
+        } else if (!d.declared_side) {
           const rawType = (d.extracted_data?.document_type || d.document_type || "").toLowerCase().replace(/[\s-]/g, "_");
           const suggested = ["payment", "payment_voucher", "cash_payment"].includes(rawType)
             ? paymentDocumentSide(rawType, d.extracted_data?.payment_method)
@@ -292,7 +300,11 @@ function DocumentDetailPage() {
         if (updated.status !== "uploaded" && updated.status !== "processing") {
           clearInterval(poll);
           setDoc(updated);
-          if (!updated.declared_side) {
+          if (updated.extracted_data?.verified_declared_side) {
+            setDeclaredSide(updated.extracted_data.verified_declared_side);
+          } else if (updated.extracted_data?.invoice_direction_review) {
+            setDeclaredSide(updated.declared_side || "");
+          } else if (!updated.declared_side) {
             const rawType=(updated.extracted_data?.document_type || updated.document_type || "").toLowerCase().replace(/[\s-]/g,"_");
             setDeclaredSide(["payment","payment_voucher","cash_payment"].includes(rawType)
               ? paymentDocumentSide(rawType,updated.extracted_data?.payment_method)
@@ -607,7 +619,7 @@ function DocumentDetailPage() {
             {canCreateVoucher && !logisticsSide && (
               <Button
                 size="sm"
-                disabled={creating || !doc?.declared_side}
+                disabled={creating || !doc?.declared_side || Boolean(declaredSide && declaredSide !== doc.declared_side)}
                 onClick={handleCreateVoucher}
                 style={{ display: "flex", gap: "5px", alignItems: "center", flexShrink: 0 }}
               >
@@ -758,6 +770,10 @@ function DocumentDetailPage() {
 
         {doc.client_id && extracted && ["our_sales_invoice", "our_credit_note", "our_receipt_voucher", "supplier_invoice", "supplier_credit_note", "our_payment_voucher", "cash_payment_voucher"].includes(doc.declared_side || "") && <DocumentPartyReview key={`${doc.id}:${doc.declared_side}:${JSON.stringify(extracted)}`} clientId={doc.client_id} documentId={doc.id} />}
 
+        {extracted?.verified_declared_side && declaredSide === extracted.verified_declared_side && doc.declared_side !== extracted.verified_declared_side && (
+          <p role="status">The company TRN identifies this as {extracted.verified_declared_side === "supplier_invoice" ? "a supplier invoice" : "our sales invoice"}. Click Save to confirm the suggested selection before creating a voucher.</p>
+        )}
+        {extracted?.invoice_direction_review && <p role="alert">Invoice direction needs review: {extracted.invoice_direction_review}</p>}
         {/* Extracted fields */}
         {extracted && (
           <Section title="Extracted Data">

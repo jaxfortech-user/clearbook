@@ -23,7 +23,7 @@ from app.models.voucher import Voucher
 from app.models.ledger import Ledger
 from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
-from app.services.party_resolution import extract_text, resolve_side
+from app.services.party_resolution import extract_text, resolve_side, classify_invoice_direction
 from app.services.logistics_extraction import normalize_logistics_locations
 from app.models.vendor_default import VendorDefault, vendor_key
 from app.services.audit_service import log as audit_log
@@ -129,6 +129,10 @@ async def _run_extraction(doc_id: str):
             result_data = extract_document(tmp_path)
             result_data["source_text"] = extract_text(tmp_path)
             result_data = normalize_logistics_locations(result_data)
+            _client = (await db.execute(select(Client).where(Client.id == doc.client_id,
+                                                             Client.tenant_id == doc.tenant_id))).scalar_one_or_none()
+            result_data = classify_invoice_direction(result_data, _client.trn if _client else None,
+                (_client.tally_company or _client.name) if _client else '')
 
             confidence = float(result_data.get("overall_confidence") or 0)
             is_handwritten = bool(result_data.get("is_handwritten", False))
@@ -137,14 +141,13 @@ async def _run_extraction(doc_id: str):
             result_data = _with_corrections(result_data, doc.corrections)
             doc.extracted_data = result_data
             if doc.declared_side:
-                _client = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
                 _write_back_resolution(doc, _client)
                 result_data = doc.extracted_data
             doc.confidence_score = confidence
             doc.is_handwritten = is_handwritten
             doc.document_type = result_data.get("document_type")
             trn_flags = result_data.get("trn_review") or []
-            doc.status = "extracted" if (confidence >= threshold and not trn_flags) else "needs_review"
+            doc.status = "extracted" if (confidence >= threshold and not trn_flags and not result_data.get('invoice_direction_review')) else "needs_review"
             doc.updated_at = datetime.utcnow()
 
             from app.services.audit_service import log as audit_log
@@ -986,9 +989,13 @@ async def assign_client(
     """Assign or reassign a client to a document."""
     result = await db.execute(select(Document).filter(Document.id == doc_id))
     doc = result.scalar_one_or_none()
-    if not doc:
+    tid = tenant_filter(user)
+    if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    if doc.status == 'voucher_created':
+        raise HTTPException(409, 'This document already has a voucher. Its company cannot be changed.')
     new_client_id = payload.get("client_id")
+    client = None
     if new_client_id:
         client = (await db.execute(select(Client).where(
             Client.id == new_client_id,
@@ -998,6 +1005,15 @@ async def assign_client(
             raise HTTPException(404, "Client not found")
     previous_client_id = doc.client_id
     doc.client_id = new_client_id
+    if doc.extracted_data:
+        data = classify_invoice_direction(doc.extracted_data, client.trn if client else None,
+            (client.tally_company or client.name) if client else '')
+        doc.extracted_data = _with_corrections(data, doc.corrections)
+        doc.document_type = data.get('document_type')
+        if previous_client_id != new_client_id and (data.get('verified_declared_side') or data.get('invoice_direction_review')):
+            doc.declared_side = None
+        if data.get('invoice_direction_review'):
+            doc.status = 'needs_review'
     doc.updated_at = datetime.utcnow()
     await audit_log(db, "document", doc.id, "document_client_assigned", client_id=new_client_id,
                     actor=user.email, tenant_id=doc.tenant_id,

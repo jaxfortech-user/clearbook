@@ -9,6 +9,7 @@ The counterparty is the labelled party block (Party, Issued to, Customer, Suppli
 falling back to the other side of the letterhead / bill-to pair.
 """
 import re
+import copy
 
 TRN_RE = re.compile(r"TRN[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
 BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to)\s*:?\s*(.*)$", re.IGNORECASE)
@@ -136,3 +137,50 @@ def resolve_side(text: str, our_trn) -> dict:
         return {"role": None, "reason": "we are the issuer but no counterparty block was found"}
 
     return {"role": None, "reason": "our TRN is not on this document's letterhead or Bill to block"}
+
+
+def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
+    """Resolve invoice direction before the UI suggests a declaration.
+
+    AI invoice labels describe the seller's document inconsistently. Our role
+    must instead agree with the company TRN in the source text. This only
+    classifies invoices; goods notes, credit notes and settlements retain their
+    separate meanings, and no user declaration or voucher is changed here.
+    """
+    result = copy.deepcopy(data)
+    result.pop('verified_declared_side', None)
+    result.pop('invoice_direction_review', None)
+    kind = str(result.get('document_type') or '').strip().lower().replace(' ', '_')
+    if kind not in ('purchase_invoice', 'sales_invoice', 'tax_invoice'):
+        return result
+    if len(digits(our_trn)) != 15:
+        result['invoice_direction_review'] = 'Set a valid company TRN to verify invoice direction'
+        return result
+    blocks = _labelled_blocks((result.get('source_text') or '').splitlines())
+    buyers = {block['trn'] for block in blocks if block['kind'] == 'buyer'}
+    head = _letterhead((result.get('source_text') or '').splitlines())
+    if len(buyers) > 1 or (digits(our_trn) in buyers and head and head['trn'] == digits(our_trn)):
+        result['invoice_direction_review'] = 'Conflicting supplier and buyer identities in source text'
+        return result
+    resolved = resolve_side(result.get('source_text') or '', our_trn)
+    if not resolved.get('role'):
+        result['invoice_direction_review'] = resolved.get('reason') or 'Invoice direction could not be verified from source text'
+        return result
+    originals = result.get('model_values')
+    originals = dict(originals) if isinstance(originals, dict) else {}
+    for field in ('document_type', 'vendor_name', 'vendor_trn', 'buyer_name', 'buyer_trn'):
+        originals.setdefault(field, result.get(field))
+    result['model_values'] = originals
+    buyer = resolved['role'] == 'buyer'
+    result['document_type'] = 'purchase_invoice' if buyer else 'sales_invoice'
+    result['verified_declared_side'] = 'supplier_invoice' if buyer else 'our_sales_invoice'
+    result['party_resolution'] = resolved
+    counter = resolved['counterparty_name']
+    counter_trn = resolved['counterparty_trn']
+    if buyer:
+        result.update(vendor_name=counter, vendor_trn=counter_trn, buyer_trn=digits(our_trn))
+        if own_name: result['buyer_name'] = own_name
+    else:
+        result.update(buyer_name=counter, buyer_trn=counter_trn, vendor_trn=digits(our_trn))
+        if own_name: result['vendor_name'] = own_name
+    return result
