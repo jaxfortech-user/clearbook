@@ -306,12 +306,14 @@ class TallyGateway:
         if result is None: raise LinkedPostingError(f"Tally did not return the requested {kind}: {name}")
         return result
 
-    async def collection(self, name, entity, fields):
+    async def collection(self, name, entity, fields, *, dated=False):
         """Read a bounded master collection from the explicitly selected company."""
         fetch = "<FETCH>" + escape(",".join(fields)) + "</FETCH>"
+        period = (f'<SVFROMDATE>{self.first:%Y%m%d}</SVFROMDATE><SVTODATE>{self.last:%Y%m%d}</SVTODATE>') if dated else ''
         xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
                f'<TYPE>Collection</TYPE><ID>CB{escape(name)}</ID></HEADER><BODY><DESC>'
                f'<STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY>'
+               f'{period}'
                f'<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>'
                f'<COLLECTION NAME="CB{escape(name)}"><TYPE>{escape(entity)}</TYPE>{fetch}</COLLECTION>'
                f'</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
@@ -393,7 +395,7 @@ class TallyGateway:
             try:
                 # StockItem Object exports with batch allocations can stall
                 # native Tally. One company-scoped collection covers openings.
-                nodes = await self.collection('ItemOpeningBatches', 'StockItem', ['Name', 'BatchAllocations.*'])
+                nodes = await self.collection('ItemOpeningBatches', 'StockItem', ['Name', 'BatchAllocations.BatchName'])
                 for node in nodes:
                     name = txt(node, 'NAME') or node.get('NAME', '')
                     if name not in names:
@@ -467,8 +469,13 @@ class TallyGateway:
         wanted = {(i["name"], i["godown"], i.get("batch") or "Primary Batch")
                   for n in plan for i in n["items"]}
         balances = defaultdict(Decimal)
+        masters = await self.stock_collection('OpeningStock', ['Name', 'BaseUnits', 'OpeningBalance',
+            'BatchAllocations.GodownName', 'BatchAllocations.BatchName',
+            'BatchAllocations.OpeningBalance', 'BatchAllocations.OpeningValue'])
         for name in sorted({key[0] for key in wanted}):
-            master = await self.object("StockItem", name, ["Name", "BaseUnits", "OpeningBalance", "BatchAllocations.*"])
+            master = masters.get(name)
+            if master is None or master.find('OPENINGBALANCE') is None:
+                raise LinkedPostingError(f'Opening stock for {name} was not returned by Tally; availability is unverified')
             opening = txt(master, "OPENINGBALANCE")
             total = quantity(opening)[0] if opening and opening.strip() not in ("0", "0.00") else Decimal(0)
             allocated = Decimal(0)
@@ -560,10 +567,29 @@ class TallyGateway:
             raise LinkedPostingError("Tally identity changed during export; no absence or matching record can be established safely")
         return matches[0]
 
+    async def stock_collection(self, name, fields, *, dated=False):
+        """Read stock through native collections; individual Object exports can freeze Tally."""
+        nodes = await self.collection(name, 'StockItem', fields, dated=dated)
+        result = {}
+        for node in nodes:
+            item_name = txt(node, 'NAME') or node.get('NAME', '')
+            if not item_name:
+                continue
+            if item_name in result:
+                raise LinkedPostingError(f'Tally returned duplicate stock masters for {item_name}')
+            result[item_name] = node
+        return result
+
     async def stock(self, items):
         snapshot = {}
-        for name, unit in sorted({(i["name"], i["per"]) for i in items}):
-            node = await self.object("StockItem", name, ["Name", "BaseUnits", "ClosingBalance"])
+        requested = {(i['name'], i['per']) for i in items}
+        if not requested:
+            return snapshot
+        masters = await self.stock_collection('ClosingStock', ['Name', 'BaseUnits', 'ClosingBalance'], dated=True)
+        for name, unit in sorted(requested):
+            node = masters.get(name)
+            if node is None:
+                raise LinkedPostingError(f'Tally did not return closing stock for {name}')
             value = txt(node, "CLOSINGBALANCE")
             # Tally sometimes exports an explicit zero without its unit.
             if node.find("CLOSINGBALANCE") is not None and value.replace(" ", "") in ("", "0", "0.00", "0.000000"):

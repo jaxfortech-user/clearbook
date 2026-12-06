@@ -100,7 +100,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_company_reports_insufficient_stock_without_any_write(self):
         gateway=TallyGateway(None,"Company",date(2026,1,1),date(2026,1,2))
-        gateway.object=AsyncMock(return_value=ET.fromstring("<STOCKITEM><OPENINGBALANCE>0 Metre</OPENINGBALANCE></STOCKITEM>"))
+        gateway.collection=AsyncMock(return_value=[ET.fromstring('<STOCKITEM NAME="Pipe"><OPENINGBALANCE>0 Metre</OPENINGBALANCE></STOCKITEM>')])
         gateway._vouchers=AsyncMock(return_value=[])
         gateway.stock=AsyncMock(return_value={"Pipe":"0"})
         issues=await gateway.availability_issues([{"number":"D1","voucher_type":"Delivery Note","details":{"date":"2026-01-01"},
@@ -109,7 +109,7 @@ class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_partial_detail_export_blocks_stock_availability(self):
         gateway=TallyGateway(None,"Company",date(2026,1,1),date(2026,1,2))
-        gateway.object=AsyncMock(return_value=ET.fromstring("<STOCKITEM><OPENINGBALANCE>0 Metre</OPENINGBALANCE></STOCKITEM>"))
+        gateway.collection=AsyncMock(return_value=[ET.fromstring('<STOCKITEM NAME="Pipe"><OPENINGBALANCE>0 Metre</OPENINGBALANCE></STOCKITEM>')])
         gateway._vouchers=AsyncMock(return_value=[])
         gateway.stock=AsyncMock(return_value={"Pipe":"100"})
         with self.assertRaisesRegex(LinkedPostingError,"does not reconcile"):

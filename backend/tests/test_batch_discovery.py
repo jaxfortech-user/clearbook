@@ -20,6 +20,7 @@ class BatchDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         gateway = self.gateway()
         self.assertEqual(await gateway.batch_masters({'Valve', 'Mixer'}), {'Valve': ['Opening Batch'], 'Mixer': []})
         gateway.collection.assert_awaited_once()
+        self.assertEqual(gateway.collection.await_args.args[2], ['Name', 'BatchAllocations.BatchName'])
         gateway.object.assert_not_awaited()
 
     async def test_transaction_batches_are_combined_without_cancelled_or_other_item_values(self):

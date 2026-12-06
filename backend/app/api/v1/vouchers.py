@@ -733,7 +733,9 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
             inventory_catalog = await gateway.inventory_masters({row.name for row in details.stock_items})
             company_mappings = (client.tally_inventory_mappings or {}).get(inventory_catalog["company_guid"], {})
             resolved_details, company_mappings, auto_matches = resolve_inventory_mappings(details.model_copy(deep=True), inventory_catalog, company_mappings)
-            inventory_catalog["batches"].update(await gateway.batch_masters({row.name for row in resolved_details.stock_items}))
+            missing_batch_items = {row.name for row in resolved_details.stock_items} - set(inventory_catalog['batches'])
+            if missing_batch_items:
+                inventory_catalog["batches"].update(await gateway.batch_masters(missing_batch_items))
             resolved_details, company_mappings, auto_matches_again = resolve_inventory_mappings(resolved_details, inventory_catalog, company_mappings)
             for kind, values in auto_matches_again.items(): auto_matches.setdefault(kind, {}).update(values)
             plan = linked_note_plan(v.id, resolved_details)

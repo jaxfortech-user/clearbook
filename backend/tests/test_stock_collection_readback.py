@@ -1,0 +1,87 @@
+import unittest
+from datetime import date
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from xml.etree import ElementTree as ET
+from app.services.linked_tally import TallyGateway, LinkedPostingError
+
+
+class StockCollectionReadbackTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.gateway = TallyGateway(SimpleNamespace(), 'Company', date(2026, 5, 6), date(2026, 5, 8))
+        self.gateway.object = AsyncMock(side_effect=AssertionError('StockItem Object export must not be called'))
+        self.opening = ET.fromstring('<STOCKITEM NAME="Valve"><BASEUNITS>Pcs</BASEUNITS>'
+            '<OPENINGBALANCE>10 Pcs</OPENINGBALANCE><BATCHALLOCATIONS.LIST>'
+            '<GODOWNNAME>Main Warehouse</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME>'
+            '<OPENINGBALANCE>10 Pcs</OPENINGBALANCE></BATCHALLOCATIONS.LIST></STOCKITEM>')
+        self.closing = ET.fromstring('<STOCKITEM NAME="Valve"><BASEUNITS>Pcs</BASEUNITS><CLOSINGBALANCE>90 Pcs</CLOSINGBALANCE></STOCKITEM>')
+        self.gateway.collection = AsyncMock(side_effect=lambda name, *args, **kwargs:
+            [self.opening] if name == 'OpeningStock' else [self.closing])
+        self.gateway._vouchers = AsyncMock(return_value=[ET.fromstring(
+            '<VOUCHER><DATE>20260507</DATE><ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Valve</STOCKITEMNAME>'
+            '<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><BATCHALLOCATIONS.LIST>'
+            '<GODOWNNAME>Main Warehouse</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME>'
+            '<ACTUALQTY>80 Pcs</ACTUALQTY></BATCHALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST></VOUCHER>')])
+        self.item = {'name': 'Valve', 'quantity': '25', 'per': 'Pcs', 'godown': 'Main Warehouse', 'batch': 'Primary Batch'}
+        self.plan = [{'number': 'DN-1', 'voucher_type': 'Delivery Note', 'details': {'date': '2026-05-08'}, 'items': [self.item]}]
+
+    async def test_sales_availability_reads_openings_and_closing_through_collections(self):
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+        self.assertEqual(self.gateway.collection.await_count, 2)
+        for call in self.gateway.collection.await_args_list:
+            self.assertNotIn('BatchAllocations.*', call.args[2])
+            self.assertNotIn('BatchAllocations.Name', call.args[2])
+        self.assertFalse(self.gateway.collection.await_args_list[0].kwargs['dated'])
+        self.assertTrue(self.gateway.collection.await_args_list[1].kwargs['dated'])
+        self.gateway.object.assert_not_awaited()
+
+    async def test_receipt_after_delivery_date_cannot_supply_earlier_delivery(self):
+        self.plan[0]['details']['date'] = '2026-05-06'
+        result = await self.gateway.availability_issues(self.plan)
+        self.assertEqual(result[0]['code'], 'insufficient_stock')
+        self.assertIn('verified available 10', result[0]['message'])
+
+    async def test_history_must_still_reconcile_to_closing_stock(self):
+        self.closing.find('CLOSINGBALANCE').text = '89 Pcs'
+        with self.assertRaisesRegex(LinkedPostingError, 'does not reconcile'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_missing_opening_quantity_is_not_assumed_zero(self):
+        self.opening.remove(self.opening.find('OPENINGBALANCE'))
+        with self.assertRaisesRegex(LinkedPostingError, 'Opening stock.*not returned'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_opening_godown_and_batch_quantities_must_reconcile(self):
+        self.opening.find('BATCHALLOCATIONS.LIST/OPENINGBALANCE').text = '5 Pcs'
+        with self.assertRaisesRegex(LinkedPostingError, 'Opening stock allocations'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_missing_closing_item_is_rejected(self):
+        self.gateway.collection.return_value = []
+        self.gateway.collection.side_effect = None
+        with self.assertRaisesRegex(LinkedPostingError, 'did not return closing stock'):
+            await self.gateway.stock([self.item])
+
+    async def test_closing_unit_mismatch_is_rejected(self):
+        self.closing.find('CLOSINGBALANCE').text = '90 Metre'
+        with self.assertRaisesRegex(LinkedPostingError, 'unit mismatch'):
+            await self.gateway.stock([self.item])
+
+    async def test_duplicate_stock_masters_are_rejected(self):
+        self.gateway.collection.side_effect = None
+        self.gateway.collection.return_value = [self.closing, self.closing]
+        with self.assertRaisesRegex(LinkedPostingError, 'duplicate stock masters'):
+            await self.gateway.stock([self.item])
+
+    async def test_zero_closing_keeps_native_unit_check(self):
+        self.closing.find('CLOSINGBALANCE').text = '0'
+        self.assertEqual(await self.gateway.stock([self.item]), {'Valve': '0'})
+
+    async def test_stock_collection_exports_use_the_saved_date_range(self):
+        gateway = TallyGateway(SimpleNamespace(), 'Company', date(2026, 5, 6), date(2026, 5, 8))
+        with patch('app.services.linked_tally.route_tally_xml', AsyncMock(return_value='<ENVELOPE><COLLECTION/></ENVELOPE>')) as transport:
+            await gateway.collection('ClosingStock', 'StockItem', ['Name', 'ClosingBalance'], dated=True)
+        root = ET.fromstring(transport.await_args.args[1])
+        self.assertEqual(root.findtext('HEADER/TYPE'), 'Collection')
+        self.assertEqual(root.findtext('.//SVFROMDATE'), '20260506')
+        self.assertEqual(root.findtext('.//SVTODATE'), '20260508')
