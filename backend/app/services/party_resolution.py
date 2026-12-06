@@ -93,7 +93,8 @@ def _labelled_blocks(lines: list) -> list:
                 break
             name = next((_name_from_line(value) for value in content
                          if value.strip() and not _is_label(value) and _name_from_line(value)), "")
-            blocks.append({"kind": kind, "trn": found.group(1), "name": name})
+            blocks.append({"kind": kind, "trn": found.group(1), "name": name,
+                           "text": '\n'.join(content)})
         i = max(i + 1, cursor)
     return blocks
 

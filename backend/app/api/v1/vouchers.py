@@ -735,7 +735,7 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
             plan = linked_note_plan(v.id, resolved_details)
             readiness = await gateway.readiness(plan, inventory_catalog, availability=not bool(v.tally_linked_posting))
             from app.services.company_setup import accounting_issues
-            readiness["issues"].extend(await accounting_issues(db, client, v))
+            readiness["issues"].extend(await accounting_issues(db, client, v, party_preflight=True))
             readiness["ready"] = not readiness["issues"]
             readiness["reason"] = "; ".join(row["message"] for row in readiness["issues"])
             guid = inventory_catalog["company_guid"]
@@ -845,11 +845,6 @@ async def post_voucher_to_tally(
         raise HTTPException(400, f"The period up to {client_lock.period_locked_until} is locked. This voucher cannot be posted.")
     if not client_lock.tally_company or tally_company.strip() != client_lock.tally_company.strip():
         raise HTTPException(409, "Use the Tally company saved on this client connection. Refresh the client Tally configuration before posting.")
-    if (v.voucher_type or "").lower() in ("sales", "purchase"):
-        from app.models.party import Party
-        party = (await db.execute(select(Party).where(Party.client_id == v.client_id, Party.name_key == " ".join((v.party_name or "").casefold().split())))).scalar_one_or_none()
-        if not party or party.sync_status != "verified" or party.synced_company != tally_company:
-            raise HTTPException(409, "Create and verify this customer/supplier in Party Masters before posting the invoice")
     previous_status = v.status
     recovering_interrupted_attempt = False
     if previous_status == "posting_to_tally":
@@ -865,6 +860,12 @@ async def post_voucher_to_tally(
         recovering_interrupted_attempt = previous_status == "verification_failed"
     elif previous_status not in ("approved", "queued_for_tally"):
         raise HTTPException(400, f"Voucher must be approved before posting. Status: '{previous_status}'")
+
+    from app.services.invoice_party_setup import ensure_invoice_party
+    party_issue = await ensure_invoice_party(db, client_lock, v,
+        allow_create=not repost and current_user.role in ('ca_admin', 'super_admin'), actor=current_user.email)
+    if party_issue:
+        raise HTTPException(409, party_issue['message'])
 
     attempt_id = str(uuid.uuid4())
     claim_query = update(Voucher).where(

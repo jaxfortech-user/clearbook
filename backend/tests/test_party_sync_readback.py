@@ -36,6 +36,8 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
         async def transport(client,xml):
             nonlocal state
             root=ET.fromstring(xml)
+            if root.findtext('HEADER/TYPE') == 'Collection':
+                return '<ENVELOPE><COLLECTION><LEDGER NAME="Oasis Pipe &amp; Fittings LLC"/></COLLECTION></ENVELOPE>'
             if root.findtext('HEADER/SUBTYPE')=='Company':
                 return '<ENVELOPE><COMPANY NAME="Company"><GUID>'+('wrong' if wrong_company else 'guid')+'</GUID><BOOKSFROM>20260501</BOOKSFROM></COMPANY></ENVELOPE>'
             if root.findtext('HEADER/TALLYREQUEST')=='Import Data':

@@ -154,16 +154,13 @@ async def create_master_job(db, client, company_guid, items, actor):
     return await execute_master_job(db, client, job, actor)
 
 
-async def accounting_issues(db, client, voucher):
+async def accounting_issues(db, client, voucher, *, party_preflight=False):
     """Collect party, ledger and cost-centre blockers before inventory posting."""
-    from app.models.party import Party
     issues = []
-    if (voucher.voucher_type or "").lower() in ("sales", "purchase"):
-        party = (await db.execute(select(Party).where(Party.client_id == client.id,
-            Party.tenant_id == client.tenant_id, Party.name_key == inventory_key(voucher.party_name),
-            Party.sync_status == "verified", Party.synced_company == client.tally_company))).scalar_one_or_none()
-        if not party:
-            issues.append({"code": "party_unverified", "message": "Synchronize and verify the invoice party before posting"})
+    from app.services.invoice_party_setup import ensure_invoice_party
+    party_issue = await ensure_invoice_party(db, client, voucher, preflight=party_preflight)
+    if party_issue:
+        issues.append(party_issue)
     entries = voucher.approved_entries or voucher.ledger_entries or []
     if isinstance(entries, str): entries = json.loads(entries)
     stock = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
@@ -177,6 +174,10 @@ async def accounting_issues(db, client, voucher):
         proposals = await ledger_proposals(db, client, voucher) if any(inventory_key(name) not in names for name in required) else {}
         for name in sorted(required):
             if inventory_key(name) not in names:
+                if (voucher.voucher_type or '').lower() in ('sales', 'purchase') and inventory_key(name) == inventory_key(voucher.party_name):
+                    # The party-specific check above either reported its review
+                    # blocker or confirmed it can be created on approved post.
+                    continue
                 proposal = proposals.get(inventory_key(name))
                 issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' is missing. Review its creation below" if proposal else f"Ledger '{name}' is missing. Review its company master setup",
                                "proposed_ledger": proposal})

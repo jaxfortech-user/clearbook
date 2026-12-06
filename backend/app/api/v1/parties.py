@@ -274,7 +274,7 @@ async def edit(client_id: str, party_id: str, body: PartyEdit, db=Depends(get_db
 
 
 def read_xml(company, name):
-    return f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Ledger</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>Address.*</FETCH><FETCH>LedMailingDetails.*</FETCH><FETCH>CountryOfResidence</FETCH><FETCH>VATTINNumber</FETCH><FETCH>OpeningBalance</FETCH><FETCH>BillAllocations.*</FETCH><FETCH>IsBillWiseOn</FETCH><FETCH>BillCreditPeriod</FETCH><FETCH>Email</FETCH><FETCH>LedgerPhone</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>'
+    return f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Ledger</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>Address.*</FETCH><FETCH>LedMailingDetails.*</FETCH><FETCH>StateName</FETCH><FETCH>CountryOfResidence</FETCH><FETCH>VATTINNumber</FETCH><FETCH>OpeningBalance</FETCH><FETCH>BillAllocations.*</FETCH><FETCH>IsBillWiseOn</FETCH><FETCH>BillCreditPeriod</FETCH><FETCH>Email</FETCH><FETCH>LedgerPhone</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>'
 
 
 def party_xml(p, company, action, effective_from=None):
@@ -290,7 +290,7 @@ def party_xml(p, company, action, effective_from=None):
 
 
 @router.post("/{client_id}/{party_id}/sync")
-async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user)):
+async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user), *, create_only: bool = False):
     if user.role not in ("ca_admin", "super_admin"):
         raise HTTPException(403, "A CA admin must synchronize party masters")
     client = await client_for(db, user, client_id)
@@ -301,15 +301,21 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
         raise HTTPException(404, "Party not found")
     phase = "reading the existing Tally ledger"
     try:
-        raw = await route_tally_xml(client, read_xml(client.tally_company, p.name))
-        root = xml_root(raw)
+        from datetime import date
+        gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
+        names = await gateway.collection('PartySyncNames', 'Ledger', ['Name'])
+        found = any((node.get('NAME') or node.findtext('NAME') or '').casefold().strip() == p.name.casefold().strip() for node in names)
+        root = xml_root(await route_tally_xml(client, read_xml(client.tally_company, p.name))) if found else ET.Element('ENVELOPE')
         existing = next((e for e in root.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
+        if found and existing is None:
+            raise ValueError('Tally listed this party but did not return its details; no master update was sent')
+        if existing is not None and create_only:
+            raise HTTPException(409, 'A Tally master appeared during automatic creation. Recheck the invoice plan to verify it; no existing master was changed')
         if existing is not None and (not p.synced_at or p.synced_company != client.tally_company) and not replace_existing:
             raise HTTPException(409, "An existing Tally ledger needs explicit review. Select 'Update existing Tally ledger' to synchronize its details")
         # Bind mailing details to the company's opening date, not the server's
         # current date, so historical test-period documents use the reviewed address.
         phase = "checking company identity and mailing date"
-        from datetime import date
         company = await TallyGateway(client, client.tally_company, date.today(), date.today()).object(
             "Company", client.tally_company, ["Name", "GUID", "BooksFrom"])
         bound_guid = (client.tally_setup or {}).get("company_guid")
