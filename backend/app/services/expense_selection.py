@@ -61,20 +61,44 @@ async def select_service_expense(db, client, data):
     if txt(company, "GUID") != client.tally_setup["company_guid"]:
         raise HTTPException(409, "The connected Tally company changed. Refresh company setup before expense selection")
     nodes = await gateway.collection("ServiceExpenseAccounts", "Ledger", ["Name", "Parent"])
+    candidates = [(txt(node, "NAME") or node.get("NAME", ""), txt(node, "PARENT"))
+                  for node in nodes]
+    candidates = [(name, group) for name, group in candidates if expense_category(name) == category]
+    expense_roots = {"direct expenses", "indirect expenses"}
+    parents = {}
+    if any(inventory_key(group) not in expense_roots for _, group in candidates):
+        groups = await gateway.collection("ServiceExpenseGroups", "Group", ["Name", "Parent"])
+        for node in groups:
+            key = inventory_key(txt(node, "NAME") or node.get("NAME", ""))
+            if not key:
+                continue
+            if key in parents:
+                raise HTTPException(409, "Tally returned ambiguous expense groups. Refresh company setup")
+            parents[key] = inventory_key(txt(node, "PARENT"))
+
+    def is_expense(group):
+        key, seen = inventory_key(group), set()
+        while key and key not in seen:
+            if key in expense_roots:
+                return True
+            seen.add(key)
+            key = parents.get(key, "")
+        return False
+
     matches = []
     conflicting = []
-    for node in nodes:
-        name = txt(node, "NAME") or node.get("NAME", "")
-        group = txt(node, "PARENT")
-        if expense_category(name) == category:
-            if inventory_key(group) in ("direct expenses", "indirect expenses"):
-                matches.append((name, group))
-            else:
-                conflicting.append(name)
-    if len(matches) > 1 or (not matches and conflicting):
+    default_name = SERVICE_ACCOUNTS[category][0]
+    for name, group in candidates:
+        if is_expense(group):
+            matches.append((name, group))
+        elif inventory_key(name) == inventory_key(default_name):
+            # Only an exact collision with the account we would prepare blocks
+            # creation. Unrelated parties/assets with service words are ignored.
+            conflicting.append(name)
+    if len(matches) > 1 or conflicting:
         raise HTTPException(422, "Choose the correct expense ledger for this service invoice: " +
-                            ("more than one matching account exists in Tally." if matches else
-                             "a matching name is in a non-expense group in Tally."))
+                            ("more than one matching expense account exists in Tally." if len(matches) > 1 else
+                             f"account '{conflicting[0]}' is in a non-expense group in Tally."))
     # Prepare an allowlisted definition locally. Tally is changed only after the
     # invoice is approved, by the normal verified master-creation workflow.
     name, group = matches[0] if matches else SERVICE_ACCOUNTS[category]

@@ -21,8 +21,9 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
                     line_items=[dict(description="Warehouse transport and unloading - May", amount=600)])
         client = NS(tenant_id="firm", tally_company="Own Company", tally_setup={"company_guid": "bound"})
         company = ET.fromstring("<COMPANY><GUID>bound</GUID></COMPANY>")
-        gateway = NS(object=AsyncMock(return_value=company), collection=AsyncMock(return_value=
-            nodes if nodes is not None else [ledger("Freight & Delivery Expenses")]))
+        ledger_nodes = nodes if nodes is not None else [ledger("Freight & Delivery Expenses")]
+        gateway = NS(object=AsyncMock(return_value=company), collection=AsyncMock(
+            side_effect=lambda name,entity,fields: ledger_nodes if entity=='Ledger' else []))
         db = NS(execute=AsyncMock(return_value=NS(scalars=lambda:NS(all=lambda:[]))),
                 add=lambda row:None, flush=AsyncMock())
         return data, client, gateway, db
@@ -50,7 +51,7 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ambiguous_or_wrong_group_never_guessed(self):
         for nodes in ([ledger("Transport Costs"),ledger("Freight Expenses")],
-                      [ledger("Freight Expenses", "Sundry Creditors")]):
+                      [ledger("Freight & Delivery Expenses", "Sundry Creditors")]):
             data, client, gateway, db = self.fixtures(nodes)
             with patch("app.services.expense_selection.TallyGateway", return_value=gateway):
                 with self.assertRaises(HTTPException) as caught:
@@ -70,6 +71,47 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(added[0].tenant_id, "firm")
         gateway.object.assert_awaited_once()
         gateway.collection.assert_awaited_once()
+
+    async def test_party_names_do_not_block_any_supported_service_category(self):
+        parties = [ledger('Palm Vista Maintenance LLC','Sundry Debtors'),
+                   ledger('Supplier Repairs LLC','Sundry Creditors'),
+                   ledger('Bayline Transport LLC','Sundry Creditors'),
+                   ledger('Courier Company LLC','Sundry Creditors'),
+                   ledger('Delivery Vehicle','Fixed Assets')]
+        for description,expected in (
+            ('Plumbing repairs and scheduled premises maintenance','Repairs & Maintenance'),
+            ('Office washroom minor plumbing repair','Repairs & Maintenance'),
+            ('Warehouse transport and unloading','Freight & Delivery Expenses'),
+            ('Local delivery service','Freight & Delivery Expenses'),
+            ('Parcel courier service','Courier Charges')):
+            with self.subTest(description=description):
+                data,client,gateway,db=self.fixtures(parties)
+                data['line_items']=[dict(description=description,amount=600)]
+                with patch('app.services.expense_selection.TallyGateway',return_value=gateway):
+                    result=await select_service_expense(db,client,data)
+                self.assertEqual(result['default_expense_ledger'],expected)
+                suggestion=suggest_voucher_entries(result,own_company='Own Company')
+                self.assertEqual(suggestion['entries'][0]['ledger_name'],expected)
+                self.assertEqual(suggestion['stock_items'],[])
+
+    async def test_existing_expense_matches_despite_unrelated_party_name(self):
+        data,client,gateway,db=self.fixtures([
+            ledger('Palm Vista Maintenance LLC','Sundry Debtors'),ledger('Repairs & Maintenance')])
+        data['line_items']=[dict(description='Scheduled plumbing maintenance',amount=600)]
+        with patch('app.services.expense_selection.TallyGateway',return_value=gateway):
+            result=await select_service_expense(db,client,data)
+        self.assertEqual(result['default_expense_ledger'],'Repairs & Maintenance')
+
+    async def test_expense_subgroups_are_recognised_and_cycles_are_not(self):
+        for parent,expected in (('Indirect Expenses','Building Repairs'),('Facilities','Repairs & Maintenance')):
+            data,client,gateway,db=self.fixtures()
+            data['line_items']=[dict(description='Premises repair',amount=600)]
+            groups=[ledger('Facilities',parent)]
+            gateway.collection.side_effect=lambda name,entity,fields: (
+                [ledger('Building Repairs','Facilities')] if entity=='Ledger' else groups)
+            with patch('app.services.expense_selection.TallyGateway',return_value=gateway):
+                result=await select_service_expense(db,client,data)
+            self.assertEqual(result['default_expense_ledger'],expected)
 
     async def test_saved_supplier_choice_takes_precedence(self):
         data, client, gateway, db = self.fixtures()
