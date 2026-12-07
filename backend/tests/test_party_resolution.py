@@ -101,7 +101,7 @@ Description
                 self.assertNotIn('verified_declared_side', result)
 
     def test_non_invoice_documents_keep_their_meaning(self):
-        for kind in ['receipt_note', 'delivery_note', 'credit_note', 'debit_note',
+        for kind in ['receipt_note', 'delivery_note', 'debit_note',
                      'payment_voucher', 'receipt', 'purchase_order', 'other']:
             with self.subTest(kind=kind):
                 result = classify_invoice_direction({'document_type': kind,

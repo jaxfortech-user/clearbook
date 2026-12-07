@@ -318,7 +318,17 @@ async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: Us
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-    return _doc_to_dict(doc)
+    response = _doc_to_dict(doc)
+    # Existing unposted credit notes also get the corrected suggestion on
+    # refresh. This does not rewrite a declaration, source, or posted voucher.
+    if doc.status in ('extracted', 'needs_review') and (doc.extracted_data or {}).get('document_type') == 'credit_note':
+        client = (await db.execute(select(Client).where(
+            Client.id == doc.client_id, Client.tenant_id == doc.tenant_id,
+        ))).scalar_one_or_none() if doc.client_id else None
+        response['extracted_data'] = _with_corrections(classify_invoice_direction(
+            doc.extracted_data, client.trn if client else None,
+            (client.tally_company or client.name) if client else ''), doc.corrections)
+    return response
 
 
 @router.delete("/{doc_id}")

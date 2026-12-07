@@ -233,8 +233,6 @@ function DocumentDetailPage() {
     sales_invoice: "our_sales_invoice",
     purchase_invoice: "supplier_invoice",
     tax_invoice: "our_sales_invoice",
-    credit_note: "our_credit_note",
-    debit_note: "supplier_credit_note",
     receipt: "our_receipt_voucher",
     payment_receipt: "our_receipt_voucher",
     payment: "our_payment_voucher",

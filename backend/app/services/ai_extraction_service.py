@@ -701,7 +701,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                 ],
             }
         return {
-            "voucher_type": "Credit Note",
+            "voucher_type": "Debit Note",
             "invoice_subtype": invoice_subtype,
             "narration": narration,
             "currency": currency,

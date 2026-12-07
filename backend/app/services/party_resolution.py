@@ -12,12 +12,13 @@ import re
 import copy
 
 TRN_RE = re.compile(r"TRN[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
-BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to)\s*:?\s*(.*)$", re.IGNORECASE)
+BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to|credit\s+issued\s+to(?:\s+(?:buyer|customer))?)\s*:?\s*(.*)$", re.IGNORECASE)
 PARTY_LABEL_RE = re.compile(
-    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
+    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|credit\s+note\s+issuer|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
     re.IGNORECASE)
 LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
-               "supplier / invoice issuer", "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note"}
+               "supplier / invoice issuer", "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note",
+               "credit note issuer", "credit issued to", "credit issued to buyer", "credit issued to customer"}
 MAX_TEXT = 20000
 
 
@@ -163,14 +164,14 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
 
     AI invoice labels describe the seller's document inconsistently. Our role
     must instead agree with the company TRN in the source text. This only
-    classifies invoices; goods notes, credit notes and settlements retain their
+    classifies invoices and credit notes; goods notes and settlements retain their
     separate meanings, and no user declaration or voucher is changed here.
     """
     result = copy.deepcopy(data)
     result.pop('verified_declared_side', None)
     result.pop('invoice_direction_review', None)
     kind = str(result.get('document_type') or '').strip().lower().replace(' ', '_')
-    if kind not in ('purchase_invoice', 'sales_invoice', 'tax_invoice'):
+    if kind not in ('purchase_invoice', 'sales_invoice', 'tax_invoice', 'credit_note'):
         return result
     if len(digits(our_trn)) != 15:
         result['invoice_direction_review'] = 'Set a valid company TRN to verify invoice direction'
@@ -191,8 +192,12 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
         originals.setdefault(field, result.get(field))
     result['model_values'] = originals
     buyer = resolved['role'] == 'buyer'
-    result['document_type'] = 'purchase_invoice' if buyer else 'sales_invoice'
-    result['verified_declared_side'] = 'supplier_invoice' if buyer else 'our_sales_invoice'
+    if kind == 'credit_note':
+        result['document_type'] = 'credit_note'
+        result['verified_declared_side'] = 'supplier_credit_note' if buyer else 'our_credit_note'
+    else:
+        result['document_type'] = 'purchase_invoice' if buyer else 'sales_invoice'
+        result['verified_declared_side'] = 'supplier_invoice' if buyer else 'our_sales_invoice'
     result['party_resolution'] = resolved
     counter = resolved['counterparty_name']
     counter_trn = resolved['counterparty_trn']
