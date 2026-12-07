@@ -8,6 +8,8 @@ import logging
 logger = logging.getLogger(__name__)
 import uuid
 import tempfile
+import asyncio
+import hashlib
 import boto3
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -117,18 +119,51 @@ async def _run_extraction(doc_id: str):
         try:
             result = await db.execute(select(Document).filter(Document.id == doc_id))
             doc = result.scalar_one_or_none()
-            if not doc:
+            if not doc or doc.status in ('archived','voucher_created'):
                 return
 
             doc.status = "processing"
             doc.updated_at = datetime.utcnow()
             await db.commit()
 
+            if doc.file_type not in ('pdf','jpg','jpeg','png','webp'):
+                # Preserve office/CSV uploads for openings and other evidence;
+                # they must never be submitted to the vision API as JPEG bytes.
+                doc.document_type='supporting_file'; doc.status='needs_review'
+                doc.confidence_score=None
+                doc.extracted_data={'document_type':'supporting_file',
+                    'notes':'Retained as supporting evidence. Upload a PDF or image copy for automated accounting extraction.'}
+                await audit_log(db,'document',doc.id,'supporting_file_retained',client_id=doc.client_id,
+                    tenant_id=doc.tenant_id,actor=doc.uploaded_by)
+                await db.commit()
+                return
             suffix = f".{doc.file_type}" if doc.file_type else ".jpg"
-            tmp_path = _download_from_s3_to_temp(doc.s3_key, suffix)
+            tmp_path = await asyncio.to_thread(_download_from_s3_to_temp, doc.s3_key, suffix)
 
-            result_data = extract_document(tmp_path)
-            result_data["source_text"] = extract_text(tmp_path)
+            result_data = await asyncio.to_thread(extract_document, tmp_path)
+            result_data["source_text"] = await asyncio.to_thread(extract_text, tmp_path)
+            result_data['source_text_method']='pdf_text'
+            if not result_data['source_text'].strip():
+                try:
+                    from app.services.textract_service import extract_text_from_s3
+                    ocr=await asyncio.to_thread(extract_text_from_s3,doc.s3_key,*([tmp_path] if doc.file_type=='webp' else []))
+                    if not ocr.get('raw_text','').strip(): raise ValueError('No readable source text')
+                    coverage=ocr.get('coverage') or {}
+                    expected_pages=(result_data.get('extraction_coverage') or {}).get('total_pages') if doc.file_type=='pdf' else 1
+                    if not coverage.get('complete') or expected_pages and coverage.get('total_pages')!=expected_pages:
+                        raise ValueError('Source OCR did not verify the complete document page count')
+                    result_data['source_text']=ocr['raw_text']
+                    result_data['source_text_method']='textract'
+                    result_data['source_text_coverage']=ocr.get('coverage')
+                    result_data['overall_confidence']=min(float(result_data.get('overall_confidence') or 0),float(ocr.get('avg_confidence') or 0)/100)
+                except Exception:
+                    logger.exception('Source OCR evidence unavailable document=%s',doc.id)
+                    result_data['source_evidence_review']='Readable source text could not be verified. Upload a searchable PDF or a clearer supported scan.'
+            # The accountant may archive/reassign/correct a source while AI is
+            # running. Reload under lock before publishing its extraction.
+            doc=(await db.execute(select(Document).where(Document.id==doc_id).with_for_update()
+                .execution_options(populate_existing=True))).scalar_one_or_none()
+            if not doc or doc.status in ('archived','voucher_created'): return
             result_data = normalize_logistics_locations(result_data)
             _client = (await db.execute(select(Client).where(Client.id == doc.client_id,
                                                              Client.tenant_id == doc.tenant_id))).scalar_one_or_none()
@@ -149,33 +184,27 @@ async def _run_extraction(doc_id: str):
             doc.is_handwritten = is_handwritten
             doc.document_type = result_data.get("document_type")
             trn_flags = result_data.get("trn_review") or []
-            doc.status = "extracted" if (confidence >= threshold and not trn_flags and not result_data.get('invoice_direction_review')) else "needs_review"
+            doc.status = "extracted" if (confidence >= threshold and not trn_flags and not result_data.get('invoice_direction_review') and not result_data.get('source_evidence_review')) else "needs_review"
             doc.updated_at = datetime.utcnow()
 
-            from app.services.audit_service import log as audit_log
             await audit_log(db, "document", doc.id, "extraction_complete",
-                            client_id=doc.client_id,
+                            client_id=doc.client_id,tenant_id=doc.tenant_id,actor=doc.uploaded_by,
                             details={"document_type": doc.document_type,
                                      "confidence": confidence,
                                      "status": doc.status,
                                      "is_handwritten": is_handwritten})
             await db.commit()
 
-            try:
-                from app.services.document_reconciliation import reconcile_source_note
-                await reconcile_source_note(db, doc)
-            except Exception:
-                await db.rollback()
-                logger.exception("Source-note reconciliation needs retry for %s", doc_id)
-
         except Exception as e:
+            logger.exception('Document extraction failed document=%s',doc_id)
             await db.rollback()
             try:
-                result = await db.execute(select(Document).filter(Document.id == doc_id))
+                result = await db.execute(select(Document).filter(Document.id == doc_id).execution_options(populate_existing=True))
                 doc = result.scalar_one_or_none()
-                if doc:
+                if doc and doc.status not in ('archived','voucher_created'):
                     doc.status = "failed"
-                    doc.extracted_data = {"error": str(e)}
+                    doc.extracted_data = {'error':'Extraction could not complete. Retry from the review queue.',
+                        'error_type':type(e).__name__}
                     doc.updated_at = datetime.utcnow()
                     await db.commit()
             except Exception:
@@ -207,18 +236,33 @@ async def upload_document(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"File type not allowed. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(25 * 1024 * 1024 + 1)
+    if not file_bytes or len(file_bytes)>25*1024*1024:
+        raise HTTPException(413,'Choose a non-empty file up to 25 MB')
+    content_hash=hashlib.sha256(file_bytes).hexdigest()
+    if client_id:
+        # Serialise identical content uploads before checking; the database
+        # unique index is the final guard across all API instances.
+        from sqlalchemy import text
+        if db.bind.dialect.name=='postgresql':
+            lock_key=int.from_bytes(hashlib.sha256(f'{tid}:{client_id}:{content_hash}'.encode()).digest()[:8],'big',signed=True)
+            await db.execute(text('SELECT pg_advisory_xact_lock(:key)'),{'key':lock_key})
+        duplicate=(await db.execute(select(Document).where(Document.tenant_id==tid,
+            Document.client_id==client_id,Document.content_hash==content_hash,Document.status!='archived'))).scalar_one_or_none()
+        if duplicate:
+            return {'id':duplicate.id,'file_name':duplicate.file_name,'status':duplicate.status,
+                    'duplicate':True,'message':'This file is already uploaded for this company.'}
     file_type = ext.lstrip(".")
 
     doc_id = str(uuid.uuid4())
-    s3_key = f"documents/{client_id or 'unassigned'}/{doc_id}{ext}"
+    s3_key = f"documents/{tid}/{client_id or 'unassigned'}/{doc_id}{ext}"
 
     content_type_map = {
         "pdf": "application/pdf", "jpg": "image/jpeg", "jpeg": "image/jpeg",
         "png": "image/png", "webp": "image/webp",
     }
     content_type = content_type_map.get(file_type, "application/octet-stream")
-    _upload_to_s3(file_bytes, s3_key, content_type)
+    await asyncio.to_thread(_upload_to_s3, file_bytes, s3_key, content_type)
 
     doc = Document(
         id=doc_id,
@@ -227,6 +271,7 @@ async def upload_document(
         file_name=file.filename,
         file_type=file_type,
         s3_key=s3_key,
+        content_hash=content_hash,
         status="uploaded",
         uploaded_by=user.email,
     )
@@ -234,10 +279,12 @@ async def upload_document(
     await audit_log(db, "document", doc.id, "document_uploaded", client_id=client_id,
                     actor=user.email, tenant_id=tid,
                     details={"file_name": doc.file_name, "file_type": doc.file_type})
+    from app.services.accounting_jobs import enqueue
+    await enqueue(db,tenant_id=tid,client_id=client_id,actor_id=user.id,action='extract',
+                  target_id=doc.id,request_key=f'extract:{doc.id}:initial')
     await db.commit()
     await db.refresh(doc)
 
-    background_tasks.add_task(_run_extraction, doc.id)
 
     return {
         "id": doc.id,
@@ -321,6 +368,12 @@ async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: Us
     if not doc:
         raise HTTPException(404, "Document not found")
     response = _doc_to_dict(doc)
+    if doc.status=='voucher_created':
+        linked=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,
+            Voucher.tenant_id==doc.tenant_id))).scalars().all()
+        active=[v for v in linked if v.status not in ('rejected','cancelled_in_tally')]
+        response['can_correct']=bool(active) and all(v.status in ('draft','pending_approval') for v in active) and not any(
+            v.tally_linked_posting or v.tally_sync_at or v.tally_voucher_id for v in linked)
     # Existing unposted credit notes also get the corrected suggestion on
     # refresh. This does not rewrite a declaration, source, or posted voucher.
     if doc.status in ('extracted', 'needs_review') and (doc.extracted_data or {}).get('document_type') == 'credit_note':
@@ -405,15 +458,20 @@ async def trigger_extraction(
     doc_id: str,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Document).filter(Document.id == doc_id))
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-    doc.status = "processing"
+    if doc.status in ('voucher_created','archived'):
+        raise HTTPException(409,'This source is linked or archived; review the existing record instead')
+    doc.status = "uploaded"
     doc.updated_at = datetime.utcnow()
+    from app.services.accounting_jobs import enqueue
+    await enqueue(db,tenant_id=doc.tenant_id,client_id=doc.client_id,actor_id=user.id,action='extract',
+                  target_id=doc.id,request_key=f'extract:{doc.id}:{uuid.uuid4()}')
     await db.commit()
-    background_tasks.add_task(_run_extraction, doc_id)
     return {"message": "Extraction restarted"}
 
 
@@ -422,17 +480,22 @@ async def update_extracted_data(
     doc_id: str,
     payload: dict,
     db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
 ):
     result = await db.execute(select(Document).filter(Document.id == doc_id))
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-
+    if doc.status in ('voucher_created','archived','processing','uploaded'):
+        raise HTTPException(409,'This source cannot be edited in its current state')
     doc.extracted_data = payload.get("extracted_data", doc.extracted_data)
-    if payload.get("confidence_score") is not None:
-        doc.confidence_score = payload["confidence_score"]
     doc.status = "reviewed"
     doc.updated_at = datetime.utcnow()
+    await audit_log(db,'document',doc.id,'source_extraction_corrected',client_id=doc.client_id,
+                    tenant_id=doc.tenant_id,actor=user.email)
+    if doc.client_id:
+        from app.services.accounting_jobs import enqueue_company_preparation
+        await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,str(uuid.uuid4()))
     await db.commit()
     return {"message": "Corrections saved", "status": doc.status}
 
@@ -611,7 +674,8 @@ def _write_back_resolution(doc, client_row) -> bool:
 
 
 CORRECTABLE_FIELDS = {"vendor_name", "vendor_trn", "buyer_name", "buyer_trn", "invoice_number",
-                      "invoice_date", "due_date", "subtotal", "vat_amount", "total_amount"}
+                      "invoice_date", "due_date", "subtotal", "vat_amount", "total_amount","line_items",
+                      'reference_invoice_number','related_invoice_number','delivery_notes','receipt_notes','currency','vat_rate'}
 AMOUNT_FIELDS = {"subtotal", "vat_amount", "total_amount"}
 DATE_FIELDS = {"invoice_date", "due_date"}
 
@@ -631,6 +695,12 @@ def _with_corrections(extracted: dict, corrections: dict | None) -> dict:
         return extracted
     merged = dict(extracted or {})
     merged.update(corrections)
+    if 'invoice_number' in corrections:
+        merged['document_number']=corrections['invoice_number']
+        kind=merged.get('document_type')
+        if kind=='delivery_note': merged['delivery_note_number']=corrections['invoice_number']
+        if kind in ('receipt_note','grn'): merged['receipt_note_number']=corrections['invoice_number']
+    if 'invoice_date' in corrections: merged['document_date']=corrections['invoice_date']
     merged["trn_review"] = _trn_problems(merged)
     merged["corrected_fields"] = sorted(corrections)
     return merged
@@ -648,24 +718,78 @@ async def correct_document_fields(
     unknown = sorted(set(fields) - CORRECTABLE_FIELDS)
     if unknown:
         raise HTTPException(400, f"These fields cannot be corrected: {', '.join(unknown)}")
-    result = await db.execute(select(Document).filter(Document.id == doc_id))
+    result = await db.execute(select(Document).filter(Document.id == doc_id).with_for_update().execution_options(populate_existing=True))
     doc = result.scalar_one_or_none()
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
-    if doc.status == "voucher_created":
-        raise HTTPException(409, "This document already has a voucher. Reverse the voucher to change it.")
+    if payload.get('expected_updated_at') and payload['expected_updated_at']!=doc.updated_at.isoformat():
+        raise HTTPException(409,'The source changed in another session. Reload it before correcting fields.')
+    if doc.status in ('archived','uploaded','processing','failed'):
+        raise HTTPException(409,'Wait for an active extracted document before correcting its fields')
+    linked=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,
+        Voucher.tenant_id==doc.tenant_id).with_for_update())).scalars().all()
+    if any(v.tally_linked_posting or v.tally_sync_at or v.tally_voucher_id or
+        v.status not in ('draft','pending_approval','rejected') for v in linked):
+        raise HTTPException(409,'Withdraw an unposted approval first. Posted or uncertain accounting requires controlled correction.')
     if not doc.extracted_data:
         raise HTTPException(400, "No extracted data to correct. Run extraction first.")
 
     clean = {}
     for field, raw in fields.items():
+        if field in ('delivery_notes','receipt_notes'):
+            if not isinstance(raw,list) or len(raw)>100: raise HTTPException(422,'Review at most 100 supporting note references')
+            from app.services.trading_details import DeliveryNote,ReceiptNote
+            permitted=set((DeliveryNote if field=='delivery_notes' else ReceiptNote).model_fields)|{'number'}
+            key='delivery_note_no' if field=='delivery_notes' else 'receipt_note_no'
+            numbers=[]
+            for note in raw:
+                if not isinstance(note,dict) or set(note)-permitted: raise HTTPException(422,'A supporting note contains unsupported fields')
+                number=str(note.get(key) or note.get('number') or '').strip()
+                if not number or len(number)>120: raise HTTPException(422,'Every supporting note needs a valid reference')
+                numbers.append(number.casefold())
+            if len(numbers)!=len(set(numbers)): raise HTTPException(422,'Supporting note references must be unique')
+            clean[field]=raw
+            continue
+        if field=='line_items':
+            import math
+            if not isinstance(raw,list) or len(raw)>500: raise HTTPException(422,'Review at most 500 source lines')
+            allowed={'description','date','sku','item_code','quantity','unit','unit_price','per','amount','vat_rate',
+                'godown','batch','cost_centre','reference','notes','ledger_name','debit','credit','balance'}
+            rows=[]
+            for row in raw:
+                if not isinstance(row,dict) or set(row)-allowed: raise HTTPException(422,'A source line contains unsupported fields')
+                normalized={}
+                for key,value in row.items():
+                    if key in {'quantity','unit_price','amount','vat_rate','debit','credit','balance'}:
+                        try: value=None if value in ('',None) else float(str(value).replace(',',''))
+                        except (ValueError,TypeError): raise HTTPException(422,'Source quantities, rates and amounts must be numbers')
+                        if value is not None and (not math.isfinite(value) or key=='vat_rate' and not 0<=value<=100):
+                            raise HTTPException(422,'Review an invalid source quantity, rate or amount')
+                    elif value is not None:
+                        value=str(value).strip()
+                        if len(value)>2000: raise HTTPException(422,'A source line field is too long')
+                    normalized[key]=value
+                if not normalized.get('description'): raise HTTPException(422,'Every source line needs a description')
+                rows.append(normalized)
+            clean[field]=rows
+            continue
         value = "" if raw is None else str(raw).strip()
         if field.endswith("_trn"):
             value = _digits(value)
+        elif field=='currency' and value:
+            value=value.upper()
+            if not re.fullmatch('[A-Z]{3}',value): raise HTTPException(422,'Currency must be a three-letter code')
+        elif field=='vat_rate' and value:
+            from math import isfinite
+            try: value=float(value)
+            except ValueError: raise HTTPException(422,'VAT rate must be a number')
+            if not isfinite(value) or not 0<=value<=100: raise HTTPException(422,'Review the source VAT percentage')
         elif field in AMOUNT_FIELDS and value:
             try:
                 value = round(float(value.replace(",", "")), 2)
+                from math import isfinite
+                if not isfinite(value): raise ValueError('Non-finite amount')
             except ValueError:
                 raise HTTPException(400, f"{field} must be a number")
         elif field in DATE_FIELDS and value:
@@ -680,8 +804,15 @@ async def correct_document_fields(
     if not changed:
         return {"id": doc.id, "changed": [], "trn_review": _trn_problems(current)}
 
+    for v in linked:
+        if v.status in ('draft','pending_approval'):
+            v.status='rejected'; v.rejection_reason='Superseded by corrected source'; v.updated_at=datetime.utcnow()
+            await audit_log(db,'voucher',v.id,'superseded_by_source_correction',client_id=doc.client_id,
+                tenant_id=doc.tenant_id,actor=user.email,details={'fields':sorted(changed),'retained':True})
+    if linked: doc.status='reviewed'; doc.declared_side=None
+
     for field, new_value in changed.items():
-        await audit_log(db, "document", doc.id, "field_corrected", client_id=doc.client_id,
+        await audit_log(db, "document", doc.id, "field_corrected", client_id=doc.client_id,tenant_id=doc.tenant_id,actor=user.email,
                         details={"field": field, "old": current.get(field), "new": new_value,
                                  "by": getattr(user, "email", None)})
     corrections = dict(doc.corrections or {})
@@ -689,6 +820,9 @@ async def correct_document_fields(
     doc.corrections = corrections
     doc.extracted_data = _with_corrections(current, corrections)
     doc.updated_at = datetime.utcnow()
+    if doc.client_id and getattr(user,'id',None):
+        from app.services.accounting_jobs import enqueue_company_preparation
+        await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,str(uuid.uuid4()))
     await db.commit()
     return {"id": doc.id, "changed": sorted(changed), "trn_review": doc.extracted_data.get("trn_review") or []}
 
@@ -713,6 +847,9 @@ async def set_declared_side(
     doc.declared_side = side
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     written = _write_back_resolution(doc, client_row)
+    if doc.client_id and getattr(user,'id',None):
+        from app.services.accounting_jobs import enqueue_company_preparation
+        await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,str(uuid.uuid4()))
     await db.commit()
     return {"id": doc.id, "declared_side": side, "verified_from_text": written}
 
@@ -738,10 +875,17 @@ async def create_voucher_from_document(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    result = await db.execute(select(Document).filter(Document.id == doc_id))
+    result = await db.execute(select(Document).filter(Document.id == doc_id).with_for_update())
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
+    tid=tenant_filter(user)
+    if tid and doc.tenant_id!=tid: raise HTTPException(404,'Document not found')
+    if doc.status in ('archived','uploaded','processing','failed'):
+        raise HTTPException(409,'An active extracted document is required')
+    active=(await db.execute(select(Voucher.id).where(Voucher.document_id==doc.id,
+        Voucher.tenant_id==doc.tenant_id,Voucher.status.notin_(['rejected','cancelled_in_tally'])))).first()
+    if active: raise HTTPException(409,'A voucher already exists for this source document')
     if not doc.extracted_data:
         raise HTTPException(400, "No extracted data. Run extraction first.")
     if doc.declared_side in {"delivery_note", "grn", "purchase_order"}:
@@ -771,13 +915,19 @@ async def create_voucher_from_document(
         doc.extracted_data.get("document_number")
         or doc.extracted_data.get("invoice_number")
     )
-    duplicate_id = await check_duplicate_invoice(db, doc.client_id, invoice_number or "")
+    kind={'supplier_invoice':'Purchase','our_sales_invoice':'Sales','supplier_credit_note':'Debit Note',
+        'our_credit_note':'Credit Note','our_payment_voucher':'Payment','cash_payment_voucher':'Payment',
+        'our_receipt_voucher':'Receipt','bank_charges_voucher':'Payment','bank_interest_received_voucher':'Receipt',
+        'journal_voucher':'Journal'}.get(doc.declared_side)
+    party_name=doc.extracted_data.get('buyer_name' if doc.declared_side in ('our_sales_invoice','our_credit_note','our_receipt_voucher') else 'vendor_name')
+    duplicate_id = await check_duplicate_invoice(db, doc.client_id, invoice_number or "",party_name=party_name,
+        voucher_type=kind,tenant_id=doc.tenant_id)
     if duplicate_id:
         raise HTTPException(
             409,
             f"Duplicate invoice detected. A voucher for invoice '{invoice_number}' "
             f"already exists (voucher ID: {duplicate_id}). "
-            "If this is a different document, adjust the narration before creating."
+            "Open the existing voucher or correct the source reference if this is a different document."
         )
 
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
@@ -853,7 +1003,7 @@ async def create_voucher_from_document(
         party_address=extracted.get("buyer_address") if side_party_field == "buyer_name" else extracted.get("vendor_address"),
         created_by=getattr(user, "email", None) or getattr(user, "username", None),
         bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
-                  if suggestion.get("voucher_type") in ("Receipt", "Payment") else ((doc.extracted_data or {}).get("reference_invoice_number") if "credit" in str(suggestion.get("voucher_type", "")).lower() else invoice_number)) or None,
+                  if suggestion.get("voucher_type") in ("Receipt", "Payment") else invoice_number) or None,
         dispatch_details=extracted.get("dispatch_details"),
         reference_invoice=extracted.get("reference_invoice_number") or None,
         delivery_notes=delivery_notes,
@@ -1032,6 +1182,11 @@ async def assign_client(
         if not client:
             raise HTTPException(404, "Client not found")
     previous_client_id = doc.client_id
+    if new_client_id and doc.content_hash:
+        duplicate=(await db.execute(select(Document.id).where(Document.id!=doc.id,
+            Document.tenant_id==doc.tenant_id,Document.client_id==new_client_id,
+            Document.content_hash==doc.content_hash,Document.status!='archived'))).first()
+        if duplicate: raise HTTPException(409,'This file is already assigned to the selected company')
     doc.client_id = new_client_id
     if doc.extracted_data:
         data = classify_invoice_direction(doc.extracted_data, client.trn if client else None,
@@ -1046,6 +1201,9 @@ async def assign_client(
     await audit_log(db, "document", doc.id, "document_client_assigned", client_id=new_client_id,
                     actor=user.email, tenant_id=doc.tenant_id,
                     details={"previous_client_id": previous_client_id, "current_client_id": new_client_id})
+    if new_client_id and doc.extracted_data and getattr(user,'id',None):
+        from app.services.accounting_jobs import enqueue_company_preparation
+        await enqueue_company_preparation(db,new_client_id,doc.tenant_id,user.id,str(uuid.uuid4()))
     await db.commit()
     return {"id": doc.id, "client_id": doc.client_id, "message": "Client assigned"}
 

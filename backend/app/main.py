@@ -16,9 +16,14 @@ from app.services.tally_queue import run_alert_loop
 async def lifespan(app: FastAPI):
     # Startup — background check for vouchers stuck in the Tally queue
     alert_task = asyncio.create_task(run_alert_loop())
+    from app.services.accounting_jobs import run_accounting_worker
+    accounting_tasks=[asyncio.create_task(run_accounting_worker()) for _ in range(settings.ACCOUNTING_WORKERS)]
+    app.state.accounting_tasks=accounting_tasks
     yield
     # Shutdown
     alert_task.cancel()
+    for task in accounting_tasks: task.cancel()
+    await asyncio.gather(alert_task,*accounting_tasks,return_exceptions=True)
     await tunnel_manager.disconnect_all()
 
 

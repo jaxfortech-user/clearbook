@@ -1,5 +1,6 @@
 import time
 import boto3
+from botocore.config import Config
 from app.core.config import settings
 
 textract_client = boto3.client(
@@ -7,10 +8,25 @@ textract_client = boto3.client(
     aws_access_key_id=settings.AWS_ACCESS_KEY_ID or None,
     aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY or None,
     region_name=settings.AWS_REGION,
+    config=Config(connect_timeout=5,read_timeout=30,retries={'max_attempts':2}),
 )
 
 
-def extract_text_from_s3(s3_key: str) -> dict:
+def extract_text_from_s3(s3_key: str, webp_path: str | None = None) -> dict:
+    if webp_path:
+        from PIL import Image
+        from io import BytesIO
+        converted=BytesIO()
+        with Image.open(webp_path) as source:
+            source.convert('RGB').save(converted,format='PNG')
+        content=converted.getvalue()
+        if len(content)>5*1024*1024:
+            raise ValueError('Upload this scan as a searchable PDF or a smaller PNG for source OCR')
+        result=textract_client.detect_document_text(Document={'Bytes':content})
+        lines=[block for block in result.get('Blocks',[]) if block.get('BlockType')=='LINE']
+        return {'raw_text':'\n'.join(line.get('Text','') for line in lines),'forms':{},
+            'avg_confidence':sum(line.get('Confidence',0) for line in lines)/len(lines) if lines else 0,
+            'coverage':{'complete':True,'total_pages':1}}
     # Start async job (supports multi-page PDFs)
     response = textract_client.start_document_analysis(
         DocumentLocation={
@@ -24,20 +40,26 @@ def extract_text_from_s3(s3_key: str) -> dict:
     job_id = response["JobId"]
 
     # Poll until complete
+    deadline=time.monotonic()+180
     while True:
+        if time.monotonic()>deadline: raise TimeoutError('Source OCR did not finish within three minutes')
         result = textract_client.get_document_analysis(JobId=job_id)
         status = result["JobStatus"]
         if status == "SUCCEEDED":
             break
-        elif status == "FAILED":
+        elif status in ("FAILED","PARTIAL_SUCCESS"):
             raise Exception(f"Textract job failed for {s3_key}")
         time.sleep(3)
+    if result.get('Warnings'): raise ValueError('Source OCR reported incomplete document coverage')
 
     # Paginate through all results
     blocks = []
     blocks.extend(result.get("Blocks", []))
     next_token = result.get("NextToken")
+    seen=set()
     while next_token:
+        if next_token in seen or time.monotonic()>deadline: raise TimeoutError('Source OCR pagination could not complete')
+        seen.add(next_token)
         page = textract_client.get_document_analysis(JobId=job_id, NextToken=next_token)
         blocks.extend(page.get("Blocks", []))
         next_token = page.get("NextToken")
@@ -49,9 +71,8 @@ def extract_text_from_s3(s3_key: str) -> dict:
     block_map = {b["Id"]: b for b in blocks}
 
     for block in blocks:
-        confidence_scores.append(block.get("Confidence", 0))
-
         if block["BlockType"] == "LINE":
+            confidence_scores.append(block.get('Confidence',0))
             raw_text.append(block.get("Text", ""))
 
         if block["BlockType"] == "KEY_VALUE_SET" and "KEY" in block.get("EntityTypes", []):
@@ -82,4 +103,5 @@ def extract_text_from_s3(s3_key: str) -> dict:
         "raw_text": "\n".join(raw_text),
         "forms": forms,
         "avg_confidence": round(avg_confidence, 2),
+        'coverage':{'complete':True,'total_pages':result.get('DocumentMetadata',{}).get('Pages')},
     }

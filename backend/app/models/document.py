@@ -1,11 +1,14 @@
 import uuid
 from datetime import datetime, date, timedelta
-from sqlalchemy import Column, String, Float, Boolean, JSON, Text, DateTime, Date, ForeignKey
+from sqlalchemy import Column, String, Float, Boolean, JSON, Text, DateTime, Date, ForeignKey, Index, text
 from app.core.database import Base
 
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__=(Index('uq_document_content','tenant_id','client_id','content_hash',unique=True,
+        postgresql_where=text("content_hash IS NOT NULL AND status <> 'archived'"),
+        sqlite_where=text("content_hash IS NOT NULL AND status <> 'archived'")),)
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     tenant_id = Column(String(36), nullable=False, index=True)
@@ -13,6 +16,7 @@ class Document(Base):
     file_name = Column(String(255), nullable=False)
     file_type = Column(String(20))
     s3_key = Column(String(500))
+    content_hash = Column(String(64),nullable=True)
     status = Column(String(50), default="uploaded", index=True)
     document_type = Column(String(100))
     confidence_score = Column(Float)

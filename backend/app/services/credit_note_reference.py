@@ -18,7 +18,7 @@ def normalize_credit_reference(data):
     if 'reference_invoice_number' in (result.get('corrected_fields') or []):
         return result
     references = {}
-    for match in REFERENCE.finditer(str(result.get('source_text') or '')[:20000]):
+    for match in REFERENCE.finditer(str(result.get('source_text') or '')[:1000000]):
         number = match.group(1)
         if not any(ch.isdigit() for ch in number) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', number):
             continue

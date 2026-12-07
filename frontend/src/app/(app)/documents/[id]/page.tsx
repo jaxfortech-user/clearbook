@@ -62,6 +62,8 @@ interface DocumentDetail {
   document_type?: string;
   type?: string;
   status: string;
+  can_correct?: boolean;
+  updated_at?: string;
   declared_side?: string | null;
   confidence_score?: number;
   confidence?: number;
@@ -184,6 +186,8 @@ function DocumentDetailPage() {
   const [sideError, setSideError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [draftLines,setDraftLines]=useState<LineItem[]>([]);
+  const [draftNoteRefs,setDraftNoteRefs]=useState({delivery_notes:'',receipt_notes:''});
   const [savingFields, setSavingFields] = useState(false);
   const [fieldsError, setFieldsError] = useState<string | null>(null);
   const [voucher, setVoucher] = useState<VoucherCreated | null>(null);
@@ -474,8 +478,12 @@ function DocumentDetailPage() {
     { key: "buyer_name", label: "Buyer name" },
     { key: "buyer_trn", label: "Buyer TRN (15 digits)" },
     { key: "invoice_number", label: "Invoice number" },
+    { key: "reference_invoice_number", label: "Original invoice reference (credit/debit note)" },
+    { key: "related_invoice_number", label: "Related invoice reference (supporting note)" },
     { key: "invoice_date", label: "Invoice date (YYYY-MM-DD)" },
     { key: "due_date", label: "Due date (YYYY-MM-DD)" },
+    { key: "currency", label: "Currency code" },
+    { key: "vat_rate", label: "VAT rate (%)" },
     { key: "subtotal", label: "Subtotal (AED)" },
     { key: "vat_amount", label: "VAT amount (AED)" },
     { key: "total_amount", label: "Total amount (AED)" },
@@ -485,10 +493,13 @@ function DocumentDetailPage() {
     const current = (doc?.extracted_data ?? {}) as Record<string, unknown>;
     const d: Record<string, string> = {};
     for (const f of CORRECTABLE) {
-      const v = current[f.key];
+      const v = current[f.key] ?? (f.key==='invoice_number'?current.document_number:f.key==='invoice_date'?current.document_date:undefined);
       d[f.key] = v == null ? "" : String(v);
     }
     setDraft(d);
+    setDraftLines(((doc?.extracted_data?.line_items)||[]).map(line=>({...line})));
+    const refs=(key:string)=>(Array.isArray(current[key])?current[key] as Record<string,unknown>[]:[]).map(note=>String(note.delivery_note_no||note.receipt_note_no||note.number||'')).filter(Boolean).join('\n');
+    setDraftNoteRefs({delivery_notes:refs('delivery_notes'),receipt_notes:refs('receipt_notes')});
     setFieldsError(null);
     setEditing(true);
   };
@@ -498,10 +509,14 @@ function DocumentDetailPage() {
     setSavingFields(true);
     setFieldsError(null);
     try {
+      const notes=(field:'delivery_notes'|'receipt_notes')=>draftNoteRefs[field].split(/\r?\n/).map(no=>no.trim()).filter(Boolean).map(number=>{
+        const existing=(Array.isArray(doc.extracted_data?.[field])?doc.extracted_data[field] as Record<string,unknown>[]:[]).find(note=>String(note.delivery_note_no||note.receipt_note_no||note.number||'').toLowerCase()===number.toLowerCase());
+        return existing||{[field==='delivery_notes'?'delivery_note_no':'receipt_note_no']:number};
+      });
       await fetchJson(`${API}/api/v1/documents/${doc.id}/corrections`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fields: draft }),
+        body: JSON.stringify({ fields: {...draft,line_items:draftLines,delivery_notes:notes('delivery_notes'),receipt_notes:notes('receipt_notes')},expected_updated_at:doc.updated_at }),
       });
       const updated = await fetchJson<DocumentDetail>(`${API}/api/v1/documents/${doc.id}`);
       setDoc(updated);
@@ -735,11 +750,11 @@ function DocumentDetailPage() {
           <FieldRow label="Legal hold" value={doc.legal_hold ? `Yes${doc.legal_hold_reason ? ` — ${doc.legal_hold_reason}` : ""}` : "No"} />
         </Section>
 
-        {doc && extracted && doc.status !== "voucher_created" && (
+        {doc && extracted && (doc.status !== "voucher_created" || doc.can_correct) && (
           <Section title="Review & Correct">
             {!editing ? (
               <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                <span style={{ fontSize: "13px", color: "#737373" }}>Fix any wrong field before creating a voucher. Every change is recorded.</span>
+                <span style={{ fontSize: "13px", color: "#737373" }}>Correct fields against the source. An unposted draft is prepared again; its previous version and every change are retained.</span>
                 <Button size="sm" variant="outline" onClick={startEditing}>Edit fields</Button>
               </div>
             ) : (
@@ -754,6 +769,22 @@ function DocumentDetailPage() {
                     />
                   </label>
                 ))}
+                <div style={{gridColumn:'1 / -1',overflowX:'auto'}}>
+                  <div style={{display:'flex',flexWrap:'wrap',gap:12,marginBottom:12}}>{(['delivery_notes','receipt_notes'] as const).map(field=><label key={field} style={{flex:1,minWidth:200}}>
+                    {field==='delivery_notes'?'Delivery note references':'Receipt / GRN references'} (one per line)
+                    <textarea style={{display:'block',width:'100%',border:'1px solid #ddd',borderRadius:6,padding:6}} value={draftNoteRefs[field]} onChange={e=>setDraftNoteRefs(old=>({...old,[field]:e.target.value}))}/>
+                  </label>)}</div>
+                  <p>Source lines — check descriptions, quantities, rates and VAT against the document.</p>
+                  {draftLines.map((line,index)=><div key={index} style={{display:'flex',gap:6,marginBottom:8,minWidth:900}}>
+                    {['description','quantity','unit','unit_price','per','amount','vat_rate','godown','batch','cost_centre'].map(key=><label key={key} style={{flex:key==='description'?3:1,minWidth:70}}>
+                      <span style={{fontSize:11}}>{key.replaceAll('_',' ')}</span>
+                      <input aria-label={`Line ${index+1} ${key.replaceAll('_',' ')}`} style={{width:'100%',padding:6,border:'1px solid #ddd',borderRadius:6}} value={String(line[key]??'')}
+                        onChange={e=>setDraftLines(old=>old.map((item,i)=>i===index?{...item,[key]:e.target.value}:item))}/>
+                    </label>)}
+                    <Button size="sm" variant="outline" onClick={()=>setDraftLines(old=>old.filter((_,i)=>i!==index))}>Remove</Button>
+                  </div>)}
+                  <Button size="sm" variant="outline" onClick={()=>setDraftLines(old=>[...old,{description:''}])}>Add source line</Button>
+                </div>
                 <div style={{ flexWrap: "wrap", minWidth: 0,  gridColumn: "1 / -1", display: "flex", gap: "8px", alignItems: "center" }}>
                   <Button size="sm" disabled={savingFields} onClick={handleSaveFields}>
                     {savingFields ? "Saving…" : "Save corrections"}

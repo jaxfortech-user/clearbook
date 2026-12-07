@@ -1,0 +1,6 @@
+.workspace { display:grid; grid-template-columns:minmax(250px,.65fr) minmax(0,2fr); gap:18px; align-items:start; }
+.comparison { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; }
+.workspace button:disabled { opacity:.5; cursor:default; }
+.comparison iframe { min-height:620px; }
+@media(max-width:1250px) { .comparison { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:850px) { .workspace { grid-template-columns:minmax(0,1fr); } }

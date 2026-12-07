@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings
 from typing import List
+from pydantic import Field
 
 
 class Settings(BaseSettings):
@@ -7,6 +8,7 @@ class Settings(BaseSettings):
     APP_VERSION: str = "0.1.0"
     RELEASE_SHA: str = "local"
     DEBUG: bool = False
+    ACCOUNTING_WORKERS: int = Field(default=2,ge=1,le=4)
     SECRET_KEY: str
 
     DATABASE_URL: str

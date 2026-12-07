@@ -1,0 +1,340 @@
+"""One company-scoped preparation path for interactive and batch review."""
+import hashlib
+import json
+from datetime import datetime
+from decimal import Decimal,InvalidOperation,ROUND_HALF_UP
+from fastapi import HTTPException
+from sqlalchemy import select,func
+from app.models.document import Document
+from app.models.voucher import Voucher
+from app.models.client import Client
+from app.models.accounting_work import AccountingReview
+from app.services.party_resolution import classify_invoice_direction
+from app.services.credit_note_reference import normalize_credit_reference
+from app.services.trading_details import validate_note_direction
+
+SUPPORTING={'delivery_note','receipt_note','grn','purchase_order','supplier_return_note','customer_return_note','supporting_file'}
+POSTED={'posted_to_tally','synced_to_tally'}
+
+def amount_value(value):
+    try:
+        result=Decimal(str(value))
+        if not result.is_finite(): raise ValueError('Non-finite amount')
+        return result
+    except (InvalidOperation,ValueError,TypeError):
+        raise HTTPException(422,'Review an invalid amount in the source or proposed entry')
+
+async def verify_company_identity(client,day):
+    from app.services.linked_tally import TallyGateway
+    bound=(client.tally_setup or {}).get('company_guid')
+    if not bound or not client.tally_company: raise HTTPException(422,'Verify this company connection before posting')
+    gateway=TallyGateway(client,client.tally_company,day,day)
+    company=await gateway.object('Company',client.tally_company,['Name','GUID','BooksFrom'])
+    if company.findtext('GUID')!=bound:
+        raise HTTPException(409,'The connected Tally company identity changed. Review the company connection.')
+    return company
+
+def company_item_aliases(client):
+    return ((client.tally_inventory_mappings or {}).get((client.tally_setup or {}).get('company_guid'),{})
+        .get('stock_items',{}))
+
+async def verify_source_quality(db,doc):
+    data=doc.extracted_data or {}
+    coverage=data.get('extraction_coverage')
+    if coverage and (not coverage.get('complete') or coverage.get('processed_pages')!=coverage.get('total_pages')):
+        raise HTTPException(422,'Extraction did not cover every page. Re-extract the complete document before review.')
+    if data.get('source_evidence_review'): raise HTTPException(422,data['source_evidence_review'])
+    if data.get('trn_review'): raise HTTPException(422,'Review the supporting document TRN before using its evidence')
+    score=float(doc.confidence_score or 0)
+    if score>1: score=score/100 if score<=100 else 0
+    if score<.85:
+        reviewed=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id,
+            AccountingReview.tenant_id==doc.tenant_id))).scalar_one_or_none()
+        if not reviewed or reviewed.confirmed_source_hash!=source_fingerprint(doc):
+            raise HTTPException(422,'The extracted document needs a field review before batch approval')
+
+async def verify_supporting_quality(db,doc,v):
+    import re
+    refs={str(note.get('delivery_note_no') or note.get('receipt_note_no') or '').strip().casefold()
+        for note in (v.delivery_notes or [])+(v.receipt_notes or [])}
+    refs.update(match.casefold() for match in re.findall(r'\bPhysical\s+return\s+reference\s*[:#]?\s*([A-Z0-9][A-Z0-9/_-]*\d[A-Z0-9/_-]*)',
+        (doc.extracted_data or {}).get('source_text') or '',re.I))
+    refs.discard('')
+    if not refs: return
+    sources=(await db.execute(select(Document).where(Document.tenant_id==doc.tenant_id,Document.client_id==doc.client_id,
+        Document.id!=doc.id,Document.status.notin_(['archived','uploaded','processing','failed'])))).scalars().all()
+    found=set()
+    for source in sources:
+        data=source.extracted_data or {}
+        names={str(data.get(key) or '').strip().casefold() for key in ('document_number','invoice_number','delivery_note_number','receipt_note_number')}
+        if names & refs:
+            found.update(names & refs)
+            try: await verify_source_quality(db,source)
+            except HTTPException as exc:
+                raise HTTPException(422,f'Review supporting document {source.file_name}: {exc.detail}')
+            if v.voucher_type in ('Sales','Purchase','Credit Note','Debit Note'):
+                from app.services.party_resolution import TRN_RE,digits
+                parent=doc.extracted_data or {}
+                party_trn=digits(parent.get('buyer_trn' if v.voucher_type in ('Sales','Credit Note') else 'vendor_trn'))
+                company=(await db.execute(select(Client).where(Client.id==doc.client_id,
+                    Client.tenant_id==doc.tenant_id))).scalar_one()
+                own_trn=digits(company.trn)
+                printed=set(TRN_RE.findall(data.get('source_text') or ''))
+                others=printed-{own_trn}
+                if (party_trn and others and party_trn not in others) or (len(printed)>1 and own_trn and own_trn not in printed):
+                    raise HTTPException(422,f'Supporting document {source.file_name} identifies a different company or counterparty. Review the source link.')
+    if found!=refs: raise HTTPException(422,'Upload the missing supporting documents before approving this proposal')
+
+async def verify_supporting_snapshot(db,source,v,client):
+    """Late or changed evidence must not silently change an approved stock plan."""
+    if v.logistics_mode!='linked_notes' or v.voucher_type not in ('Sales','Purchase') or v.tally_linked_posting: return
+    from app.services.delivery_allocation import allocate_delivery_notes
+    from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
+    from app.api.v1.vouchers import _trading_details
+    from app.services.trading_details import TradingDetails
+    notes,ready,reason=await allocate_delivery_notes(db,source,source.extracted_data or {},v.stock_items or [],
+        purchase=v.voucher_type=='Purchase',item_aliases=company_item_aliases(client))
+    if not ready: raise HTTPException(422,reason)
+    saved=_trading_details(v); payload=saved.model_dump(mode='json')
+    payload['receipt_notes' if v.voucher_type=='Purchase' else 'delivery_notes']=notes
+    proposed=TradingDetails.model_validate(payload)
+    catalog=await TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date).inventory_masters({s.name for s in saved.stock_items})
+    proposed,_,_=resolve_inventory_mappings(proposed,catalog,(client.tally_inventory_mappings or {}).get(catalog['company_guid'],{}))
+    if proposed.model_dump(mode='json')!=saved.model_dump(mode='json'):
+        raise HTTPException(409,'Supporting documents changed after approval. Withdraw approval and review the refreshed proposal.')
+
+def source_fingerprint(doc):
+    return hashlib.sha256(json.dumps({'data':doc.extracted_data,'corrections':doc.corrections,
+        'side':doc.declared_side,'file_hash':doc.content_hash},sort_keys=True,default=str).encode()).hexdigest()
+
+def proposal_fingerprint(doc,voucher,client,*,for_posting=False):
+    fields=('voucher_type','voucher_date','party_name','party_address','amount','tax_amount','currency',
+            'ledger_entries','stock_items','reference_invoice','bill_ref','invoice_subtype',
+            'logistics_mode','delivery_notes','receipt_notes','narration','updated_at')
+    values={key:getattr(voucher,key,None) for key in fields}
+    for key in ('amount','tax_amount'):
+        values[key]=str(Decimal(str(values[key] or 0)).quantize(Decimal('.01')))
+    payload={'voucher':values,
+             'source':doc.extracted_data,'corrections':doc.corrections,'side':doc.declared_side,
+             'company':client.id,'guid':(client.tally_setup or {}).get('company_guid'),
+             'connection':[client.tally_company,client.connector_id,client.tally_host,client.tally_port,client.trn],
+             'mappings':client.tally_inventory_mappings,'period':client.period_locked_until}
+    if for_posting:
+        values.pop('updated_at',None)
+        # Unrelated newly learned aliases must not invalidate resolved approved
+        # entries. The posting path independently checks the current period lock.
+        payload.pop('mappings'); payload.pop('period')
+        payload['approved_entries']=(voucher.ledger_entries if voucher.status in ('draft','pending_approval')
+            else voucher.approved_entries or voucher.ledger_entries)
+    return hashlib.sha256(json.dumps(payload,sort_keys=True,default=str).encode()).hexdigest()
+
+def issue_state(message):
+    text=str(message).casefold()
+    waiting=('upload ','source delivery notes are missing','no extracted delivery note','supporting return note',
+             'verified original invoice','original purchase invoice','original sales invoice')
+    return 'waiting_for_documents' if any(term in text for term in waiting) else 'needs_attention'
+
+def source_kind(data):
+    import re
+    source=data.get('source_text') or ''
+    for heading,kind in (('Supplier goods return note','supplier_return_note'),
+                         ('Customer goods return note','customer_return_note')):
+        if re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M): return kind
+    return str(data.get('document_type') or '').lower().replace(' ','_')
+
+async def set_review(db,doc,state,issues=None,voucher=None,client=None):
+    row=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id).with_for_update())).scalar_one_or_none()
+    if not row:
+        row=AccountingReview(document_id=doc.id,tenant_id=doc.tenant_id,client_id=doc.client_id)
+        db.add(row)
+    row.state=state; row.issues=issues or []; row.updated_at=datetime.utcnow()
+    row.client_id=doc.client_id
+    row.voucher_id=voucher.id if voucher else row.voucher_id
+    row.fingerprint=proposal_fingerprint(doc,voucher,client) if state=='ready_for_review' and voucher and client else None
+    await db.commit()
+    return row
+
+async def validate_proposal(db,doc,v,client,*,live=True):
+    """Run readiness without approving or writing Tally masters."""
+    from app.api.v1.vouchers import _trading_details,_check_credit_note_reference,_check_bank_statement_match
+    if not client.tally_company or not (client.tally_setup or {}).get('company_guid'):
+        raise HTTPException(422,'Verify the Tally company setup before review')
+    if client.period_locked_until and v.voucher_date<=client.period_locked_until:
+        raise HTTPException(409,'The accounting period is locked')
+    if str(v.currency or 'AED').upper()!='AED':
+        raise HTTPException(422,'Foreign currency requires reviewed exchange-rate support before posting')
+    entries=v.ledger_entries or []
+    if not entries or any(not str(e.get('ledger_name') or '').strip() or not isinstance(e.get('is_debit'),bool)
+        or not Decimal(str(e.get('amount') or 0)).is_finite() or Decimal(str(e.get('amount') or 0))<=0 for e in entries):
+        raise HTTPException(422,'Every proposed ledger needs a name and positive amount')
+    dr=sum(Decimal(str(e['amount'])) for e in entries if e.get('is_debit'))
+    cr=sum(Decimal(str(e['amount'])) for e in entries if not e.get('is_debit'))
+    if not dr.is_finite() or not cr.is_finite() or abs(dr-cr)>Decimal('.005') or abs(dr-Decimal(str(v.amount)))>Decimal('.01'):
+        raise HTTPException(422,'The proposed entries do not reconcile to the document total')
+    data=doc.extracted_data or {}
+    source_date=data.get('document_date') or data.get('invoice_date')
+    if not source_date or str(v.voucher_date)!=str(source_date):
+        raise HTTPException(422,'The proposed date must match a reviewed source document date')
+    if data.get('total_amount') is not None and abs(amount_value(data['total_amount'])-amount_value(v.amount))>Decimal('.01'):
+        raise HTTPException(422,'The proposed total differs from the source document')
+    if data.get('vat_amount') is not None and abs(amount_value(data['vat_amount'])-amount_value(v.tax_amount or 0))>Decimal('.01'):
+        raise HTTPException(422,'The proposed VAT differs from the source document')
+    if data.get('source_evidence_review'): raise HTTPException(422,data['source_evidence_review'])
+    if data.get('invoice_direction_review') or data.get('credit_reference_review') or data.get('trn_review'):
+        raise HTTPException(422,'Review the document identity or original invoice reference')
+    await verify_source_quality(db,doc)
+    await verify_supporting_quality(db,doc,v)
+    if v.voucher_type in ('Sales','Purchase','Credit Note','Debit Note'):
+        reference=str(data.get('document_number') or data.get('invoice_number') or '').strip()
+        if not reference or str(v.bill_ref or '').strip()!=reference:
+            raise HTTPException(422,'Review the document number and the proposed voucher reference')
+        direction=classify_invoice_direction(data,client.trn,client.tally_company or client.name)
+        expected={'supplier_invoice':'Purchase','our_sales_invoice':'Sales','supplier_credit_note':'Debit Note','our_credit_note':'Credit Note'}
+        side=direction.get('verified_declared_side')
+        if not side or direction.get('invoice_direction_review') or expected.get(side)!=v.voucher_type:
+            raise HTTPException(422,'The source company role or voucher direction needs review. Correct and prepare the source again.')
+        from app.services.linked_tally import inventory_key
+        party=direction.get('vendor_name' if side in ('supplier_invoice','supplier_credit_note') else 'buyer_name')
+        if inventory_key(party)!=inventory_key(v.party_name):
+            raise HTTPException(422,'The proposed party differs from the source counterparty. Correct and prepare the source again.')
+        details=_trading_details(v); validate_note_direction(details,v.voucher_type)
+        lines=[line for line in data.get('line_items') or [] if isinstance(line,dict)]
+        if lines and all(line.get('amount') is not None and line.get('vat_rate') is not None for line in lines):
+            rates=[amount_value(line['vat_rate']) for line in lines]
+            if any(rate<0 or rate>100 for rate in rates): raise HTTPException(422,'Review an invalid source VAT rate')
+            expected_vat=sum((amount_value(line['amount'])*rate/100).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
+                for line,rate in zip(lines,rates))
+            # Allow one cent rounding per source line, capped at ten cents.
+            if abs(expected_vat-amount_value(v.tax_amount or 0))>min(Decimal('.10'),Decimal('.01')*len(lines)):
+                raise HTTPException(422,'Source line VAT rates do not reconcile to the VAT total')
+        if Decimal(str(v.tax_amount or 0))<0 or Decimal(str(v.tax_amount or 0))>Decimal(str(v.amount)):
+            raise HTTPException(422,'VAT must be between zero and the document total')
+        if data.get('subtotal') is not None and abs(Decimal(str(data['subtotal']))+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount)))>Decimal('.01'):
+            raise HTTPException(422,'Net amount plus VAT differs from the invoice total')
+        if details.stock_items and abs(sum(s.amount for s in details.stock_items)+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount)))>Decimal('.01'):
+            raise HTTPException(422,'Stock values plus VAT differ from the invoice total')
+        if live:
+            if details.stock_items:
+                from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
+                gateway=TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date)
+                catalog=await gateway.inventory_masters({s.name for s in details.stock_items})
+                resolved,_,_=resolve_inventory_mappings(details,catalog,(client.tally_inventory_mappings or {}).get(catalog['company_guid'],{}))
+                if resolved.model_dump(mode='json')!=_trading_details(v).model_dump(mode='json'):
+                    raise HTTPException(422,'The company inventory mappings changed. Refresh preparation before review.')
+                details=resolved
+                if details.logistics_mode=='linked_notes':
+                    from app.services.trading_details import linked_note_plan
+                    result=await gateway.readiness(linked_note_plan(v.id,details),catalog,availability=True)
+                    if not result['ready']: raise HTTPException(422,result['reason'])
+                else:
+                    masters={s['name']:s for s in catalog['stock_items']}
+                    for item in details.stock_items:
+                        if item.name not in masters or item.per!=masters[item.name]['unit']:
+                            raise HTTPException(422,'Review stock item and unit mapping in the company catalog')
+                        if v.voucher_type in ('Credit Note','Debit Note') and (item.godown not in catalog['godowns'] or
+                            item.batch not in catalog['batches'].get(item.name,[])):
+                            raise HTTPException(422,'Review the return warehouse and batch')
+    if live:
+        company=await verify_company_identity(client,v.voucher_date)
+        from app.services.native_duplicates import find_native_duplicates
+        if await find_native_duplicates(client,v,company):
+            raise HTTPException(409,'Tally already contains this reference for the same party and entry type. Review the existing entry before creating another posting.')
+        from app.services.company_setup import accounting_issues
+        issues=await accounting_issues(db,client,v,party_preflight=True)
+        blockers=[i['message'] for i in issues if not i.get('automatic')]
+        if blockers: raise HTTPException(422,'; '.join(blockers))
+    for check in (_check_credit_note_reference,_check_bank_statement_match):
+        message=await check(db,v)
+        if message: raise HTTPException(422,message)
+    # Reference duplicates are company + party + voucher kind scoped.
+    if v.bill_ref and v.voucher_type in ('Sales','Purchase','Credit Note','Debit Note'):
+        other=(await db.execute(select(Voucher.id).where(Voucher.tenant_id==v.tenant_id,
+            Voucher.client_id==v.client_id,Voucher.id!=v.id,Voucher.voucher_type==v.voucher_type,
+            func.lower(Voucher.bill_ref)==str(v.bill_ref).casefold(),func.lower(Voucher.party_name)==str(v.party_name or '').lower(),
+            Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).first()
+        if other: raise HTTPException(409,'Another active voucher uses this document reference and party')
+
+async def prepare_document(db,doc,user):
+    """Conservative automatic preparation; every exception stays visible in review."""
+    from app.api.v1.documents import create_voucher_from_document,_with_corrections
+    from app.services.logistics_extraction import normalize_logistics_locations
+    if not doc.client_id or doc.status in ('archived','processing','uploaded','failed'): return
+    client=(await db.execute(select(Client).where(Client.id==doc.client_id,Client.tenant_id==doc.tenant_id))).scalar_one_or_none()
+    if not client: raise HTTPException(404,'Company not found')
+    existing=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,
+        Voucher.tenant_id==doc.tenant_id,Voucher.client_id==doc.client_id))).scalars().all()
+    active=[v for v in existing if v.status not in ('rejected','cancelled_in_tally')]
+    if len(active)>1: raise HTTPException(409,'Multiple active vouchers refer to this source; review duplicate records')
+    v=active[0] if active else max(existing,key=lambda v:v.created_at) if existing else None
+    if v and v.status=='rejected' and v.rejection_reason=='Superseded by corrected source' and doc.status=='reviewed': v=None
+    if v and v.status not in ('draft','pending_approval'):
+        return await set_review(db,doc,'posted' if v.status in POSTED and v.tally_verified_at else 'posting' if v.status in
+            ('approved','queued_for_tally','posting_to_tally') else 'needs_attention',
+            [] if v.status in POSTED and v.tally_verified_at else [{'message':'Posting needs verification' if v.status in POSTED|{'verification_failed'} else v.status}],v,client)
+    if not v:
+        data=normalize_credit_reference(classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name))
+        data=normalize_logistics_locations(data)
+        data=_with_corrections(data,doc.corrections)
+        if not data.get('document_date') and data.get('invoice_date'):
+            data={**data,'document_date':data['invoice_date']}
+        doc.extracted_data=data; doc.document_type=data.get('document_type')
+        kind=source_kind(data)
+        if kind in SUPPORTING:
+            if kind!='supporting_file':
+                try: await verify_source_quality(db,doc)
+                except HTTPException as exc:
+                    return await set_review(db,doc,'needs_attention',[{'message':str(exc.detail)}])
+            return await set_review(db,doc,'supporting_document',[{'message':'Retained as supporting evidence; it does not post a separate financial voucher.'}])
+        if kind=='bank_statement':
+            return await set_review(db,doc,'needs_attention',[{'message':'Open Bank Reconciliation to review and match this statement.'}])
+        if kind in ('journal_voucher','contra_voucher'):
+            raise HTTPException(422,'Review and create this internal voucher with explicit ledger and debit/credit choices before batch approval')
+        side=data.get('verified_declared_side')
+        if not side:
+            side={'receipt':'our_receipt_voucher','payment_voucher':'our_payment_voucher',
+                  'bank_charges_voucher':'bank_charges_voucher','bank_interest_received_voucher':'bank_interest_received_voucher',
+                  'journal_voucher':'journal_voucher'}.get(kind)
+        if not doc.declared_side and side: doc.declared_side=side
+        if not doc.declared_side: raise HTTPException(422,'The document type or company role needs review')
+        if not (data.get('document_date') or data.get('invoice_date')):
+            raise HTTPException(422,'Review the missing document date before preparing the entry')
+        await db.flush()
+        await create_voucher_from_document(doc.id,db,user)
+        v=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,Voucher.tenant_id==doc.tenant_id,
+            Voucher.status.notin_(['rejected','cancelled_in_tally'])))).scalar_one()
+    if v.status=='draft' and not v.tally_linked_posting:
+        if v.voucher_type in ('Sales','Purchase') and v.invoice_subtype=='item_invoice':
+            from app.services.delivery_allocation import allocate_delivery_notes
+            if v.logistics_mode=='linked_notes' and (v.receipt_notes or v.delivery_notes):
+                await verify_supporting_snapshot(db,doc,v,client)
+            else:
+                notes,ready,reason=await allocate_delivery_notes(db,doc,doc.extracted_data or {},v.stock_items or [],
+                    purchase=v.voucher_type=='Purchase',item_aliases=company_item_aliases(client))
+                if not ready: raise HTTPException(422,reason)
+                if v.voucher_type=='Purchase': v.receipt_notes=notes
+                else: v.delivery_notes=notes
+                v.logistics_mode='linked_notes'
+        if v.voucher_type in ('Credit Note','Debit Note') and v.invoice_subtype=='item_invoice' and not v.stock_items:
+            from app.api.v1.vouchers import restore_return_stock
+            await restore_return_stock(v.id,db,user)
+    await db.commit()
+    # Persist conservative catalog aliases before presenting a proposal. Approval
+    # validates these saved values rather than changing what the reviewer saw.
+    if v.invoice_subtype=='item_invoice' and v.stock_items:
+        from app.api.v1.vouchers import _trading_details
+        from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
+        details=_trading_details(v)
+        gateway=TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date)
+        catalog=await gateway.inventory_masters({s.name for s in details.stock_items})
+        details,mappings,learned=resolve_inventory_mappings(details,catalog,(client.tally_inventory_mappings or {}).get(catalog['company_guid'],{}))
+        payload=details.model_dump(mode='json')
+        v.stock_items=payload['stock_items']; v.delivery_notes=payload['delivery_notes']; v.receipt_notes=payload['receipt_notes']
+        updated_mappings={**(client.tally_inventory_mappings or {}),catalog['company_guid']:mappings}
+        if learned and updated_mappings!=client.tally_inventory_mappings:
+            client.tally_inventory_mappings=updated_mappings
+            from app.services.accounting_jobs import enqueue_company_preparation
+            event='maps:'+hashlib.sha256(json.dumps(updated_mappings,sort_keys=True).encode()).hexdigest()[:32]
+            await enqueue_company_preparation(db,client.id,client.tenant_id,user.id,event)
+        await db.commit()
+    await validate_proposal(db,doc,v,client)
+    return await set_review(db,doc,'ready_for_review',voucher=v,client=client)

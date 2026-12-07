@@ -1,0 +1,70 @@
+name: Accounting workflow checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: clearbook_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: clearbook_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U clearbook_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SECRET_KEY: isolated-accounting-regression-key
+      DATABASE_URL: postgresql+asyncpg://clearbook_test:isolated_test_only@localhost:5432/clearbook_test
+      CLEARBOOK_TEST_POSTGRES_URL: postgresql+asyncpg://clearbook_test:isolated_test_only@localhost:5432/clearbook_test
+      S3_BUCKET_NAME: test-only
+      SQS_QUEUE_URL: https://example.test/queue
+      AWS_EC2_METADATA_DISABLED: 'true'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Apply the real migration chain
+        run: alembic upgrade head
+      - name: Regressions and PostgreSQL concurrency
+        run: python -W ignore::DeprecationWarning -m unittest discover -s tests
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: node node_modules/playwright-core/cli.js install --with-deps chromium
+      - run: npm run test:review
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: accounting-review-browser-checks
+          path: frontend/test-results/
+          if-no-files-found: ignore

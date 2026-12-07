@@ -54,19 +54,20 @@ class CreditReferenceTests(unittest.TestCase):
 class ExistingCreditReferenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_document_recovers_reference_before_creation_guard(self):
         from app.api.v1.documents import create_voucher_from_document
-        doc=NS(id='doc',client_id='client',declared_side='supplier_credit_note',corrections={},
+        doc=NS(id='doc',client_id='client',tenant_id='firm',status='extracted',declared_side='supplier_credit_note',corrections={},
                extracted_data=dict(document_type='credit_note',document_number='CN-123',
                                    source_text='Original supplier invoice: INV-123. Physical return SRN-1.'))
         client=NS(name='Company',tally_company='Company')
         db=NS(execute=AsyncMock(side_effect=[NS(scalar_one_or_none=lambda:doc),
+                                           NS(first=lambda:None),
                                            NS(scalar_one_or_none=lambda:client)]),commit=AsyncMock())
         with patch('app.api.v1.documents._write_back_resolution',return_value=False), \
              patch('app.api.v1.vouchers.check_duplicate_invoice',AsyncMock(return_value='existing')) as duplicate:
             # Stop at duplicate detection, after the reference guard. This
             # exercises the existing upload without creating another voucher.
             with self.assertRaises(HTTPException) as error:
-                await create_voucher_from_document('doc',db,NS(tenant_id='firm'))
+                await create_voucher_from_document('doc',db,NS(tenant_id='firm',role='ca_admin'))
         self.assertEqual(error.exception.status_code,409)
         self.assertEqual(doc.extracted_data['reference_invoice_number'],'INV-123')
-        duplicate.assert_awaited_once_with(db,'client','CN-123')
+        duplicate.assert_awaited_once_with(db,'client','CN-123',party_name=None,voucher_type='Debit Note',tenant_id='firm')
         db.commit.assert_not_awaited()

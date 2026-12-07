@@ -23,6 +23,7 @@ from app.models.client import Client
 from app.models.tenant import Tenant
 from app.models.voucher import Voucher
 from app.models.document import Document
+from app.models.accounting_work import AccountingJob
 from app.services.audit_service import log as audit_log
 
 STALE_AFTER_MINUTES = 60
@@ -53,7 +54,9 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                 await db.execute(
                     select(Voucher, Client)
                     .join(Client, Client.id == Voucher.client_id)
-                    .where(Voucher.status == QUEUED, Client.connector_id == connector_id)
+                    .where(Voucher.status == QUEUED, Client.connector_id == connector_id,
+                           ~select(AccountingJob.id).where(AccountingJob.target_id==Voucher.id,
+                               AccountingJob.action=='post').exists())
                     .order_by(Voucher.created_at)
                 )
             ).all()
@@ -77,7 +80,8 @@ async def retry_queued_for_connector(connector_id: str) -> None:
             async with AsyncSessionLocal() as db:
                 claim = await db.execute(
                     update(Voucher)
-                    .where(Voucher.id == voucher.id, Voucher.status == QUEUED)
+                    .where(Voucher.id == voucher.id, Voucher.status == QUEUED,
+                           Voucher.updated_at==voucher.updated_at)
                     .values(status="posting_to_tally", tally_post_started_at=datetime.utcnow(),
                             tally_post_attempt_id=attempt_id, updated_at=datetime.utcnow())
                     .execution_options(synchronize_session=False)
@@ -131,6 +135,7 @@ async def retry_queued_for_connector(connector_id: str) -> None:
                         delivery_notes=None if (fresh.voucher_type or "").lower() == "purchase" else fresh.delivery_notes,
                         receipt_notes=(getattr(fresh, "receipt_notes", None) or fresh.delivery_notes) if (fresh.voucher_type or "").lower() == "purchase" else [],
                         invoice_subtype=fresh.invoice_subtype,
+                        tally_master_id=fresh.tally_voucher_id, voucher_type=fresh.voucher_type,
                     )
                     verified = bool(verification.get("verified"))
                     fresh.tally_verified_at = now if verified else None

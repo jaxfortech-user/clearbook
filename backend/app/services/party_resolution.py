@@ -19,7 +19,7 @@ PARTY_LABEL_RE = re.compile(
 LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
                "supplier / invoice issuer", "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note",
                "credit note issuer", "credit issued to", "credit issued to buyer", "credit issued to customer"}
-MAX_TEXT = 20000
+MAX_TEXT = 1000000
 
 
 def digits(value) -> str:
@@ -33,7 +33,11 @@ def extract_text(path: str) -> str:
     try:
         import pymupdf  # PyMuPDF, already a backend dependency
         with pymupdf.open(path) as doc:
-            return "\n".join(page.get_text("text") for page in doc)[:MAX_TEXT]
+            pages=[page.get_text('text') for page in doc]
+            if any(not page.strip() for page in pages): return ''
+            text="\n".join(pages)
+            if len(text)>MAX_TEXT: raise ValueError('Source text is too large for complete verification')
+            return text
     except Exception:
         return ""
 

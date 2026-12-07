@@ -22,3 +22,4 @@ Thumbs.db
 *.log
 .vercel
 .env*
+frontend/test-results/

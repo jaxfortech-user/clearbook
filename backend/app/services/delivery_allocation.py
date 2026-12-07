@@ -11,7 +11,7 @@ def _key(value):
     return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
 
 
-def _item_name_keys(value):
+def _item_name_keys(value,item_aliases=None):
     """Return exact normalized labels, including labels paired with SKU aliases.
 
     Source systems commonly print ``SKU / human description`` on one line. Split
@@ -19,7 +19,12 @@ def _item_name_keys(value):
     """
     text = str(value or "").strip()
     parts = re.split(r"\s*(?:/|\\\\|\||\n|\r|;)\s*", text)
-    return {_key(part) for part in [text, *parts] if _key(part)}
+    keys={_key(part) for part in [text, *parts] if _key(part)}
+    for source,target in (item_aliases or {}).items():
+        if _key(source) in keys:
+            name=target.get('name') if isinstance(target,dict) else target
+            keys.update(_item_name_keys(name))
+    return keys
 
 
 def _unit_key(value):
@@ -71,7 +76,7 @@ def _source_note(data):
     return note
 
 
-async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False):
+async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False,item_aliases=None):
     """Return (notes, ready, message); only ready plans are suitable for linked posting."""
     if not stock_items:
         return [], False, "The invoice has no extracted stock lines."
@@ -142,9 +147,9 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
         for item in line_items:
             if not isinstance(item, dict) or not item.get("description"):
                 return [], False, f"A goods line on {note['delivery_note_no']} could not be identified. Review its extraction."
-            name_keys = _item_name_keys(item.get("description"))
+            name_keys = _item_name_keys(item.get("description"),item_aliases)
             matches = [i for i, stock in enumerate(stock_items)
-                       if _item_name_keys(stock.get("name")) & name_keys]
+                       if _item_name_keys(stock.get("name"),item_aliases) & name_keys]
             if len(matches) != 1:
                 return [], False, f"Could not match '{item.get('description')}' on {note['delivery_note_no']} to one invoice item. Review the item descriptions."
             index = matches[0]

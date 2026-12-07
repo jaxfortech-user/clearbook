@@ -28,6 +28,8 @@ def include_business_router(router, **kwargs):
     api_router.include_router(router, dependencies=[Depends(get_current_user)], **kwargs)
 
 include_business_router(parties_router, prefix="/parties", tags=["parties"])
+from app.api.v1.accounting_review import router as accounting_review_router
+include_business_router(accounting_review_router,prefix='/accounting-review',tags=['accounting-review'])
 api_router.include_router(auth_router)
 include_business_router(clients_router)
 include_business_router(documents_router,     prefix="/documents",           tags=["documents"])

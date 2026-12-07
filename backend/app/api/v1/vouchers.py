@@ -922,6 +922,7 @@ async def post_voucher_to_tally(
     if not client_lock.tally_company or tally_company.strip() != client_lock.tally_company.strip():
         raise HTTPException(409, "Use the Tally company saved on this client connection. Refresh the client Tally configuration before posting.")
     previous_status = v.status
+    approved_revision=getattr(v,'updated_at',None)
     recovering_interrupted_attempt = False
     if previous_status == "posting_to_tally":
         stale_before = datetime.utcnow() - POSTING_STALE_AFTER
@@ -954,6 +955,8 @@ async def post_voucher_to_tally(
         Voucher.tenant_id == v.tenant_id,
         Voucher.status == previous_status,
     )
+    if approved_revision is not None:
+        claim_query=claim_query.where(Voucher.updated_at==approved_revision)
     if previous_status == "posting_to_tally":
         claim_query = claim_query.where(Voucher.tally_post_started_at <= stale_before)
     claim = await db.execute(
@@ -1056,22 +1059,31 @@ async def post_voucher_to_tally(
 
 # -- Duplicate detection (called from documents endpoint) --------------------
 
-async def check_duplicate_invoice(db: AsyncSession, client_id: str, invoice_number: str) -> Optional[str]:
+async def check_duplicate_invoice(db: AsyncSession, client_id: str, invoice_number: str,*,party_name=None,voucher_type=None,tenant_id=None) -> Optional[str]:
     """
     Returns the existing voucher_id if a voucher with the same invoice number
     already exists for this client, otherwise None.
     """
     if not invoice_number:
         return None
+    source_ref=select(Document.id).where(Document.id==Voucher.document_id,Document.client_id==client_id,
+        func.lower(func.coalesce(Document.extracted_data['document_number'].as_string(),
+            Document.extracted_data['invoice_number'].as_string(),''))==invoice_number.strip().casefold()).exists()
+    match=source_ref
+    if voucher_type not in ('Payment','Receipt','Contra','Journal'):
+        match=or_(match,func.lower(Voucher.bill_ref)==invoice_number.strip().casefold())
     q = (
         select(Voucher)
         .filter(
             Voucher.client_id == client_id,
-            Voucher.narration.ilike(f"%{invoice_number}%"),
+            match,
             Voucher.status.notin_(["rejected", "cancelled_in_tally"]),
         )
         .limit(1)
     )
+    if party_name: q=q.where(func.lower(Voucher.party_name)==party_name.strip().casefold())
+    if voucher_type: q=q.where(Voucher.voucher_type==voucher_type)
+    if tenant_id: q=q.where(Voucher.tenant_id==tenant_id)
     result = await db.execute(q)
     existing = result.scalar_one_or_none()
     return existing.id if existing else None
@@ -2037,20 +2049,25 @@ async def _check_credit_note_reference(db, v):
                 return str(getattr(exc,'detail',exc))
     orig_type = "sales" if vt == "credit note" else "purchase"
     orig = (await db.execute(select(Voucher).where(
+        Voucher.tenant_id == getattr(v,'tenant_id',None),
         Voucher.client_id == v.client_id,
-        Voucher.bill_ref == ref,
+        func.lower(Voucher.bill_ref) == ref.casefold(),
         func.lower(Voucher.voucher_type) == orig_type,
+        func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
+        Voucher.status.in_(['posted_to_tally','synced_to_tally']),Voucher.tally_verified_at.is_not(None),
     ))).scalars().first()
     if not orig:
         return f"Original {orig_type} invoice {ref} was not found for this client."
     if (orig.party_name or "").strip().casefold() != (v.party_name or "").strip().casefold():
         return "The referenced invoice belongs to a different party. Correct the credit/debit note party or invoice reference."
     prior = (await db.execute(select(func.coalesce(func.sum(Voucher.amount), 0)).where(
+        Voucher.tenant_id == getattr(v,'tenant_id',None),
         Voucher.client_id == v.client_id,
-        Voucher.reference_invoice == ref,
+        func.lower(Voucher.reference_invoice) == ref.casefold(),
+        func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
         func.lower(Voucher.voucher_type) == vt,
         Voucher.id != v.id,
-        Voucher.status != "rejected",
+        Voucher.status.notin_(['rejected','voided','cancelled_in_tally']),
     ))).scalar() or 0
     left = float(orig.amount or 0) - float(prior)
     if float(v.amount or 0) > left + 0.005:
@@ -2063,8 +2080,9 @@ async def _check_credit_note_reference(db, v):
             original_qty[key]=original_qty.get(key,Decimal(0))+Decimal(str(row['quantity']))
         requested={}
         others=(await db.execute(select(Voucher).where(Voucher.tenant_id==v.tenant_id,
-            Voucher.client_id==v.client_id,Voucher.reference_invoice==ref,Voucher.voucher_type==v.voucher_type,
-            Voucher.id!=v.id,Voucher.status.notin_(['rejected','voided'])))).scalars().all()
+            Voucher.client_id==v.client_id,func.lower(Voucher.reference_invoice)==ref.casefold(),Voucher.voucher_type==v.voucher_type,
+            func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
+            Voucher.id!=v.id,Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
         for note in [*others,v]:
             for row in normalize_stock_items(note.stock_items,note.voucher_type):
                 key=(item_key(row['name']),unit_key(row['per']))

@@ -7,7 +7,7 @@ Used by:
   - Docker HEALTHCHECK instruction
   - AWS ALB / Route 53 health checks (if added later)
 """
-from fastapi import APIRouter
+from fastapi import APIRouter,Request
 
 from app.core.tally_tunnel import tunnel_manager
 from app.core.config import settings
@@ -31,8 +31,11 @@ async def health():
 
 
 @router.get("/health/ready", tags=["health"])
-async def readiness():
+async def readiness(request:Request=None):
     try:
+        if request is not None:
+            workers=getattr(request.app.state,'accounting_tasks',[])
+            if not workers or any(worker.done() for worker in workers): raise ValueError('Accounting worker is unavailable')
         async with AsyncSessionLocal() as db:
             await db.execute(text("SELECT 1"))
             revisions = set((await db.execute(text("SELECT version_num FROM alembic_version"))).scalars().all())

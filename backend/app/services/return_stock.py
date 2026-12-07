@@ -1,7 +1,7 @@
 """Prepare single-date physical returns from the original invoice and source note."""
 import re
 from decimal import Decimal
-from sqlalchemy import select
+from sqlalchemy import select,func
 from fastapi import HTTPException
 from app.models.document import Document
 from app.models.voucher import Voucher
@@ -25,15 +25,17 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
     data = doc.extracted_data or {}
     ref = data.get('reference_invoice_number')
     kind = 'Purchase' if voucher_type == 'Debit Note' else 'Sales'
+    party = data.get('vendor_name' if voucher_type == 'Debit Note' else 'buyer_name')
     originals = (await db.execute(select(Voucher).where(
         Voucher.tenant_id == doc.tenant_id, Voucher.client_id == doc.client_id,
-        Voucher.bill_ref == ref, Voucher.voucher_type == kind,
+        func.lower(Voucher.bill_ref) == str(ref or '').casefold(), Voucher.voucher_type == kind,
+        func.lower(Voucher.party_name)==str(party or '').strip().casefold(),
         Voucher.status.in_(['synced_to_tally','posted_to_tally']),
+        Voucher.tally_verified_at.is_not(None),
     ))).scalars().all()
     if len(originals) != 1:
         raise HTTPException(422,'A physical return needs one verified original invoice for this company')
     original = originals[0]
-    party = data.get('vendor_name' if voucher_type == 'Debit Note' else 'buyer_name')
     if item_key(original.party_name) != item_key(party):
         raise HTTPException(422,'The original invoice belongs to a different return party')
     references = set(re.findall(r'\bPhysical\s+return\s+reference\s*[:#]?\s*([A-Z0-9][A-Z0-9/_-]*\d[A-Z0-9/_-]*)',

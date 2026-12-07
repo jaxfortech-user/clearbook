@@ -150,6 +150,8 @@ export default function DocumentsPage() {
         title="Documents"
         subtitle={loading ? "Loading…" : `${visibleDocuments.length} document${visibleDocuments.length !== 1 ? "s" : ""}`}
         actions={
+          <>
+          <Button size="sm" variant="outline" onClick={()=>router.push('/review')}>Accounting review</Button>
           <Button
             size="sm"
             style={{ display: "flex", alignItems: "center", gap: "5px" }}
@@ -157,6 +159,7 @@ export default function DocumentsPage() {
           >
             <Upload size={13} /> Upload
           </Button>
+          </>
         }
       />
 
@@ -225,7 +228,7 @@ export default function DocumentsPage() {
               <Upload size={16} color="#5266eb" />
             </div>
             <p style={{ fontSize: "13px", fontWeight: 500, color: "#0a0a0a", margin: 0 }}>Drop files here or click to browse</p>
-            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>PDF, XLSX, DOCX, CSV, Images — up to 50MB each</p>
+            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>PDF and images for extraction; Office and CSV files retained as evidence — up to 25 MB each</p>
           </div>
 
           {/* Upload Progress Items */}

@@ -1,0 +1,279 @@
+"""Database-backed leased work. An HTTP disconnect never loses approved work."""
+import asyncio
+import hashlib
+import logging
+import uuid
+from datetime import datetime,timedelta
+from fastapi import HTTPException
+from sqlalchemy import select,update,or_,and_,text,func
+from sqlalchemy.orm import aliased
+from sqlalchemy.exc import IntegrityError
+from app.core.database import AsyncSessionLocal,engine
+from app.models.accounting_work import AccountingJob
+from app.models.document import Document
+from app.models.voucher import Voucher
+from app.models.client import Client
+from app.models.user import User
+
+logger=logging.getLogger(__name__)
+LEASE=timedelta(minutes=10)
+
+async def enqueue(db,*,tenant_id,client_id,actor_id,action,target_id,request_key):
+    job=(await db.execute(select(AccountingJob).where(AccountingJob.tenant_id==tenant_id,
+        AccountingJob.request_key==request_key))).scalar_one_or_none()
+    if job: return job
+    active_query=select(AccountingJob).where(AccountingJob.tenant_id==tenant_id,AccountingJob.action==action,
+        AccountingJob.target_id==target_id,AccountingJob.state.in_(['queued','running','retry'])).with_for_update().execution_options(populate_existing=True)
+    if action in ('extract','prepare'):
+        active=(await db.execute(active_query)).scalar_one_or_none()
+        if active:
+            if action=='prepare':
+                active.client_id=client_id; active.actor_id=actor_id
+            if action=='prepare' and active.state=='running': active.rerun_requested=True
+            return active
+    job=AccountingJob(id=str(uuid.uuid4()),tenant_id=tenant_id,client_id=client_id,actor_id=actor_id,
+        action=action,target_id=target_id,request_key=request_key,state='queued',attempts=0,result={},
+        available_at=datetime.utcnow(),created_at=datetime.utcnow(),updated_at=datetime.utcnow())
+    try:
+        async with db.begin_nested():
+            db.add(job); await db.flush()
+    except IntegrityError:
+        job=(await db.execute(select(AccountingJob).where(AccountingJob.tenant_id==tenant_id,
+            AccountingJob.request_key==request_key))).scalar_one_or_none()
+        if job is None and action in ('extract','prepare'):
+            job=(await db.execute(active_query)).scalar_one_or_none()
+            if job and action=='prepare': job.client_id=client_id; job.actor_id=actor_id
+            if job and action=='prepare' and job.state=='running': job.rerun_requested=True
+        if job is None: raise
+    return job
+
+async def enqueue_company_preparation(db,client_id,tenant_id,actor_id,event_key):
+    docs=(await db.execute(select(Document).where(Document.client_id==client_id,Document.tenant_id==tenant_id,
+        Document.status.in_(['extracted','needs_review','reviewed','voucher_created']),
+        ~select(Voucher.id).where(Voucher.document_id==Document.id,Voucher.tenant_id==tenant_id,
+            Voucher.status.in_(['posted_to_tally','synced_to_tally']),Voucher.tally_verified_at.is_not(None)).exists()))).scalars().all()
+    for doc in docs:
+        await enqueue(db,tenant_id=tenant_id,client_id=client_id,actor_id=actor_id,action='prepare',
+            target_id=doc.id,request_key=f'prepare:{doc.id}:{event_key}')
+
+def claim_statement(now):
+    other=aliased(AccountingJob)
+    busy=select(other.id).where(other.id!=AccountingJob.id,other.tenant_id==AccountingJob.tenant_id,
+        func.coalesce(other.client_id,other.target_id)==func.coalesce(AccountingJob.client_id,AccountingJob.target_id),
+        other.state=='running',other.lease_until>now).correlate(AccountingJob).exists()
+    return select(AccountingJob).where(~busy,or_(
+        and_(AccountingJob.state.in_(['queued','retry']),AccountingJob.available_at<=now),
+        and_(AccountingJob.state=='running',AccountingJob.lease_until<now)
+    )).order_by(AccountingJob.available_at,AccountingJob.created_at).with_for_update(skip_locked=True).limit(1)
+
+async def claim_job():
+    async with AsyncSessionLocal() as db:
+        job=(await db.execute(claim_statement(datetime.utcnow()))).scalar_one_or_none()
+        if not job: return None
+        job.state='running'; job.lease_token=str(uuid.uuid4()); job.lease_until=datetime.utcnow()+LEASE
+        job.attempts+=1; job.updated_at=datetime.utcnow()
+        await db.commit()
+        return job
+
+async def renew(job):
+    while True:
+        await asyncio.sleep(30)
+        async with AsyncSessionLocal() as db:
+            result=await db.execute(update(AccountingJob).where(AccountingJob.id==job.id,
+                AccountingJob.state=='running',AccountingJob.lease_token==job.lease_token).values(lease_until=datetime.utcnow()+LEASE))
+            await db.commit()
+            if result.rowcount!=1: return
+
+async def finish(job,state,result,delay=0):
+    async with AsyncSessionLocal() as db:
+        owned=(await db.execute(select(AccountingJob).where(AccountingJob.id==job.id,
+            AccountingJob.state=='running',AccountingJob.lease_token==job.lease_token).with_for_update())).scalar_one_or_none()
+        if not owned: return
+        if result.get('contention'): owned.attempts=max(0,owned.attempts-1)
+        if owned.action=='prepare' and owned.rerun_requested:
+            state='queued'; delay=0
+        owned.state=state; owned.result=result; owned.lease_token=None; owned.lease_until=None
+        owned.rerun_requested=False; owned.available_at=datetime.utcnow()+timedelta(seconds=delay)
+        owned.updated_at=datetime.utcnow()
+        await db.commit()
+
+async def execute_job(job):
+    from app.services.accounting_pipeline import prepare_document,set_review,issue_state
+    async with AsyncSessionLocal() as db:
+        user=(await db.execute(select(User).where(User.id==job.actor_id))).scalar_one_or_none()
+        if not user or not user.is_active or user.tenant_id!=job.tenant_id:
+            raise HTTPException(403,'The requesting account is no longer authorised for this company')
+        if job.action in ('extract','prepare'):
+            doc=(await db.execute(select(Document).where(Document.id==job.target_id,
+                Document.tenant_id==job.tenant_id))).scalar_one_or_none()
+            if not doc or doc.status=='archived': return {'state':'done','message':'Source archived or unavailable'}
+            if job.action=='prepare' and doc.client_id!=job.client_id:
+                return {'state':'done','message':'Source moved to a different company; old preparation discarded'}
+            if job.action=='extract':
+                if doc.status=='voucher_created': return {'state':'done','message':'Source already has a voucher'}
+                from app.api.v1.documents import _run_extraction
+                await _run_extraction(doc.id)
+                await db.refresh(doc)
+                if doc.status=='failed':
+                    transient=(doc.extracted_data or {}).get('error_type') in (
+                        'RateLimitError','InternalServerError','APIConnectionError','APITimeoutError',
+                        'TimeoutError','ReadTimeout','ConnectTimeout','ConnectionError')
+                    if transient and job.attempts<5: raise HTTPException(503,'Extraction is temporarily unavailable. A retry is scheduled.')
+                    raise HTTPException(422,'Extraction failed. Review or retry the source document.')
+                if doc.client_id:
+                    await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,job.id)
+                    await db.commit()
+            else:
+                try:
+                    await prepare_document(db,doc,user)
+                except Exception as exc:
+                    await db.rollback()
+                    doc=(await db.execute(select(Document).where(Document.id==job.target_id,
+                        Document.tenant_id==job.tenant_id))).scalar_one()
+                    message=str(exc.detail) if isinstance(exc,HTTPException) else 'Preparation could not complete. Retry or open this document for review.'
+                    await set_review(db,doc,issue_state(message),[{'message':message}])
+                    if not isinstance(exc,HTTPException): logger.exception('Accounting preparation failed job=%s',job.id)
+                    return {'state':'needs_attention','message':message}
+            return {'state':'done'}
+        if job.action=='post':
+            if user.role not in ('ca_admin','super_admin'): raise HTTPException(403,'An authorised administrator must request posting')
+            v=(await db.execute(select(Voucher).where(Voucher.id==job.target_id,Voucher.tenant_id==job.tenant_id,
+                Voucher.client_id==job.client_id))).scalar_one_or_none()
+            if not v: raise HTTPException(404,'Voucher not found')
+            if v.status in ('posted_to_tally','synced_to_tally') and v.tally_verified_at:
+                return {'state':'done','verified':True}
+            if v.status not in ('approved','queued_for_tally','posting_to_tally','verification_failed','posted_to_tally','synced_to_tally'):
+                raise HTTPException(409,'Posting requires an approved, unchanged voucher')
+            if v.status=='posting_to_tally' and v.tally_post_started_at and v.tally_post_started_at>datetime.utcnow()-timedelta(minutes=5):
+                return {'state':'retry','message':'Waiting for the previous attempt to finish before verifying its result'}
+            client=(await db.execute(select(Client).where(Client.id==v.client_id,Client.tenant_id==job.tenant_id))).scalar_one()
+            source=None
+            if job.approved_fingerprint:
+                from app.services.accounting_pipeline import proposal_fingerprint
+                source=(await db.execute(select(Document).where(Document.id==v.document_id,
+                    Document.tenant_id==job.tenant_id,Document.client_id==client.id))).scalar_one_or_none()
+                if not source or proposal_fingerprint(source,v,client,for_posting=True)!=job.approved_fingerprint:
+                    raise HTTPException(409,'The approved accounting or company connection changed. A new review is required before posting.')
+                if v.status in ('approved','queued_for_tally'):
+                    from app.services.accounting_pipeline import validate_proposal
+                    await validate_proposal(db,source,v,client,live=False)
+            if client.connector_id:
+                from app.core.tally_tunnel import tunnel_manager
+                if not tunnel_manager.is_connected(client.connector_id) or not tunnel_manager.tally_alive(client.connector_id):
+                    return {'state':'retry','message':'Waiting for the Tally connection'}
+            from app.services.accounting_pipeline import verify_company_identity
+            company=await verify_company_identity(client,v.voucher_date)
+            if v.status in ('verification_failed','posting_to_tally','synced_to_tally','posted_to_tally') and not v.tally_voucher_id and not v.tally_linked_posting:
+                # A response can be lost after Tally assigns its native ID.
+                # Recover a unique business reference only after a full read-back;
+                # an uncertain lookup is never permission for another import.
+                from app.services.native_duplicates import find_native_duplicates
+                from app.api.v1.vouchers import _verify_tally_voucher
+                from app.services.trading_details import normalize_receipt_notes
+                matches=await find_native_duplicates(client,v,company,for_recovery=True)
+                matches=[match for match in matches if (match.get('date') or '').replace('-','')==v.voucher_date.strftime('%Y%m%d')]
+                if not matches or len(matches)>10: raise HTTPException(409,'The existing posting has no unique verifiable Tally identity. Reconcile it in Tally before retrying; no new entry was sent.')
+                proved=[]
+                for match in matches:
+                    proof=await _verify_tally_voucher(client,client.tally_company,str(v.id),v.voucher_date,
+                        entries=v.approved_entries or v.ledger_entries or [],narration=v.narration or '',
+                        bill_ref=v.bill_ref,reference_invoice=v.reference_invoice,stock_items=v.stock_items,
+                        invoice_subtype=v.invoice_subtype,voucher_type=v.voucher_type,tally_master_id=match['master_id'],
+                        delivery_notes=None if v.voucher_type=='Purchase' else v.delivery_notes,
+                        receipt_notes=normalize_receipt_notes(v.receipt_notes or (v.delivery_notes if v.voucher_type=='Purchase' else [])))
+                    if proof.get('verified'): proved.append((match['master_id'],proof))
+                if len(proved)!=1: raise HTTPException(409,'The matching Tally entries cannot be uniquely verified against the approved accounting. Reconcile them before retrying; nothing was changed.')
+                native_id,proof=proved[0]
+                assigned=(await db.execute(select(Voucher.id).where(Voucher.tenant_id==job.tenant_id,
+                    Voucher.client_id==client.id,Voucher.id!=v.id,Voucher.tally_voucher_id==native_id,
+                    Voucher.tally_verified_at.is_not(None)))).first()
+                if assigned: raise HTTPException(409,'This Tally entry is already linked to another verified voucher. Review the duplicate source.')
+                v.status='verification_failed'; v.tally_voucher_id=native_id; v.tally_company=client.tally_company
+                from app.services.audit_service import log as audit_log
+                await audit_log(db,'voucher',v.id,'native_identity_recovered',client_id=client.id,
+                    tenant_id=client.tenant_id,actor=user.email,details={'native_master_id':native_id,'verification':proof,'write_sent':False})
+                await db.commit()
+            if v.status in ('approved','queued_for_tally') and v.logistics_mode=='linked_notes' and v.document_id:
+                if source is None:
+                    source=(await db.execute(select(Document).where(Document.id==v.document_id,
+                        Document.tenant_id==job.tenant_id,Document.client_id==client.id))).scalar_one()
+                from app.services.accounting_pipeline import verify_supporting_snapshot
+                await verify_supporting_snapshot(db,source,v,client)
+            if v.status in ('approved','queued_for_tally') and not v.tally_linked_posting:
+                from app.services.native_duplicates import find_native_duplicates
+                matches=await find_native_duplicates(client,v,company)
+                if matches:
+                    if len(matches)!=1 or not matches[0]['ours']:
+                        raise HTTPException(409,'Tally already contains a matching entry. Review it before requesting another posting.')
+                    v.status='verification_failed'; v.tally_voucher_id=matches[0]['master_id']; v.tally_company=client.tally_company
+                    from app.services.audit_service import log as audit_log
+                    await audit_log(db,'voucher',v.id,'native_duplicate_recovery_selected',client_id=client.id,
+                        tenant_id=client.tenant_id,actor=user.email,details={'native_master_id':v.tally_voucher_id,'write_sent':False})
+                    await db.commit()
+            from app.api.v1.vouchers import post_voucher_to_tally
+            result=await post_voucher_to_tally(v.id,client.tally_company,client.tally_host or 'localhost',
+                client.tally_port or 9000,v.status in ('posting_to_tally','verification_failed','posted_to_tally','synced_to_tally'),db,user)
+            if result.get('queued') or result.get('offline'):
+                return {'state':'retry','message':'Waiting for the Tally connection'}
+            if result.get('verified') or result.get('verification',{}).get('verified'):
+                await enqueue_company_preparation(db,client.id,job.tenant_id,user.id,job.id)
+                await db.commit()
+                return {'state':'done','verified':True}
+            if result.get('status')=='verification_failed' and job.attempts<3:
+                return {'state':'retry','message':'Checking the existing Tally posting before any further write'}
+            error=str(result.get('error') or '')
+            message=('Tally did not accept this entry. Open the full voucher to review its posting exception.'
+                if '<' in error and '>' in error else error or 'Posting needs accountant review')
+            return {'state':'needs_attention','message':message,'diagnostic':error[:2000]}
+        raise HTTPException(422,'Unknown accounting work action')
+
+async def run_owned_job(job):
+    lock_key=int.from_bytes(hashlib.sha256(f'{job.tenant_id}:{job.client_id or job.target_id}'.encode()).digest()[:8],'big',signed=True)
+    async with engine.connect() as connection:
+        locked=await connection.scalar(text('SELECT pg_try_advisory_lock(:key)'),{'key':lock_key})
+        if not locked: return {'state':'retry','contention':True,'message':'Company work is already running'}
+        try: return await execute_job(job)
+        finally:
+            try: await asyncio.shield(connection.execute(text('SELECT pg_advisory_unlock(:key)'),{'key':lock_key}))
+            except BaseException:
+                # A pooled connection must never keep a session-level lock.
+                await connection.invalidate()
+                raise
+
+async def work_once():
+    job=await claim_job()
+    if not job: return False
+    heartbeat=asyncio.create_task(renew(job))
+    operation=asyncio.create_task(asyncio.wait_for(run_owned_job(job),timeout=480))
+    try:
+        finished,_=await asyncio.wait({heartbeat,operation},return_when=asyncio.FIRST_COMPLETED)
+        if heartbeat in finished:
+            await heartbeat
+            raise RuntimeError('Accounting job lease ownership was lost')
+        result=await operation
+        await finish(job,result.get('state','done'),result,60 if result.get('state')=='retry' else 0)
+    except asyncio.CancelledError:
+        # Leave the lease in place. Restart recovery claims it after expiry.
+        raise
+    except Exception as exc:
+        operation.cancel()
+        await asyncio.gather(operation,return_exceptions=True)
+        logger.exception('Accounting job failed id=%s action=%s',job.id,job.action)
+        transient=isinstance(exc,(ConnectionError,TimeoutError)) or isinstance(exc,HTTPException) and exc.status_code in (503,504)
+        state='retry' if transient and (job.action=='post' or job.attempts<5) else 'needs_attention'
+        message=str(exc.detail) if isinstance(exc,HTTPException) else 'The operation could not complete. Retry from the review queue.'
+        await finish(job,state,{'message':message},min(300,30*job.attempts))
+    finally:
+        heartbeat.cancel()
+        operation.cancel()
+        await asyncio.gather(heartbeat,operation,return_exceptions=True)
+    return True
+
+async def run_accounting_worker():
+    while True:
+        try:
+            if not await work_once(): await asyncio.sleep(3)
+        except asyncio.CancelledError: raise
+        except Exception:
+            logger.exception('Accounting worker poll failed')
+            await asyncio.sleep(5)

@@ -28,6 +28,7 @@ const nav = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/clients", label: "Clients", icon: Users },
   { href: "/documents", label: "Documents", icon: FileText },
+  { href: "/review", label: "Accounting review", icon: ClipboardCheck },
   { href: "/vouchers", label: "Vouchers", icon: Receipt },
 ];
 
