@@ -12,6 +12,13 @@ SERVICE_ACCOUNTS = {
     "courier": ("Courier Charges", "Direct Expenses"),
 }
 
+def expense_groups_compatible(name, saved_group, live_group):
+    """An existing company's expense classification wins over setup defaults."""
+    expense_groups = {"direct expenses", "indirect expenses"}
+    return (name in {item[0] for item in SERVICE_ACCOUNTS.values()}
+            and inventory_key(saved_group) in expense_groups
+            and inventory_key(live_group) in expense_groups)
+
 
 def expense_category(text):
     text = str(text or "").casefold()
@@ -73,7 +80,9 @@ async def select_service_expense(db, client, data):
     name, group = matches[0] if matches else SERVICE_ACCOUNTS[category]
     rows = (await db.execute(select(Ledger).where(
         Ledger.tenant_id == client.tenant_id, Ledger.tally_name == name))).scalars().all()
-    if rows and (len(rows) != 1 or not rows[0].is_active or inventory_key(rows[0].group) != inventory_key(group)):
+    if rows and (len(rows) != 1 or not rows[0].is_active or
+                 (inventory_key(rows[0].group) != inventory_key(group) and
+                  not expense_groups_compatible(name, rows[0].group, group))):
         raise HTTPException(409, "The saved expense account conflicts with Tally. Review Ledger Master before continuing")
     if not rows:
         db.add(Ledger(tenant_id=client.tenant_id, name=name, tally_name=name, group=group,

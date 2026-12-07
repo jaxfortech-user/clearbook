@@ -119,7 +119,9 @@ async def ensure_approved_invoice_ledgers(db, client, voucher, *, allow_create=F
         if node is None:
             missing.append(item)
         elif inventory_key(txt(node, 'PARENT')) != inventory_key(item['group']):
-            raise HTTPException(409, f"Ledger '{item['name']}' has a conflicting group. Review its existing master")
+            from app.services.expense_selection import expense_groups_compatible
+            if not expense_groups_compatible(item['name'], item['group'], txt(node, 'PARENT')):
+                raise HTTPException(409, f"Ledger '{item['name']}' has a conflicting group. Review its existing master")
     if missing:
         if not allow_create or voucher.status not in ('approved', 'queued_for_tally'):
             raise HTTPException(409, 'A CA admin must post the approved invoice to create its missing invoice ledgers automatically')

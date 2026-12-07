@@ -50,6 +50,24 @@ class AutomaticInvoiceLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 409)
         create.assert_not_awaited()
 
+    async def test_existing_service_expense_group_is_preserved_but_nonexpense_blocks(self):
+        voucher=NS(voucher_type='Purchase',voucher_date=date(2026,5,15),status='approved')
+        client=NS(tally_company='Company')
+        for group in ('Direct Expenses','Sundry Debtors'):
+            node=ET.Element('LEDGER',NAME='Freight & Delivery Expenses')
+            ET.SubElement(node,'PARENT').text=group
+            gateway=NS(collection=AsyncMock(return_value=[node]))
+            with patch('app.services.voucher_ledger_setup.ledger_proposals',AsyncMock(return_value={
+                    'freight & delivery expenses':{'name':'Freight & Delivery Expenses','group':'Indirect Expenses'}})), \
+                 patch('app.services.voucher_ledger_setup.TallyGateway',return_value=gateway), \
+                 patch('app.services.voucher_ledger_setup.create_reviewed_ledgers',AsyncMock()) as create:
+                if group=='Direct Expenses':
+                    await ensure_approved_invoice_ledgers(None,client,voucher,allow_create=True)
+                else:
+                    with self.assertRaises(HTTPException):
+                        await ensure_approved_invoice_ledgers(None,client,voucher,allow_create=True)
+                create.assert_not_awaited()
+
     async def test_approved_service_post_creates_and_verifies_only_required_expense(self):
         client = NS(id='client', tenant_id='firm', tally_company='Company', tally_setup={'company_guid':'guid'})
         voucher = NS(id='voucher', voucher_type='Purchase', voucher_date=date(2026,5,15), status='approved',

@@ -78,6 +78,16 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await select_service_expense(db, client, data), data)
         gateway.object.assert_not_awaited()
 
+    async def test_live_expense_group_is_preserved_over_chart_default(self):
+        data,client,gateway,db=self.fixtures([ledger('Freight & Delivery Expenses','Direct Expenses')])
+        row=NS(is_active=True,group='Indirect Expenses')
+        db.execute.return_value=NS(scalars=lambda:NS(all=lambda:[row]))
+        with patch('app.services.expense_selection.TallyGateway',return_value=gateway):
+            result=await select_service_expense(db,client,data)
+        self.assertEqual(result['default_expense_ledger'],'Freight & Delivery Expenses')
+        self.assertEqual(row.group,'Indirect Expenses')
+        db.flush.assert_not_awaited()
+
     async def test_wrong_company_and_conflicting_chart_block_selection(self):
         for conflict in ("company", "chart"):
             data, client, gateway, db = self.fixtures()

@@ -705,6 +705,21 @@ async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type,
     """Create any ledger the voucher uses that Tally doesn't have yet. Raises if one can't be created.
     party_data: optional dict with vendor_name/vendor_trn/buyer_name/buyer_trn for TRN passthrough."""
     from app.core.tally_routing import route_tally_xml
+    from app.services.linked_tally import TallyGateway, inventory_key, txt
+    from datetime import date
+    gateway = TallyGateway(client_obj, company, date.today(), date.today())
+    bound_guid = (getattr(client_obj, 'tally_setup', None) or {}).get('company_guid')
+    if bound_guid:
+        identity = await gateway.object('Company', company, ['Name', 'GUID'])
+        if txt(identity, 'GUID') != bound_guid:
+            raise RuntimeError('The connected Tally company changed; no ledgers were created')
+    nodes = await gateway.collection('PostingLedgerNames', 'Ledger', ['Name', 'Parent'])
+    existing = set()
+    for node in nodes:
+        key = inventory_key(txt(node, 'NAME') or node.get('NAME', ''))
+        if key in existing:
+            raise RuntimeError('Tally returned ambiguous ledger names; no masters were changed')
+        existing.add(key)
     created = []
     failed = []
     # Build TRN lookup: ledger_name -> trn
@@ -717,6 +732,10 @@ async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type,
     for entry in entries:
         ledger_name = entry.get("ledger_name", "").strip()
         if not ledger_name:
+            continue
+        # Tally may interpret Create for an existing name as an alteration.
+        # Reuse its company master rather than overwriting it with heuristics.
+        if inventory_key(ledger_name) in existing:
             continue
         is_debit = entry.get("is_debit", True)
         under_group = _guess_ledger_group(ledger_name, is_debit, voucher_type)
@@ -748,6 +767,7 @@ async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type,
             created_el = root.find(".//CREATED")
             if created_el is not None and created_el.text and int(created_el.text) > 0:
                 created.append(ledger_name)
+                existing.add(inventory_key(ledger_name))
         except ET.ParseError:
             failed.append(f"'{ledger_name}': invalid response from Tally")
     if failed:
