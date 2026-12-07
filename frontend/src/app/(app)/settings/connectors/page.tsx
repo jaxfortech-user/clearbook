@@ -37,8 +37,8 @@ function authHeaders(): HeadersInit {
   return t ? { Authorization: `Bearer ${t}`, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
 }
 
-async function downloadSetupFile(connectorId: string) {
-  const res = await fetch(`${API}/api/v1/connector/connectors/${connectorId}/setup-file`, { headers: authHeaders() });
+async function downloadSetupFile(connectorId: string, request: typeof fetch = fetch) {
+  const res = await request(`${API}/api/v1/connector/connectors/${connectorId}/setup-file`, { headers: authHeaders() });
   if (!res.ok) throw new Error("Could not download the setup file");
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -68,13 +68,18 @@ const btn = (primary?: boolean, danger?: boolean) => ({
 
 function KeyBox({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => { setVisible(false); }, [value]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
       <span style={{ fontSize: "12px", fontWeight: 600, color: "#525252" }}>{label}</span>
       <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
         <div style={{ flex: 1, height: "36px", padding: "0 11px", borderRadius: "7px", border: "1px solid #e0e0e0", background: "#f5f5f5", fontFamily: "monospace", fontSize: "12.5px", display: "flex", alignItems: "center", overflow: "hidden", whiteSpace: "nowrap" }}>
-          {value}
+          {visible ? value : "••••••••••••••••••••••••"}
         </div>
+        <button onClick={() => setVisible(!visible)} style={btn()} aria-label={visible ? "Hide connector key" : "Show connector key"}>
+          {visible ? "Hide" : "Show"}
+        </button>
         <button
           onClick={() => navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); })}
           style={{ ...btn(), width: "36px", padding: 0, justifyContent: "center", color: copied ? "#059669" : "#737373", background: copied ? "#d1fae5" : "#fff" }}
@@ -98,11 +103,23 @@ export default function ConnectorsPage() {
   const [editing, setEditing] = useState<string | null>(null); // connector id being edited
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
+  const [sessionRejected, setSessionRejected] = useState(false);
+
+  async function connectorFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const response = await fetch(input, init);
+    if (response.status === 401) {
+      setSessionRejected(true);
+      setListing(null);
+      throw new Error("Your sign-in was rejected or has expired. Sign in again, then return to this tab. Your pending connector key will stay here.");
+    }
+    if (response.ok) setSessionRejected(false);
+    return response;
+  }
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
     try {
-      const res = await fetch(`${API}/api/v1/connector/connectors`, { headers: authHeaders() });
+      const res = await connectorFetch(`${API}/api/v1/connector/connectors`, { headers: authHeaders() });
       if (!res.ok) throw new Error(`Could not load connectors (${res.status})`);
       setListing(await res.json());
       setError("");
@@ -123,7 +140,7 @@ export default function ConnectorsPage() {
     if (!newName.trim()) return;
     setCreating(true);
     try {
-      const res = await fetch(`${API}/api/v1/connector/connectors`, {
+      const res = await connectorFetch(`${API}/api/v1/connector/connectors`, {
         method: "POST", headers: authHeaders(), body: JSON.stringify({ name: newName.trim() }),
       });
       if (!res.ok) throw new Error("Could not create the Tally PC connector");
@@ -141,7 +158,7 @@ export default function ConnectorsPage() {
     if (!confirm(`Issue a new key for "${c.name}"? The PC will disconnect and must be set up with the new key.`)) return;
     setBusy(c.id);
     try {
-      const res = await fetch(`${API}/api/v1/connector/connectors/${c.id}/rotate-key`, { method: "POST", headers: authHeaders() });
+      const res = await connectorFetch(`${API}/api/v1/connector/connectors/${c.id}/rotate-key`, { method: "POST", headers: authHeaders() });
       if (!res.ok) throw new Error("Could not rotate key");
       setNewKey(await res.json());
       await load(true);
@@ -156,7 +173,7 @@ export default function ConnectorsPage() {
     if (!confirm(`Delete "${c.name}"? Its ${c.clients.length} client(s) will become unassigned.`)) return;
     setBusy(c.id);
     try {
-      const res = await fetch(`${API}/api/v1/connector/connectors/${c.id}`, { method: "DELETE", headers: authHeaders() });
+      const res = await connectorFetch(`${API}/api/v1/connector/connectors/${c.id}`, { method: "DELETE", headers: authHeaders() });
       if (!res.ok) throw new Error("Could not delete connector");
       await load(true);
     } catch (e: any) {
@@ -175,7 +192,7 @@ export default function ConnectorsPage() {
   async function saveAssignments(c: Connector) {
     setBusy(c.id);
     try {
-      const res = await fetch(`${API}/api/v1/connector/connectors/${c.id}/clients`, {
+      const res = await connectorFetch(`${API}/api/v1/connector/connectors/${c.id}/clients`, {
         method: "PUT", headers: authHeaders(), body: JSON.stringify({ client_ids: Array.from(picked) }),
       });
       if (!res.ok) throw new Error("Could not save client assignments");
@@ -220,8 +237,12 @@ export default function ConnectorsPage() {
         </div>
 
         {error && (
-          <div style={{ display: "flex", gap: "8px", alignItems: "center", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px", fontSize: "12.5px", color: "#dc2626" }}>
+          <div role="alert" style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px", fontSize: "12.5px", color: "#dc2626" }}>
             <AlertCircle size={14} /> {error}
+            {sessionRejected && <>
+              <a href="/login?next=%2Fsettings%2Fconnectors" target="_blank" rel="noopener noreferrer" style={{ ...btn(), textDecoration: "none" }}>Sign in again in a new tab</a>
+              <button onClick={() => load()} style={btn()}>Check sign-in</button>
+            </>}
           </div>
         )}
 
@@ -230,15 +251,16 @@ export default function ConnectorsPage() {
           <div style={{ background: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: "12px", padding: "18px 22px", display: "flex", flexDirection: "column", gap: "12px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <CheckCircle size={15} color="#059669" />
-              <span style={{ fontSize: "13px", fontWeight: 650, color: "#065f46" }}>"{newKey.name}" is ready</span>
+              <span style={{ fontSize: "13px", fontWeight: 650, color: "#065f46" }}>Credentials issued for "{newKey.name}"</span>
             </div>
             <p style={{ fontSize: "12.5px", color: "#065f46", margin: 0, lineHeight: 1.5 }}>
               <strong>Easiest:</strong> on the Tally PC, download the setup file and save it in the same folder as
               ClearbookConnector.exe, then run the exe. It connects by itself, with no key to type.
               Keep the file private; it contains the key.
             </p>
+            <p style={{ fontSize: "12.5px", color: "#065f46", margin: 0 }}>This confirms the key was issued. The PC status below confirms whether it is connected.</p>
             <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
-              <button onClick={() => downloadSetupFile(newKey.id).catch((e: any) => setError(e.message))} style={btn(true)}>
+              <button disabled={sessionRejected} onClick={() => downloadSetupFile(newKey.id, connectorFetch).catch((e: any) => setError(e.message))} style={btn(true)}>
                 <Download size={13} /> Download setup file
               </button>
             </div>
