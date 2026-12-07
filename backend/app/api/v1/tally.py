@@ -331,10 +331,16 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             if _k not in _entry_meta:
                 _entry_meta[_k] = _e
         ledger_xml = ""
-        party_name = ""
-        # For Purchase/Debit Note: party is the CR side (supplier payable)
-        # For Sales/Credit Note: party is the DR side (customer receivable)
-        _purchase_type = tally_vch_type.lower() in ("purchase", "debit note")
+        # Resolve the party before writing rows so an earlier expense or tax
+        # row cannot be mistaken for the party of a service invoice.
+        party_name = next((e.get("ledger_name", "") for e in entries if e.get("bill_ref")), "")
+        party_is_debit = tally_vch_type.lower() in ("sales", "debit note") if is_invoice_type else True
+        if not party_name:
+            party_name = next((e.get("ledger_name", "") for e in entries
+                               if bool(e.get("is_debit", True)) == party_is_debit), "")
+        # Invoice view imports native LedgerEntries. AllLedgerEntries is an
+        # export projection; using it here can leave service invoices empty.
+        ledger_tag = "LEDGERENTRIES.LIST" if is_invoice_type else "ALLLEDGERENTRIES.LIST"
         for (_ln, _is_dr, _ref_key, _cc_key), _ta in _consolidated.items():
             _idp = "Yes" if _is_dr else "No"
             _e = _entry_meta[(_ln, _is_dr, _ref_key, _cc_key)]
@@ -356,20 +362,12 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
               </COSTCENTREALLOCATIONS.LIST>
             </CATEGORYALLOCATIONS.LIST>""" if _cc else ""
             ledger_xml += f"""
-          <ALLLEDGERENTRIES.LIST>
+          <{ledger_tag}>
             <LEDGERNAME>{_xml_escape(_ln)}</LEDGERNAME>
             <ISDEEMEDPOSITIVE>{_idp}</ISDEEMEDPOSITIVE>
+            {('<ISPARTYLEDGER>' + ('Yes' if _ln == party_name else 'No') + '</ISPARTYLEDGER>') if is_invoice_type else ''}
             <AMOUNT>{_ta:.2f}</AMOUNT>{_bxml}{_cxml}
-          </ALLLEDGERENTRIES.LIST>"""
-            # The ledger carrying a bill reference is the party (correct for every note type)
-            if _br and not party_name:
-                party_name = _ln
-            # Party: CR side for Purchase/Debit Note; DR side for Sales/Credit Note
-            if not party_name:
-                if _purchase_type and not _is_dr:
-                    party_name = _ln
-                elif not _purchase_type and _is_dr:
-                    party_name = _ln
+          </{ledger_tag}>"""
         isinvoice_xml = "\n          <ISINVOICE>Yes</ISINVOICE>" if is_invoice_type else ""
         persistedview_xml = f"\n          <PERSISTEDVIEW>{obj_view}</PERSISTEDVIEW>" if is_invoice_type else ""
         party_xml = f"\n          <PARTYLEDGERNAME>{_xml_escape(party_name)}</PARTYLEDGERNAME>" if party_name else ""

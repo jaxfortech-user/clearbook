@@ -75,7 +75,8 @@ class TradingRequirementsTests(unittest.TestCase):
     def test_distinct_bill_and_cost_centre_allocations_are_not_collapsed(self):
         entries = [dict(ledger_name="Service Charges", amount=10, is_debit=True, cost_centre="A"), dict(ledger_name="Service Charges", amount=20, is_debit=True, cost_centre="B"), dict(ledger_name="Supplier", amount=10, is_debit=False, bill_ref="INV1"), dict(ledger_name="Supplier", amount=20, is_debit=False, bill_ref="INV2")]
         root = ET.fromstring(_build_voucher_xml("Test", "Purchase", date(2026, 4, 15), "", entries, invoice_subtype="accounting_invoice"))
-        self.assertEqual(len(root.findall(".//ALLLEDGERENTRIES.LIST")), 4)
+        self.assertEqual(len(root.findall(".//LEDGERENTRIES.LIST")), 4)
+        self.assertEqual(root.findall(".//ALLLEDGERENTRIES.LIST"), [])
         self.assertEqual({n.text for n in root.findall(".//BILLALLOCATIONS.LIST/NAME")}, {"INV1", "INV2"})
         self.assertEqual({n.text for n in root.findall(".//COSTCENTREALLOCATIONS.LIST/NAME")}, {"A", "B"})
 
