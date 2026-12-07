@@ -20,6 +20,8 @@ class StockLine(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
     ledger_name: str = Field(min_length=1, max_length=255)
     cost_centre: str | None = Field(default=None, max_length=255)
+    godown: str = Field(default="", max_length=255)
+    batch: str = Field(default="", max_length=255)
 
     @model_validator(mode="after")
     def reconcile(self):
@@ -32,8 +34,9 @@ class StockLine(BaseModel):
 def normalize_stock_items(stock_items, voucher_type):
     """Convert extracted/legacy stock rows to the strict Tally stock-line shape."""
     kind = str(voucher_type or "").casefold()
-    default_ledger = "Purchase Account" if kind == "purchase" else "Sales Account"
-    allowed = {"name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre"}
+    default_ledger = {"purchase":"Purchase Account","debit note":"Purchase Return",
+                      "credit note":"Sales Return"}.get(kind,"Sales Account")
+    allowed = {"name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre", "godown", "batch"}
     normalized = []
     for raw in stock_items or []:
         if not isinstance(raw, dict):
@@ -215,7 +218,7 @@ def verify_dispatch_readback(node, delivery_notes=None, receipt_notes=None):
     return True
 
 
-def verify_stock_readback(node, stock_items):
+def verify_stock_readback(node, stock_items, voucher_type=None):
     """Compare quantities/rates/units and every ledger/cost-centre allocation."""
     from collections import defaultdict
     expected, actual = defaultdict(lambda: [Decimal(0), Decimal(0)]), defaultdict(lambda: [Decimal(0), Decimal(0)])
@@ -243,6 +246,27 @@ def verify_stock_readback(node, stock_items):
                     actual_allocations[(name, ledger, (cc.findtext("NAME") or "").casefold())] += abs(Decimal(cc.findtext("AMOUNT") or "0"))
             else:
                 actual_allocations[(name, ledger, "")] += abs(Decimal(allocation.findtext("AMOUNT") or "0"))
+    if voucher_type and voucher_type.casefold() in ('credit note','debit note'):
+        expected_locations, actual_locations = defaultdict(lambda:[Decimal(0),Decimal(0)]), defaultdict(lambda:[Decimal(0),Decimal(0)])
+        for item in stock_items:
+            if not item.get('godown') or not item.get('batch'):
+                return False
+            key=(item['name'].casefold(),item['godown'].casefold(),item['batch'].casefold())
+            expected_locations[key][0]+=Decimal(str(item['quantity']))
+            expected_locations[key][1]+=Decimal(str(item['amount']))
+        for line in node.findall('.//ALLINVENTORYENTRIES.LIST'):
+            if (line.findtext('ISDEEMEDPOSITIVE') or '').casefold() != ('no' if voucher_type.casefold()=='debit note' else 'yes'):
+                return False
+            for batch in line.findall('BATCHALLOCATIONS.LIST'):
+                key=((line.findtext('STOCKITEMNAME') or '').casefold(),
+                     (batch.findtext('GODOWNNAME') or '').casefold(),(batch.findtext('BATCHNAME') or '').casefold())
+                qty=(batch.findtext('ACTUALQTY') or '').replace(',','').split(maxsplit=1)
+                if len(qty)!=2 or not batch.findtext('AMOUNT'):
+                    return False
+                actual_locations[key][0]+=abs(Decimal(qty[0]))
+                actual_locations[key][1]+=abs(Decimal(batch.findtext('AMOUNT')))
+        if expected_locations != actual_locations:
+            return False
     return (expected.keys() == actual.keys() and expected_allocations.keys() == actual_allocations.keys()
             and all(expected[k][0] == actual[k][0] and abs(expected[k][1] - actual[k][1]) <= Decimal("0.01") for k in expected)
             and all(abs(amount - actual_allocations[k]) <= Decimal("0.01") for k, amount in expected_allocations.items()))

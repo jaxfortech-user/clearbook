@@ -205,7 +205,8 @@ class NativeMappingTests(unittest.TestCase):
             entries=[dict(ledger_name='Party',amount=105,is_debit=not inward,bill_ref='ORIGINAL'),
                      dict(ledger_name=stock_ledger,amount=100,is_debit=inward),
                      dict(ledger_name='VAT',amount=5,is_debit=inward)]
-            item=dict(name='Returned item',quantity=10,unit_price=10,per='Pcs',amount=100,ledger_name=stock_ledger)
+            item=dict(name='Returned item',quantity=10,unit_price=10,per='Pcs',amount=100,ledger_name=stock_ledger,
+                      godown='Main Warehouse',batch='Primary Batch')
             node=ET.fromstring(_build_voucher_xml('Test',kind,date(2026,5,26),'Return',entries,stock_items=[item],invoice_subtype='item_invoice')).find('.//VOUCHER')
             inv=node.find('ALLINVENTORYENTRIES.LIST')
             self.assertEqual(inv.findtext('ISDEEMEDPOSITIVE'),'Yes' if inward else 'No')

@@ -408,9 +408,12 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         if key not in entry_meta:
             entry_meta[key] = entry
     ledger_xml = ""
-    party_ledger_name = ""
     # Purchases and customer returns bring stock in; sales and supplier returns send it out.
     _is_purchase_inv = tally_vch_type.lower() in ("purchase", "credit note")
+    party_ledger_name = next((e.get('ledger_name','') for e in entries if e.get('bill_ref')), '')
+    if not party_ledger_name:
+        party_ledger_name = next((e.get('ledger_name','') for e in entries
+                                  if bool(e.get('is_debit',True)) != _is_purchase_inv), '')
     _stock_ledger = {"purchase": "Purchase Account", "sales": "Sales Account",
                      "credit note": "Sales Returns", "debit note": "Purchase Returns"}.get(tally_vch_type.lower(), "Sales Account")
     allocated_stock_ledgers = {str(item.get("ledger_name") or _stock_ledger).casefold() for item in stock_items or []}
@@ -418,7 +421,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         # Item invoices post the stock ledger through the stock-item allocation, so skip the voucher-level line.
         if is_item_invoice and ledger_name.casefold() in allocated_stock_ledgers and is_debit == _is_purchase_inv:
             continue
-        _is_party_line = is_debit != _is_purchase_inv
+        _is_party_line = ledger_name == party_ledger_name
         is_deemed_positive = "Yes" if is_debit else "No"
         entry = entry_meta[(ledger_name, is_debit, ref_key, cc_key)]
         bill_ref = entry.get("bill_ref", "")
@@ -457,11 +460,6 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             {('<ISPARTYLEDGER>Yes</ISPARTYLEDGER>' if (is_item_invoice and _is_party_line) else '')}
             <AMOUNT>{tally_amount:.2f}</AMOUNT>{bill_xml}{cost_centre_xml}
           </{_ltag}>"""
-        if not party_ledger_name:
-            if tally_vch_type.lower() in ("purchase", "debit note") and not is_debit:
-                party_ledger_name = ledger_name
-            elif tally_vch_type.lower() not in ("purchase", "debit note") and is_debit:
-                party_ledger_name = ledger_name
 
     # Item Invoice XML — includes inventory allocation lines
     inventory_xml = ""
@@ -476,6 +474,17 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         rate = float(item.get("unit_price") or 0)
         amount = float(item.get("amount") or (qty * rate))
         item_cc = item.get("cost_centre") or ""
+        batch_xml = ""
+        if tally_vch_type.lower() in ('credit note','debit note') and (not item.get('godown') or not item.get('batch')):
+            raise ValueError('Physical returns require a verified warehouse and batch')
+        if item.get('godown'):
+            batch_xml = f"""<BATCHALLOCATIONS.LIST>
+              <GODOWNNAME>{_xml_escape(item['godown'])}</GODOWNNAME>
+              <BATCHNAME>{_xml_escape(item.get('batch') or 'Primary Batch')}</BATCHNAME>
+              <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
+              <ACTUALQTY>{qty:.6f} {per}</ACTUALQTY>
+              <BILLEDQTY>{qty:.6f} {per}</BILLEDQTY>
+            </BATCHALLOCATIONS.LIST>"""
         item_cc_xml = ""
         if item_cc:
             item_cc_xml = f"""
@@ -494,7 +503,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             <RATE>{rate:.6f}/{per}</RATE>
             <AMOUNT>{_inv_sign}{amount:.2f}</AMOUNT>
             <ACTUALQTY>{qty:.6f} {per}</ACTUALQTY>
-            <BILLEDQTY>{qty:.6f} {per}</BILLEDQTY>
+            <BILLEDQTY>{qty:.6f} {per}</BILLEDQTY>{batch_xml}
             <ACCOUNTINGALLOCATIONS.LIST>
               <LEDGERNAME>{_xml_escape(item.get('ledger_name') or _stock_ledger)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>{_inv_deemed}</ISDEEMEDPOSITIVE>

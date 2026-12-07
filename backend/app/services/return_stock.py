@@ -1,0 +1,89 @@
+"""Prepare single-date physical returns from the original invoice and source note."""
+import re
+from decimal import Decimal
+from sqlalchemy import select
+from fastapi import HTTPException
+from app.models.document import Document
+from app.models.voucher import Voucher
+from app.services.credit_note_reference import normalize_credit_reference
+from app.services.trading_details import normalize_stock_items, StockLine
+
+
+def item_key(value):
+    text = re.sub(r'^\s*[A-Z0-9_-]+\s+/\s+', '', str(value or ''), flags=re.I)
+    return re.sub(r'[^a-z0-9]', '', text.casefold())
+
+
+def unit_key(value):
+    value = str(value or '').strip().casefold()
+    return {'pieces':'pcs','piece':'pcs','nos':'pcs','metres':'metre','meter':'metre'}.get(value,value)
+
+
+async def prepare_return_stock(db, doc, stock, voucher_type):
+    if not stock or voucher_type not in ('Debit Note','Credit Note'):
+        return stock
+    data = doc.extracted_data or {}
+    ref = data.get('reference_invoice_number')
+    kind = 'Purchase' if voucher_type == 'Debit Note' else 'Sales'
+    originals = (await db.execute(select(Voucher).where(
+        Voucher.tenant_id == doc.tenant_id, Voucher.client_id == doc.client_id,
+        Voucher.bill_ref == ref, Voucher.voucher_type == kind,
+        Voucher.status.in_(['synced_to_tally','posted_to_tally']),
+    ))).scalars().all()
+    if len(originals) != 1:
+        raise HTTPException(422,'A physical return needs one verified original invoice for this company')
+    original = originals[0]
+    party = data.get('vendor_name' if voucher_type == 'Debit Note' else 'buyer_name')
+    if item_key(original.party_name) != item_key(party):
+        raise HTTPException(422,'The original invoice belongs to a different return party')
+    references = set(re.findall(r'\bPhysical\s+return\s+reference\s*[:#]?\s*([A-Z0-9][A-Z0-9/_-]*\d[A-Z0-9/_-]*)',
+                                data.get('source_text') or '', re.I))
+    if len(references) != 1:
+        raise HTTPException(422,'A physical return needs one explicit supporting return note reference')
+    number = next(iter(references))
+    docs = (await db.execute(select(Document).where(
+        Document.tenant_id == doc.tenant_id, Document.client_id == doc.client_id,
+        Document.status.in_(['extracted','needs_review','voucher_created']),
+    ))).scalars().all()
+    matches = [row for row in docs if str((row.extracted_data or {}).get('document_number') or
+               (row.extracted_data or {}).get('invoice_number') or '').casefold() == number.casefold()]
+    if len(matches) != 1:
+        raise HTTPException(422,f'Upload one supporting return note {number} before preparing the physical return')
+    note = matches[0].extracted_data or {}
+    source = note.get('source_text') or ''
+    heading = 'Supplier goods return note' if voucher_type == 'Debit Note' else 'Customer goods return note'
+    if not re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M):
+        raise HTTPException(422,'The supporting return note has a different movement direction')
+    note_ref = normalize_credit_reference({**note,'document_type':'credit_note'})
+    if note_ref.get('credit_reference_review') or str(note_ref.get('reference_invoice_number') or '').casefold() != str(ref or '').casefold():
+        raise HTTPException(422,'The return note does not reference the same original invoice')
+    day = data.get('document_date') or data.get('invoice_date')
+    if (note.get('document_date') or note.get('invoice_date')) != day:
+        raise HTTPException(422,'Different return and credit dates need separate reviewed stock movements')
+    movement = r'Out\s+of' if voucher_type == 'Debit Note' else r'Into'
+    godowns = set(re.findall(r'\b'+movement+r'\s+([^;\r\n]+)',source,re.I))
+    batches = set(re.findall(r'\bBatch\s*:\s*([^.;\r\n]+)',source,re.I))
+    if len(godowns) != 1 or len(batches) != 1:
+        raise HTTPException(422,'The supporting return note needs an unambiguous warehouse and batch')
+    godown,batch = next(iter(godowns)).strip(), next(iter(batches)).strip()
+    original_stock = normalize_stock_items(original.stock_items,original.voucher_type)
+    note_lines = note.get('line_items') or []
+    result,used = [],set()
+    for row in stock:
+        key = item_key(row.get('name'))
+        prior = [item for item in original_stock if item_key(item.get('name')) == key]
+        lines = [item for item in note_lines if item_key(item.get('description') or item.get('name')) == key]
+        if key in used or len(prior) != 1 or len(lines) != 1:
+            raise HTTPException(422,'Return items must uniquely match the original invoice and supporting return note')
+        used.add(key)
+        line,old = lines[0],prior[0]
+        if (Decimal(str(line.get('quantity') or 0)) != Decimal(str(row['quantity'])) or
+            Decimal(str(row['quantity'])) > Decimal(str(old['quantity'])) or
+            unit_key(line.get('unit') or line.get('per')) != unit_key(row.get('per') or row.get('unit')) or
+            unit_key(old.get('per')) != unit_key(row.get('per') or row.get('unit'))):
+            raise HTTPException(422,'Return quantity or unit differs from the supporting note or original invoice')
+        result.append(StockLine.model_validate({**row,'name':old['name'],'per':old['per'],
+            'godown':godown,'batch':batch}).model_dump(mode='json'))
+    if len(used) != len(note_lines):
+        raise HTTPException(422,'The supporting return note contains unmatched stock lines')
+    return result

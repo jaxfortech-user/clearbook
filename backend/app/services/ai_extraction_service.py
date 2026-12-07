@@ -675,7 +675,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
             "narration": narration,
             "currency": currency,
             "total_amount": total,
-            "stock_items": [],
+            "stock_items": stock_items,
             "entries": [
                 {"ledger_name": buyer, "is_debit": False, "amount": round(total, 2), "notes": "Reduce customer receivable"},
                 {"ledger_name": "Sales Return", "is_debit": True, "amount": round(subtotal, 2), "notes": "Sales return"},
@@ -689,11 +689,11 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         if own and vendor.strip().lower() == own:
             return {
                 "voucher_type": "Credit Note",
-                "invoice_subtype": "accounting_invoice",
+                "invoice_subtype": invoice_subtype,
                 "narration": narration,
                 "currency": currency,
                 "total_amount": total,
-                "stock_items": [],
+                "stock_items": stock_items,
                 "entries": [
                     {"ledger_name": buyer, "is_debit": False, "amount": round(total, 2), "notes": "Reduce customer receivable"},
                     {"ledger_name": "Sales Return", "is_debit": True, "amount": round(subtotal, 2), "notes": "Sales return"},
@@ -706,7 +706,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
             "narration": narration,
             "currency": currency,
             "total_amount": total,
-            "stock_items": [],
+            "stock_items": stock_items,
             "entries": [
                 {"ledger_name": vendor, "is_debit": True, "amount": round(total, 2), "notes": "Reduce supplier payable"},
                 {"ledger_name": "Purchase Return", "is_debit": False, "amount": round(subtotal, 2), "notes": "Return"},

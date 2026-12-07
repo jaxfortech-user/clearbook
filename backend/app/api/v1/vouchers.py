@@ -27,7 +27,7 @@ from app.models.client import Client
 from app.models.document import Document
 from app.models.user import User
 from app.services.audit_service import log as audit_log
-from app.services.trading_details import TradingDetails, DeliveryNote, normalize_delivery_notes, normalize_receipt_notes, normalize_stock_items, validate_note_direction, linked_note_plan
+from app.services.trading_details import TradingDetails, StockLine, DeliveryNote, normalize_delivery_notes, normalize_receipt_notes, normalize_stock_items, validate_note_direction, linked_note_plan
 
 logger = logging.getLogger(__name__)
 POSTING_STALE_AFTER = timedelta(minutes=5)
@@ -444,6 +444,48 @@ async def tally_inventory(voucher_id: str, db: AsyncSession = Depends(get_db), u
                 "client_id": client.id, "voucher_id": voucher.id}
     except Exception as exc:
         raise HTTPException(503, f"Could not sync inventory masters from Tally: {exc}")
+
+
+@router.post("/{voucher_id}/restore-return-stock")
+async def restore_return_stock(voucher_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    query = select(Voucher).where(Voucher.id == voucher_id)
+    tid = tenant_filter(user)
+    if tid: query = query.where(Voucher.tenant_id == tid)
+    v = (await db.execute(query.with_for_update())).scalar_one_or_none()
+    if not v: raise HTTPException(404,'Voucher not found')
+    if v.status != 'draft' or v.voucher_type not in ('Debit Note','Credit Note') or v.tally_linked_posting:
+        raise HTTPException(409,'Only an unposted return draft can recover source stock lines')
+    if v.stock_items:
+        return _voucher_to_dict(v)
+    source = (await db.execute(select(Document).where(Document.id == v.document_id,
+        Document.client_id == v.client_id,Document.tenant_id == v.tenant_id))).scalar_one_or_none()
+    client = (await db.execute(select(Client).where(Client.id == v.client_id,
+        Client.tenant_id == v.tenant_id))).scalar_one_or_none()
+    if not source or not client: raise HTTPException(422,'The return source and company must be available')
+    from app.api.v1.documents import _apply_declared_side
+    from app.services.ai_extraction_service import suggest_voucher_entries
+    from app.services.return_stock import prepare_return_stock
+    suggestion = suggest_voucher_entries(_apply_declared_side(source,client),own_company=client.tally_company or client.name)
+    def financial(rows):
+        values = {}
+        for row in rows or []:
+            key = (str(row.get('ledger_name') or '').strip().casefold(),bool(row.get('is_debit')))
+            values[key] = values.get(key,Decimal(0))+Decimal(str(row.get('amount') or 0))
+        return values
+    if (suggestion.get('voucher_type') != v.voucher_type or
+        financial(suggestion.get('entries')) != financial(v.ledger_entries) or
+        Decimal(str(suggestion.get('total_amount'))) != Decimal(str(v.amount)) or
+        source.extracted_data.get('reference_invoice_number') != v.reference_invoice):
+        raise HTTPException(409,'The draft financial details differ from its source. Review them before restoring return stock')
+    rows = normalize_stock_items(suggestion.get('stock_items'),v.voucher_type)
+    if not rows: raise HTTPException(422,'The source contains no physical return items')
+    v.stock_items = await prepare_return_stock(db,source,rows,v.voucher_type)
+    v.invoice_subtype='item_invoice'
+    v.updated_at=datetime.utcnow()
+    await audit_log(db,'voucher',v.id,'return_stock_restored',client_id=v.client_id,tenant_id=v.tenant_id,
+                    actor=user.email,details={'source_document_id':source.id,'stock_items':v.stock_items})
+    await db.commit()
+    return _voucher_to_dict(v)
 
 
 @router.post("/{voucher_id}/tally-inventory/resolve")
@@ -1225,6 +1267,19 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
                 elif inventory_key(master["unit"]) != inventory_key(item["per"]):
                     errors.append(f"Resolve the unit for {item['name']} in company Tally Setup")
             if errors: raise ValueError("; ".join(errors))
+            if (v.voucher_type or '').lower() in ('credit note','debit note'):
+                from app.services.linked_tally import inventory_key
+                for item in stock_items:
+                    if inventory_key(item.get('godown')) not in {inventory_key(g) for g in catalog['godowns']}:
+                        raise ValueError('Choose a verified warehouse for every return item')
+                    master = masters[inventory_key(item['name'])]
+                    if not item.get('batch') or (master['batchwise'] and inventory_key(item['batch']) not in
+                            {inventory_key(b) for b in catalog['batches'].get(item['name'],[])}):
+                        raise ValueError('Choose a verified batch for every return item')
+                if (v.voucher_type or '').lower() == 'debit note':
+                    issues = await gateway.availability_issues([{'number':v.bill_ref or str(v.id),
+                        'voucher_type':'Delivery Note','details':{'date':v.voucher_date.isoformat()},'items':stock_items}])
+                    if issues: raise ValueError('; '.join(issue['message'] for issue in issues))
             if (v.voucher_type or "").lower() in ("sales", "debit note"):
                 balances = await gateway.stock(stock_items)
                 for item in stock_items:
@@ -1446,7 +1501,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
             checks["invoice_mode"] = (child_text(node, "ISINVOICE").lower() == "yes") == expects_invoice
         if stock_items:
             from app.services.trading_details import verify_stock_readback
-            checks["stock_quantities_rates_units_allocations"] = verify_stock_readback(node, stock_items)
+            checks["stock_quantities_rates_units_allocations"] = verify_stock_readback(node, stock_items, voucher_type=voucher_type)
         if delivery_notes or receipt_notes:
             from app.services.trading_details import verify_dispatch_readback
             checks["delivery_receipt_references_and_transport"] = verify_dispatch_readback(node, delivery_notes, receipt_notes)
@@ -1966,6 +2021,20 @@ async def _check_credit_note_reference(db, v):
     ref = (getattr(v, "reference_invoice", None) or "").strip()
     if not ref:
         return "A credit note needs the original invoice number before it can be approved."
+    if getattr(v,'document_id',None):
+        source = (await db.execute(select(Document).where(Document.id==v.document_id,
+            Document.client_id==v.client_id,Document.tenant_id==v.tenant_id))).scalar_one_or_none()
+        if source and (source.extracted_data or {}).get('invoice_subtype')=='item_invoice' and not v.stock_items:
+            return 'This source is a physical return. Restore its stock lines before approval.'
+        if source and v.stock_items:
+            from app.services.return_stock import prepare_return_stock
+            try:
+                proved=await prepare_return_stock(db,source,normalize_stock_items(v.stock_items,v.voucher_type),v.voucher_type)
+                current=[StockLine.model_validate(row).model_dump(mode='json') for row in normalize_stock_items(v.stock_items,v.voucher_type)]
+                if proved != current:
+                    return 'Return stock locations differ from the supporting note. Review the source movement.'
+            except (ValueError,HTTPException) as exc:
+                return str(getattr(exc,'detail',exc))
     orig_type = "sales" if vt == "credit note" else "purchase"
     orig = (await db.execute(select(Voucher).where(
         Voucher.client_id == v.client_id,
@@ -1986,6 +2055,22 @@ async def _check_credit_note_reference(db, v):
     left = float(orig.amount or 0) - float(prior)
     if float(v.amount or 0) > left + 0.005:
         return (f"This note is {float(v.amount):,.2f} but only {left:,.2f} is still open on invoice {ref}.")
+    if getattr(v,'stock_items',None):
+        from app.services.return_stock import item_key,unit_key
+        original_qty={}
+        for row in normalize_stock_items(orig.stock_items,orig.voucher_type):
+            key=(item_key(row['name']),unit_key(row['per']))
+            original_qty[key]=original_qty.get(key,Decimal(0))+Decimal(str(row['quantity']))
+        requested={}
+        others=(await db.execute(select(Voucher).where(Voucher.tenant_id==v.tenant_id,
+            Voucher.client_id==v.client_id,Voucher.reference_invoice==ref,Voucher.voucher_type==v.voucher_type,
+            Voucher.id!=v.id,Voucher.status.notin_(['rejected','voided'])))).scalars().all()
+        for note in [*others,v]:
+            for row in normalize_stock_items(note.stock_items,note.voucher_type):
+                key=(item_key(row['name']),unit_key(row['per']))
+                requested[key]=requested.get(key,Decimal(0))+Decimal(str(row['quantity']))
+        if any(qty>original_qty.get(key,Decimal(0)) for key,qty in requested.items()):
+            return 'Return quantities, including other notes, exceed the original invoice quantity.'
     return None
 
 

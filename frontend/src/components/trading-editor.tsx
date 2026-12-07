@@ -4,7 +4,7 @@ import { uploadDocument } from "@/lib/api";
 import { MissingVoucherLedgers } from "@/components/missing-voucher-ledgers";
 import { VoucherPartyGroupReview } from "@/components/voucher-party-group-review";
 
-type Stock = { name: string; quantity: string; unit_price: string; per: string; amount: string; ledger_name: string; cost_centre: string };
+type Stock = { name: string; quantity: string; unit_price: string; per: string; amount: string; ledger_name: string; cost_centre: string; godown: string; batch: string };
 type Allocation = { stock_line_index: number; quantity: string; godown: string; batch: string };
 const emptyDispatchFields = { delivery_note_no: "", date: "", dispatch_doc_no: "", dispatched_through: "", destination: "", carrier_name: "", bill_of_lading_no: "", bill_of_lading_date: "", motor_vehicle_no: "", consignee_name: "", consignee_address: "", consignee_state: "", consignee_country: "", notes: "" };
 type Dispatch = typeof emptyDispatchFields & { allocations: Allocation[] };
@@ -27,6 +27,25 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   const autoAllocationAttemptedFor = useRef<string | null>(null);
   const autoInventoryAttemptedFor = useRef<string | null>(null);
   const purchase = (voucher.voucher_type || "").toLowerCase() === "purchase";
+  const isReturn = ["credit note", "debit note"].includes((voucher.voucher_type || "").toLowerCase());
+  const returnRestoreAttempted = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isReturn || voucher.invoice_subtype !== "item_invoice" || voucher.stock_items?.length ||
+        (voucher.raw_status || voucher.status) !== "draft" || returnRestoreAttempted.current === voucher.id) return;
+    returnRestoreAttempted.current = voucher.id;
+    setInventoryBusy(true); setError("");
+    void (async () => {
+      try {
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/restore-return-stock`, {
+          method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` },
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not recover return stock from its source");
+        onSaved(result);
+      } catch (e) { setError(inventoryErrorMessage(e)); }
+      finally { setInventoryBusy(false); }
+    })();
+  }, [isReturn, voucher.id, voucher.updated_at, voucher.invoice_subtype, voucher.stock_items, voucher.raw_status, voucher.status, onSaved]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [dirty, setDirty] = useState(false);
   useEffect(() => { onDirtyChange(dirty || busy); }, [dirty, busy, onDirtyChange]);
   useEffect(() => { if (dirty) setPlan(null); }, [dirty]);
@@ -34,7 +53,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     if (dirty) return;
     setAmount(String(voucher.amount ?? voucher.total_amount ?? "")); setTaxAmount(String(voucher.tax_amount ?? 0));
     setMode(voucher.invoice_subtype || "accounting_invoice"); setAddress(voucher.party_address || "");
-    setStock((voucher.stock_items || []).map((s: any) => ({ name: s.name || "", quantity: String(s.quantity ?? ""), unit_price: String(s.unit_price ?? ""), per: s.per || s.unit || "", amount: String(s.amount ?? ""), ledger_name: s.ledger_name || (voucher.voucher_type?.toLowerCase() === "purchase" ? "Purchase Account" : "Sales Account"), cost_centre: s.cost_centre || "" })));
+    setStock((voucher.stock_items || []).map((s: any) => ({ name: s.name || "", quantity: String(s.quantity ?? ""), unit_price: String(s.unit_price ?? ""), per: s.per || s.unit || "", amount: String(s.amount ?? ""), ledger_name: s.ledger_name || (voucher.voucher_type?.toLowerCase() === "purchase" ? "Purchase Account" : "Sales Account"), cost_centre: s.cost_centre || "", godown: s.godown || "", batch: s.batch || "" })));
     const notes = purchase ? (voucher.receipt_notes?.length ? voucher.receipt_notes : voucher.delivery_notes) : voucher.delivery_notes;
     const normalizedNotes = (notes || []).map((d: any) => ({ ...Object.fromEntries(Object.keys(emptyDispatchFields).map(k => [k, d[k] || ""])), delivery_note_no: d.receipt_note_no || d.delivery_note_no || d.number || "", allocations: (d.allocations || []).map((a: any) => ({ ...a, quantity: String(a.quantity) })) }));
     setLogisticsMode(voucher.logistics_mode || "references_only");
@@ -108,7 +127,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     void fillDeliveryQuantities();
   }, [voucher.id, voucher.voucher_type, voucher.invoice_subtype, voucher.delivery_notes, voucher.raw_status, voucher.status, voucher.tally_linked_posting, fillDeliveryQuantities]);
   useEffect(() => {
-    if (mode !== "item_invoice" || autoInventoryAttemptedFor.current === voucher.id ||
+    if (mode !== "item_invoice" || !voucher.stock_items?.length || autoInventoryAttemptedFor.current === voucher.id ||
         !["draft", "pending_approval"].includes(voucher.raw_status || voucher.status)) return;
     autoInventoryAttemptedFor.current = voucher.id;
     void (async () => {
@@ -122,7 +141,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       } catch (e) { setError(inventoryErrorMessage(e)); }
       finally { setInventoryBusy(false); }
     })();
-  }, [voucher.id, mode, logisticsMode, voucher.raw_status, voucher.status]);
+  }, [voucher.id, mode, logisticsMode, voucher.raw_status, voucher.status, voucher.stock_items]);
   if (!["sales", "purchase", "credit note", "debit note"].includes((voucher.voucher_type || "").toLowerCase())) return null;
   const editable = ["draft", "pending_approval"].includes(voucher.raw_status || voucher.status);
   const supportingNotesMatched = !purchase && mode === "item_invoice" && dispatch.length > 0 &&
@@ -218,21 +237,21 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
         <div style={{ margin: "22px 0 10px" }}><h3 style={{ margin: 0 }}>Stock lines</h3><p style={{ margin: "4px 0", color: "#6b7280" }}>Check item, quantity, rate and ledger against the invoice.</p></div>
         <div style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
           <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}>
-            <thead><tr>{["Item", "Quantity", "Rate", "Per / unit", "Amount", "Ledger", "Cost centre", ""].map((label, index) => <th key={index} style={{ textAlign: "left", padding: 8, color: "#6b7280", fontSize: 12 }}>{label}</th>)}</tr></thead>
+            <thead><tr>{["Item", "Quantity", "Rate", "Per / unit", "Amount", "Ledger", "Cost centre", ...(isReturn ? ["Warehouse", "Batch"] : []), ""].map((label, index) => <th key={index} style={{ textAlign: "left", padding: 8, color: "#6b7280", fontSize: 12 }}>{label}</th>)}</tr></thead>
             <tbody>{stock.map((s, i) => {
               const itemMap = tallyInventory?.mappings?.stock_items?.[inventoryMappingKey(s.name)];
               const exactItem = tallyInventory?.stock_items?.find((row: any) => inventoryMappingKey(row.name) === inventoryMappingKey(s.name));
               const selectedItem = (typeof itemMap === "string" ? itemMap : itemMap?.name) || exactItem?.name || s.name;
-              return <tr key={i}>{(["name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre"] as const).map(k => <td key={k} style={{ padding: 4 }}>
+              return <tr key={i}>{(["name", "quantity", "unit_price", "per", "amount", "ledger_name", "cost_centre", ...(isReturn ? ["godown", "batch"] : [])] as (keyof Stock)[]).map(k => <td key={k} style={{ padding: 4 }}>
                 {k === "name" && tallyInventory ? <input aria-label={`Tally stock item row ${i + 1}`} style={input} value={selectedItem} readOnly title="Use the Inventory matching section above to confirm a Tally item" /> : <input aria-label={`${k} row ${i + 1}`} style={input} type={["quantity", "unit_price", "amount"].includes(k) ? "number" : "text"} step={k === "amount" ? ".01" : ".000001"} min={0} value={s[k]} onChange={e => setStock(stock.map((row, n) => n === i ? { ...row, [k]: e.target.value } : row))} />}
               </td>)}<td><button type="button" style={dangerButton} onClick={() => { setStock(stock.filter((_, n) => n !== i)); setDispatch(dispatch.map(d => ({ ...d, allocations: d.allocations.filter(a => a.stock_line_index !== i).map(a => ({ ...a, stock_line_index: a.stock_line_index > i ? a.stock_line_index - 1 : a.stock_line_index })) }))); setDirty(true); }}>Remove</button></td></tr>;
             })}</tbody>
           </table>
         </div>
-        <button type="button" style={button} onClick={() => { setStock([...stock, { name: "", quantity: "", unit_price: "", per: "", amount: "", ledger_name: "", cost_centre: "" }]); setDirty(true); }}>Add stock line</button>
+        <button type="button" style={button} onClick={() => { setStock([...stock, { name: "", quantity: "", unit_price: "", per: "", amount: "", ledger_name: "", cost_centre: "", godown: "", batch: "" }]); setDirty(true); }}>Add stock line</button>
       </>}
-      <div style={{ margin: "24px 0 12px", paddingTop: 18, borderTop: "1px solid #e5e7eb" }}><h3 style={{ margin: 0 }}>{purchase ? "Purchase receipt details" : "Sales delivery details"}</h3><p style={{ color: "#6b7280", margin: "5px 0 12px" }}>Review the movement dates, references and dispatch information from the source documents.</p></div>
-      <label style={{ display: "block", maxWidth: 520, fontWeight: 600, color: "#374151" }}>Tally note workflow<select style={input} value={logisticsMode} onChange={e => { setLogisticsMode(e.target.value); setDirty(true); }}><option value="references_only">Invoice references only (no stock movement)</option><option value="linked_notes">Separate linked Tally stock notes (stock movement)</option></select></label>
+      <div style={{ margin: "24px 0 12px", paddingTop: 18, borderTop: "1px solid #e5e7eb" }}><h3 style={{ margin: 0 }}>{isReturn ? "Return stock details" : purchase ? "Purchase receipt details" : "Sales delivery details"}</h3><p style={{ color: "#6b7280", margin: "5px 0 12px" }}>{isReturn ? "The return note is supporting evidence. This debit or credit note records the physical stock movement once, using the warehouse and batch shown above." : "Review the movement dates, references and dispatch information from the source documents."}</p></div>
+      {!isReturn && <label style={{ display: "block", maxWidth: 520, fontWeight: 600, color: "#374151" }}>Tally note workflow<select style={input} value={logisticsMode} onChange={e => { setLogisticsMode(e.target.value); setDirty(true); }}><option value="references_only">Invoice references only (no stock movement)</option><option value="linked_notes">Separate linked Tally stock notes (stock movement)</option></select></label>}
       {mode === "item_invoice" && <div style={{ marginTop: 12, padding: 12, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8 }}><button type="button" style={button} disabled={!editable || inventoryBusy || busy} onClick={() => void loadTallyInventory()}>{inventoryBusy ? "Syncing Tally inventory…" : tallyInventory ? "Refresh Tally inventory" : "Sync Tally inventory"}</button>{tallyInventory && <p role="status" style={{ margin: "8px 0 0", color: "#475569" }}>Connected company: {tallyInventory.company} · {tallyInventory.godowns.length} godowns · {tallyInventory.stock_items.length} stock items · Synced {new Date(tallyInventory.synced_at).toLocaleString()}</p>}{tallyInventory?.master_warnings?.map((warning: string) => <p key={warning} role="status" style={{ margin: "8px 0 0", color: "#9a3412" }}>{warning} Some inventory matches may be unavailable until Tally returns this master list.</p>)}<p style={{ margin: "6px 0 0", color: "#64748b", lineHeight: 1.45 }}>Clearbook reads the live company masters. Confirmed name mappings are saved for this Tally company only.</p></div>}
       {mode === "item_invoice" && tallyInventory && <div style={{ marginTop: 14, padding: 14, border: "1px solid #dbeafe", borderRadius: 9, background: "#f8fbff" }}>
         <h3 style={{ margin: "0 0 5px", color: "#1e3a8a" }}>Inventory matching</h3><p><a href={`/settings/tally?clientId=${voucher.client_id}`}>Open company Tally setup to review all missing items together</a></p>
@@ -273,7 +292,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       </div>}
       {logisticsMode === "linked_notes" && dispatch.length > 1 && dispatch.every(d => d.allocations.length > 0) && <p style={{ padding: 12, borderRadius: 8, background: "#eff6ff", color: "#1d4ed8", lineHeight: 1.5 }}>Delivery quantities were filled from matching source notes. Review the movement quantities and dispatch details before saving.</p>}
       {mode === "item_invoice" && !purchase && dispatch.length === 1 && dispatch.every(d => d.allocations.length === 0) && <div style={{ marginTop: 12 }}><button type="button" style={primaryButton} disabled={!editable || dirty || allocating || busy} onClick={() => void fillDeliveryQuantities()}>{allocating ? "Finding source notes…" : "Match uploaded delivery note"}</button><p role="status" style={{ color: allocationMessage.startsWith("Delivery quantities") ? "#166534" : "#6b7280", lineHeight: 1.5, margin: "8px 0" }}>{allocationMessage || "Clearbook reads the uploaded delivery note and fills its quantities, godown and batch. It will stop if source details are missing or totals do not match."}</p></div>}
-      <p style={{ color: "#6b7280", lineHeight: 1.5 }}>{logisticsMode === "linked_notes" ? "Each delivery or receipt will be posted and checked in Tally before the invoice. Review the source-matched quantities and godown for each movement; Clearbook will prevent the invoice from moving stock a second time." : "Choose this only when the document contains references without separate stock movements. Multiple deliveries require linked notes."}</p>
+      {!isReturn && <p style={{ color: "#6b7280", lineHeight: 1.5 }}>{logisticsMode === "linked_notes" ? "Each delivery or receipt will be posted and checked in Tally before the invoice. Review the source-matched quantities and godown for each movement; Clearbook will prevent the invoice from moving stock a second time." : "Choose this only when the document contains references without separate stock movements. Multiple deliveries require linked notes."}</p>}
       <div style={{ display: "grid", gap: 12 }}>{dispatch.map((d, i) => <details key={i} open={dispatch.length === 1} style={{ border: "1px solid #e5e7eb", borderRadius: 9, padding: "12px 14px", background: "#fff" }}><summary style={{ cursor: "pointer", fontWeight: 700, color: "#374151" }}>{purchase ? "Receipt" : "Delivery"} {i + 1}{d.delivery_note_no ? ` · ${d.delivery_note_no}` : ""}{d.date ? ` · ${d.date}` : ""}</summary><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 190px),1fr))", gap: 12, marginTop: 14 }}>{(Object.keys(emptyDispatchFields) as (keyof typeof emptyDispatchFields)[]).map(k => <label key={k} style={{ display: "block", fontWeight: 500, color: "#4b5563" }}>{dispatchLabels[k]}<input style={input} type={k === "date" || k === "bill_of_lading_date" ? "date" : "text"} value={d[k] || ""} onChange={e => setDispatch(dispatch.map((r, n) => n === i ? { ...r, [k]: e.target.value } : r))} /></label>)}</div>
         {logisticsMode === "linked_notes" && <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid #eef0f3" }}><h4 style={{ margin: "0 0 10px" }}>Stock in this movement</h4>{d.allocations.map((a, j) => <div key={j} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 170px),1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
           <label>Invoice line<select style={input} value={a.stock_line_index} onChange={e => { setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: r.allocations.map((x, k) => k === j ? { ...x, stock_line_index: Number(e.target.value) } : x) } : r)); setDirty(true); }} >{stock.map((s, n) => <option key={n} value={n}>{n + 1}. {s.name} ({s.quantity} {s.per})</option>)}</select></label>
@@ -281,7 +300,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
           <button type="button" style={dangerButton} onClick={() => { setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: r.allocations.filter((_, m) => m !== j) } : r)); setDirty(true); }}>Remove allocation</button>
         </div>)}<button type="button" style={button} disabled={!stock.length} onClick={() => { setDispatch(dispatch.map((r, n) => n === i ? { ...r, allocations: [...r.allocations, { stock_line_index: 0, quantity: "", godown: "", batch: "" }] } : r)); setDirty(true); }}>Allocate stock line</button></div>}
         <div style={{ marginTop: 14 }}><button type="button" style={dangerButton} onClick={() => { setDispatch(dispatch.filter((_, n) => n !== i)); setDirty(true); }}>Remove note</button></div></details>)}</div>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}><button type="button" style={button} onClick={() => { setDispatch([...dispatch, { ...emptyDispatch, allocations: [] }]); setDirty(true); }}>Add {purchase ? "receipt" : "delivery"} note</button><button type="button" style={dirty ? primaryButton : { ...primaryButton, background: "#e5e7eb", borderColor: "#e5e7eb", color: "#6b7280", cursor: "default" }} disabled={!dirty || busy} title={dirty ? "Save your invoice detail changes" : "These invoice details are already saved"} onClick={save}>{busy ? "Saving…" : dirty ? "Save invoice details" : "Invoice details saved"}</button></div>{dirty && <p role="status" style={{ color: "#b45309", marginTop: 10 }}>Unsaved changes. Save before approval.</p>}
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>{!isReturn && <button type="button" style={button} onClick={() => { setDispatch([...dispatch, { ...emptyDispatch, allocations: [] }]); setDirty(true); }}>Add {purchase ? "receipt" : "delivery"} note</button>}<button type="button" style={dirty ? primaryButton : { ...primaryButton, background: "#e5e7eb", borderColor: "#e5e7eb", color: "#6b7280", cursor: "default" }} disabled={!dirty || busy} title={dirty ? "Save your invoice detail changes" : "These invoice details are already saved"} onClick={save}>{busy ? "Saving…" : dirty ? "Save invoice details" : "Invoice details saved"}</button></div>{dirty && <p role="status" style={{ color: "#b45309", marginTop: 10 }}>Unsaved changes. Save before approval.</p>}
     </fieldset>
     {logisticsMode === "linked_notes" && <>
       <button type="button" style={{ ...button, marginTop: 14 }} disabled={dirty || busy} onClick={checkSavedPlan}>Check Tally &amp; review saved plan</button>

@@ -798,6 +798,12 @@ async def create_voucher_from_document(
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
+    if suggestion.get('voucher_type') in ('Credit Note','Debit Note') and suggestion.get('stock_items'):
+        from app.services.return_stock import prepare_return_stock
+        from app.services.trading_details import normalize_stock_items
+        suggestion['stock_items'] = await prepare_return_stock(db, doc,
+            normalize_stock_items(suggestion['stock_items'],suggestion['voucher_type']),suggestion['voucher_type'])
+
     # Auto-create any missing ledgers in the tenant's master
     tid = tenant_filter(user) or "system"
     await _ensure_ledgers(db, tid, suggestion.get("entries", []))
