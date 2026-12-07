@@ -1334,7 +1334,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
         <SVTODATE>{window_to.strftime("%Y%m%d")}</SVTODATE>
       </STATICVARIABLES>
       <TDL><TDLMESSAGE><COLLECTION NAME="CBVoucherReadback"><TYPE>Voucher</TYPE>
-      <FETCH>GUID,RemoteID,MasterID,VoucherNumber,VoucherTypeName,Date,Narration,IsInvoice,AllLedgerEntries.*,LedgerEntries.*,AllInventoryEntries.*,InventoryEntries.*,InvoiceDelNotes.*</FETCH>
+      <FETCH>*,AllLedgerEntries.*,LedgerEntries.*,AllInventoryEntries.*,AllInventoryEntries.AccountingAllocations.*,AllInventoryEntries.BatchAllocations.*,InvoiceDelNotes.*</FETCH>
       </COLLECTION></TDLMESSAGE></TDL>
   </DESC></BODY>
 </ENVELOPE>"""
@@ -1385,16 +1385,48 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
         actual: dict[str, float] = {}
         actual_signed: dict[str, float] = {}
         actual_refs = set()
-        for entry in node.iter():
-            tag = entry.tag.upper()
-            if tag.endswith("ALLLEDGERENTRIES.LIST") or tag.endswith("LEDGERENTRIES.LIST") or tag.endswith("ACCOUNTINGALLOCATIONS.LIST"):
+        # Native exports may include original rows AND their combined projection.
+        # Select one financial representation; require any second view to agree.
+        from collections import Counter
+        direct = node.findall("LEDGERENTRIES.LIST")
+        projection = node.findall("ALLLEDGERENTRIES.LIST")
+        allocations = node.findall("ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")
+        populated = lambda row: bool(child_text(row, "LEDGERNAME") or child_text(row, "AMOUNT"))
+        if any(populated(row) for row in direct):
+            financial_rows = direct + allocations
+        else:
+            names = {child_text(row, "LEDGERNAME").casefold() for row in projection if populated(row)}
+            financial_rows = projection + [row for row in allocations
+                                          if child_text(row, "LEDGERNAME").casefold() not in names]
+
+        def financial_signature(rows):
+            totals, bills = {}, Counter()
+            for row in rows:
+                ledger, amount = child_text(row, "LEDGERNAME").casefold(), child_text(row, "AMOUNT")
+                if not ledger and not amount:
+                    continue
+                if not ledger or not amount:
+                    raise ValueError("Incomplete native ledger row")
+                totals[ledger] = totals.get(ledger, Decimal(0)) + Decimal(amount.replace(",", ""))
+                for bill in row.findall("BILLALLOCATIONS.LIST"):
+                    ref, kind, value = (child_text(bill, key) for key in ("NAME", "BILLTYPE", "AMOUNT"))
+                    if any((ref, kind, value)):
+                        bills[(ref.casefold(), kind.casefold(), Decimal(value.replace(",", "")))] += 1
+            return totals, bills
+
+        financial_signature(financial_rows)  # Reject partially populated rows.
+        checks["ledger_export_views_agree"] = (
+            financial_signature(financial_rows) == financial_signature(projection)
+            if any(populated(row) for row in direct) and any(populated(row) for row in projection) else True)
+        for entry in financial_rows:
+            if populated(entry):
                 ledger = child_text(entry, "LEDGERNAME").casefold()
                 amount_text = child_text(entry, "AMOUNT")
                 if ledger and amount_text:
                     actual[ledger] = actual.get(ledger, 0.0) + abs(float(amount_text.replace(",", "")))
                     actual_signed[ledger] = actual_signed.get(ledger, 0.0) + float(amount_text.replace(",", ""))
-            if tag.endswith("BILLALLOCATIONS.LIST"):
-                ref = child_text(entry, "NAME")
+            for bill in entry.findall("BILLALLOCATIONS.LIST"):
+                ref = child_text(bill, "NAME")
                 if ref:
                     actual_refs.add(ref.casefold())
         checks["ledger_amounts"] = actual.keys() == expected.keys() and all(abs(actual.get(name, -1) - amount) <= 0.01 for name, amount in expected.items())

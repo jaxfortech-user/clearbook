@@ -32,7 +32,29 @@ class PaymentReadbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(xml.findtext("HEADER/TYPE"), "Collection")
         self.assertEqual(xml.findtext(".//SVCURRENTCOMPANY"), "Company")
         self.assertIn("AllLedgerEntries.*", xml.findtext(".//FETCH"))
+        self.assertIn("*", xml.findtext(".//FETCH").split(","))
         return result
+
+    async def test_native_original_and_projection_rows_are_not_counted_twice(self):
+        root=ET.fromstring(self.node.replace('&#4;',''))
+        import copy
+        for row in list(root.findall('ALLLEDGERENTRIES.LIST')):
+            native=copy.deepcopy(row)
+            native.tag='LEDGERENTRIES.LIST'
+            root.append(native)
+        result=await self.verify(ET.tostring(root,encoding='unicode'))
+        self.assertTrue(result['verified'],result)
+        self.assertTrue(result['checks']['ledger_export_views_agree'])
+        # A conflicting projection is evidence of inconsistent data, not a
+        # duplicate view that can be silently discarded.
+        root.find('ALLLEDGERENTRIES.LIST/AMOUNT').text='-4100'
+        result=await self.verify(ET.tostring(root,encoding='unicode'))
+        self.assertFalse(result['verified'])
+        self.assertFalse(result['checks']['ledger_export_views_agree'])
+
+    async def test_partial_native_rows_do_not_verify(self):
+        node=self.node.replace('<LEDGERNAME>Bank</LEDGERNAME>','<LEDGERNAME/>')
+        self.assertFalse((await self.verify(node))['verified'])
 
     async def test_saved_native_master_id_with_matching_company_and_content_verifies(self):
         result = await self.verify()
