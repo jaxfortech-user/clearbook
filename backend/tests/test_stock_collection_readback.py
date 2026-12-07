@@ -1,4 +1,5 @@
 import unittest
+import copy
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -73,6 +74,72 @@ class StockCollectionReadbackTests(unittest.IsolatedAsyncioTestCase):
             '</BATCHALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST></VOUCHER>')
         self.gateway._vouchers.return_value.append(invoice)
         self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+
+    def add_linked_invoice(self, invoice_kind='Purchase', note_kind='Receipt Note', tracking='tracked-receipt'):
+        note = self.gateway._vouchers.return_value[0]
+        ET.SubElement(note, 'VOUCHERTYPENAME').text = note_kind
+        ET.SubElement(note.find('.//BATCHALLOCATIONS.LIST'), 'TRACKINGNUMBER').text = tracking
+        invoice = copy.deepcopy(note)
+        invoice.find('VOUCHERTYPENAME').text = invoice_kind
+        self.gateway._vouchers.return_value.append(invoice)
+        return note, invoice
+
+    async def test_native_receipt_and_invoice_same_actual_qty_count_stock_once(self):
+        self.opening.find('OPENINGBALANCE').text = '80 Pcs'
+        self.opening.find('BATCHALLOCATIONS.LIST/OPENINGBALANCE').text = '80 Pcs'
+        self.closing.find('CLOSINGBALANCE').text = '160 Pcs'
+        self.add_linked_invoice()
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+
+    async def test_native_delivery_and_sales_invoice_count_stock_once(self):
+        self.add_linked_invoice(invoice_kind='Sales', note_kind='Delivery Note')
+        for node in self.gateway._vouchers.return_value:
+            node.find('.//ISDEEMEDPOSITIVE').text = 'No'
+        self.opening.find('OPENINGBALANCE').text = '160 Pcs'
+        self.opening.find('BATCHALLOCATIONS.LIST/OPENINGBALANCE').text = '160 Pcs'
+        self.closing.find('CLOSINGBALANCE').text = '80 Pcs'
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+
+    async def test_standalone_purchase_still_counts_its_physical_stock(self):
+        _, invoice = self.add_linked_invoice()
+        invoice.find('.//TRACKINGNUMBER').text = 'Not Applicable'
+        self.closing.find('CLOSINGBALANCE').text = '170 Pcs'
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+
+    async def test_linked_invoice_in_another_godown_is_not_silently_excluded(self):
+        _, invoice = self.add_linked_invoice()
+        invoice.find('.//GODOWNNAME').text = 'Secondary Store'
+        with self.assertRaisesRegex(LinkedPostingError, 'differs from its tracked note'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_linked_invoice_cannot_exceed_receipt_quantity(self):
+        _, invoice = self.add_linked_invoice()
+        invoice.find('.//ACTUALQTY').text = '81 Pcs'
+        with self.assertRaisesRegex(LinkedPostingError, 'exceed its tracked note'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_partial_linked_invoices_must_fit_total_note_quantity(self):
+        _, invoice = self.add_linked_invoice()
+        invoice.find('.//ACTUALQTY').text = '40 Pcs'
+        self.gateway._vouchers.return_value.append(copy.deepcopy(invoice))
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+        self.gateway._vouchers.return_value.append(copy.deepcopy(invoice))
+        with self.assertRaisesRegex(LinkedPostingError, 'exceed its tracked note'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_linked_invoice_cannot_make_stock_available_before_receipt_date(self):
+        _, invoice = self.add_linked_invoice()
+        invoice.find('DATE').text = '20260505'
+        self.plan[0]['details']['date'] = '2026-05-06'
+        result = await self.gateway.availability_issues(self.plan)
+        self.assertEqual(result[0]['code'], 'insufficient_stock')
+        self.assertIn('verified available 10', result[0]['message'])
+
+    async def test_linked_invoice_exclusion_still_requires_closing_reconciliation(self):
+        self.add_linked_invoice()
+        self.closing.find('CLOSINGBALANCE').text = '89 Pcs'
+        with self.assertRaisesRegex(LinkedPostingError, 'does not reconcile'):
+            await self.gateway.availability_issues(self.plan)
 
     async def test_incomplete_history_diagnostic_includes_opening_movement_and_closing(self):
         self.gateway._vouchers.return_value = []

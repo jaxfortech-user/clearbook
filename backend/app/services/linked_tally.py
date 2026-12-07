@@ -492,7 +492,7 @@ class TallyGateway:
         last = max(date.fromisoformat(n["details"]["date"]) for n in plan)
         vouchers = await self._vouchers(date(1900, 1, 1), last,
             "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
-        movements = []
+        exported_movements = []
         for voucher in vouchers:
             if not active(voucher): continue
             lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
@@ -520,9 +520,38 @@ class TallyGateway:
                     if direction not in ('yes', 'no'):
                         raise LinkedPostingError(f'Tally omitted the movement direction for {name}; availability is unverified')
                     qty = abs(physical_qty) * (1 if direction == "yes" else -1)
-                    movements.append((txt(voucher, "DATE"), (name, txt(batch, "GODOWNNAME"), txt(batch, "BATCHNAME") or "Primary Batch"), qty))
+                    tracking = txt(batch, 'TRACKINGNUMBER').strip()
+                    if tracking.casefold() in ('not applicable', 'primary', ''):
+                        tracking = ''
+                    exported_movements.append((txt(voucher, "DATE"),
+                        (name, txt(batch, "GODOWNNAME"), txt(batch, "BATCHNAME") or "Primary Batch"),
+                        qty, txt(voucher, 'VOUCHERTYPENAME').strip().casefold(), tracking))
                 if line_physical is not None and line_physical != allocated_physical:
                     raise LinkedPostingError(f'Physical movement allocations for {name} do not reconcile to the inventory line quantity; availability is unverified')
+        # Native Tally read-back projects the linked note's actual quantity on
+        # the financial invoice too, even though that invoice moves no stock.
+        # Match the explicit tracking reference and allocation, never just the
+        # item/amount/date, before excluding that second representation.
+        note_quantities = defaultdict(Decimal)
+        note_tracking = set()
+        for _, key, qty, kind, tracking in exported_movements:
+            if tracking and kind in ('receipt note', 'delivery note'):
+                note_quantities[(kind, tracking, key)] += qty
+                note_tracking.add((kind, tracking))
+        invoiced_quantities = defaultdict(Decimal)
+        movements = []
+        for day, key, qty, kind, tracking in exported_movements:
+            note_kind = {'purchase': 'receipt note', 'sales': 'delivery note'}.get(kind)
+            if tracking and (note_kind, tracking) in note_tracking:
+                linked_key = (note_kind, tracking, key)
+                physical = note_quantities.get(linked_key)
+                if physical is None or physical * qty <= 0:
+                    raise LinkedPostingError(f'Linked invoice stock allocation for {key[0]} differs from its tracked note; availability is unverified')
+                invoiced_quantities[linked_key] += abs(qty)
+                if invoiced_quantities[linked_key] > abs(physical):
+                    raise LinkedPostingError(f'Linked invoice quantities for {key[0]} exceed its tracked note; availability is unverified')
+                continue
+            movements.append((day, key, qty))
         # A partial detail export must never make unavailable stock appear safe.
         closing = await self.stock([i for n in plan for i in n["items"]])
         for name in closing:
