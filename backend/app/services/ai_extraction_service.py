@@ -431,6 +431,8 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         # Money received FROM a customer INTO our bank account
         # Dr Bank Account (asset increases), Cr Customer (reduces receivable)
         customer = extracted_data.get("buyer_name") or "Customer"
+        narration = _build_narration({**extracted_data, "buyer_name": customer,
+                                     "settles_invoice_number": settles})
         entries = [
             {"ledger_name": bank_account, "is_debit": True, "amount": round(total, 2), "notes": "Cash/bank received"},
             {"ledger_name": customer, "is_debit": False, "amount": round(total, 2), "notes": "Customer receipt", "bill_ref": settles},
@@ -450,6 +452,8 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         # Dr Supplier/Payee (reduces payable), Cr Bank Account (asset decreases)
         # vendor_name holds the payee; buyer_name is us (the payer)
         payee = extracted_data.get("vendor_name") or vendor
+        narration = _build_narration({**extracted_data, "vendor_name": payee,
+                                     "settles_invoice_number": settles})
         entries = [
             {"ledger_name": payee, "is_debit": True, "amount": round(total, 2), "notes": "Payment to payee", "bill_ref": settles},
             {"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Bank payment"},
@@ -869,6 +873,7 @@ def _build_narration(extracted: dict) -> str:
         "purchase_invoice": "Purchase Invoice",
         "sales_invoice": "Sales Invoice",
         "receipt": "Receipt",
+        "payment_voucher": "Payment",
         "petty_cash": "Petty Cash Voucher",
         "credit_note": "Credit Note",
         "debit_note": "Debit Note",
@@ -882,12 +887,22 @@ def _build_narration(extracted: dict) -> str:
     doc_date = extracted.get("document_date") or extracted.get("invoice_date")
     if doc_num:
         parts.append(f"#{doc_num}")
-    if extracted.get("vendor_name"):
+    doc_type = extracted.get("document_type")
+    if doc_type in ("receipt", "sales_invoice"):
+        if extracted.get("buyer_name"):
+            direction = "from" if doc_type == "receipt" else "to"
+            parts.append(f"{direction} {extracted['buyer_name']}")
+    elif doc_type == "payment_voucher":
+        if extracted.get("vendor_name"):
+            parts.append(f"to {extracted['vendor_name']}")
+    elif extracted.get("vendor_name"):
         parts.append(f"from {extracted['vendor_name']}")
     elif extracted.get("buyer_name"):
         parts.append(f"to {extracted['buyer_name']}")
     if doc_date:
         parts.append(f"dated {doc_date}")
+    if doc_type in ("receipt", "payment_voucher") and extracted.get("settles_invoice_number"):
+        parts.append(f"against invoice {extracted['settles_invoice_number']}")
     return " ".join(parts)
 
 

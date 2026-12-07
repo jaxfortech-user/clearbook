@@ -1483,7 +1483,7 @@ async def submit_voucher(
     user: User = Depends(get_current_user),
 ):
     """Submit a draft voucher for approval."""
-    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
+    result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id).with_for_update())
     voucher = result.scalar_one_or_none()
     tid = tenant_filter(user)
     if not voucher or (tid and voucher.tenant_id != tid):
@@ -1514,6 +1514,24 @@ async def submit_voucher(
                     detail += ": " + ", ".join(expected)
                 detail += ". Clearbook will read and allocate the delivered quantities automatically."
                 raise HTTPException(409, detail)
+    if voucher.document_id and voucher.voucher_type in ("Receipt", "Payment"):
+        source = (await db.execute(select(Document).where(
+            Document.id == voucher.document_id,
+            Document.tenant_id == voucher.tenant_id,
+            Document.client_id == voucher.client_id,
+        ))).scalar_one_or_none()
+        if source:
+            from app.services.settlement_narration import corrected_draft_narration
+            narration = corrected_draft_narration(voucher, {
+                **(source.extracted_data or {}), **(source.corrections or {})})
+            if narration:
+                previous = voucher.narration
+                voucher.narration = narration
+                await audit_log(db, "voucher", voucher.id, "narration_generated",
+                                client_id=voucher.client_id, tenant_id=voucher.tenant_id,
+                                actor=user.email,
+                                details={"previous": previous, "current": narration,
+                                         "reason": "settlement_counterparty"})
     voucher.status = "pending_approval"
     voucher.updated_at = datetime.utcnow()
     await db.commit()
