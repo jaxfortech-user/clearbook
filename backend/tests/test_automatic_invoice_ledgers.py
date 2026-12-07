@@ -1,10 +1,11 @@
 import unittest
+from contextlib import asynccontextmanager
 from datetime import date
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 from xml.etree import ElementTree as ET
 from fastapi import HTTPException
-from app.services.voucher_ledger_setup import ensure_approved_invoice_ledgers
+from app.services.voucher_ledger_setup import ensure_approved_invoice_ledgers, ledger_proposals
 
 
 class AutomaticInvoiceLedgerTests(unittest.IsolatedAsyncioTestCase):
@@ -48,3 +49,43 @@ class AutomaticInvoiceLedgerTests(unittest.IsolatedAsyncioTestCase):
         result, create = await self.invoke(existing='Indirect Expenses')
         self.assertEqual(result.status_code, 409)
         create.assert_not_awaited()
+
+    async def test_approved_service_post_creates_and_verifies_only_required_expense(self):
+        client = NS(id='client', tenant_id='firm', tally_company='Company', tally_setup={'company_guid':'guid'})
+        voucher = NS(id='voucher', voucher_type='Purchase', voucher_date=date(2026,5,15), status='approved',
+                     approved_entries=None, stock_items=[], party_name='Supplier',
+                     ledger_entries=[{'ledger_name':'Freight & Delivery Expenses'},
+                                     {'ledger_name':'Supplier'}, {'ledger_name':'Input VAT 5%'}])
+        rows = [NS(tally_name='Freight & Delivery Expenses',group='Indirect Expenses'),
+                NS(tally_name='Repairs & Maintenance',group='Indirect Expenses'),
+                NS(tally_name='Supplier',group='Sundry Creditors')]
+        db = NS(execute=AsyncMock(return_value=NS(scalars=lambda:NS(all=lambda:rows))),commit=AsyncMock())
+        node = ET.fromstring('<LEDGER NAME="Freight &amp; Delivery Expenses"><PARENT>Indirect Expenses</PARENT></LEDGER>')
+        gateway = NS(object=AsyncMock(return_value=ET.fromstring('<COMPANY><GUID>guid</GUID></COMPANY>')),
+                     collection=AsyncMock(side_effect=[[],[],[node]]))
+        @asynccontextmanager
+        async def unlocked(*args):
+            yield
+        with patch('app.services.voucher_ledger_setup.TallyGateway',return_value=gateway), \
+             patch('app.services.voucher_ledger_setup.company_post_lock',unlocked), \
+             patch('app.services.voucher_ledger_setup.route_tally_xml',AsyncMock(return_value='<RESPONSE><CREATED>1</CREATED></RESPONSE>')) as send, \
+             patch('app.services.voucher_ledger_setup.audit_log',AsyncMock()):
+            await ensure_approved_invoice_ledgers(db,client,voucher,allow_create=True)
+        send.assert_awaited_once()
+        xml = ET.fromstring(send.await_args.args[1])
+        self.assertEqual(xml.find('.//LEDGER').get('NAME'),'Freight & Delivery Expenses')
+        self.assertEqual(xml.findtext('.//LEDGER/PARENT'),'Indirect Expenses')
+        self.assertIsNone(xml.find('.//VOUCHER'))
+        self.assertEqual(gateway.collection.await_count,3)
+
+    async def test_expense_proposals_reject_unapproved_names_groups_and_stock_invoices(self):
+        client=NS(tenant_id='firm')
+        voucher=NS(voucher_type='Purchase',approved_entries=None,stock_items=[],party_name='Supplier',
+                   ledger_entries=[{'ledger_name':'Freight & Delivery Expenses'},{'ledger_name':'Random Expense'}])
+        rows=[NS(tally_name='Freight & Delivery Expenses',group='Indirect Expenses'),
+              NS(tally_name='Random Expense',group='Indirect Expenses')]
+        db=NS(execute=AsyncMock(return_value=NS(scalars=lambda:NS(all=lambda:rows))))
+        result=await ledger_proposals(db,client,voucher)
+        self.assertEqual(list(result),['freight & delivery expenses'])
+        rows[0].group='Sundry Debtors'
+        self.assertEqual(await ledger_proposals(db,client,voucher),{})

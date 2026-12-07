@@ -27,9 +27,17 @@ async def ledger_proposals(db, client, voucher):
     # group from debit/credit direction or copy the tenant's entire chart.
     expected_group = {'purchase': 'Purchase Accounts', 'sales': 'Sales Accounts'}.get(
         (voucher.voucher_type or '').lower())
+    from app.services.expense_selection import SERVICE_ACCOUNTS
+    def permitted(row):
+        if expected_group and row.group == expected_group:
+            return True
+        return ((voucher.voucher_type or '').lower() == 'purchase'
+                and not normalize_stock_items(voucher.stock_items, voucher.voucher_type)
+                and (row.tally_name, row.group) in SERVICE_ACCOUNTS.values())
+
     return {key: {'name': matches[0].tally_name, 'group': matches[0].group}
             for key, matches in grouped.items() if len(matches) == 1 and expected_group
-            and matches[0].group == expected_group and key != inventory_key(voucher.party_name or '')}
+            and permitted(matches[0]) and key != inventory_key(voucher.party_name or '')}
 
 
 async def create_reviewed_ledgers(db, client, voucher, items, company_guid, actor):

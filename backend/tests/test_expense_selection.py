@@ -48,8 +48,8 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
             result = await select_service_expense(db, client, data)
         self.assertEqual(result["default_expense_ledger"], "Repairs & Maintenance")
 
-    async def test_ambiguous_absent_or_wrong_group_never_guessed(self):
-        for nodes in ([], [ledger("Transport Costs"),ledger("Freight Expenses")],
+    async def test_ambiguous_or_wrong_group_never_guessed(self):
+        for nodes in ([ledger("Transport Costs"),ledger("Freight Expenses")],
                       [ledger("Freight Expenses", "Sundry Creditors")]):
             data, client, gateway, db = self.fixtures(nodes)
             with patch("app.services.expense_selection.TallyGateway", return_value=gateway):
@@ -57,6 +57,19 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
                     await select_service_expense(db, client, data)
             self.assertEqual(caught.exception.status_code,422)
             db.flush.assert_not_awaited()
+
+    async def test_absent_account_prepares_definition_without_tally_write(self):
+        data, client, gateway, db = self.fixtures([])
+        added = []
+        db.add = added.append
+        with patch("app.services.expense_selection.TallyGateway", return_value=gateway):
+            chosen = await select_service_expense(db, client, data)
+        self.assertEqual(chosen["default_expense_ledger"], "Freight & Delivery Expenses")
+        self.assertEqual((added[0].tally_name, added[0].group),
+                         ("Freight & Delivery Expenses", "Indirect Expenses"))
+        self.assertEqual(added[0].tenant_id, "firm")
+        gateway.object.assert_awaited_once()
+        gateway.collection.assert_awaited_once()
 
     async def test_saved_supplier_choice_takes_precedence(self):
         data, client, gateway, db = self.fixtures()

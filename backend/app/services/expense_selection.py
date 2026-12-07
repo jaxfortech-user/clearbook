@@ -6,6 +6,12 @@ from sqlalchemy import select
 from app.models.ledger import Ledger
 from app.services.linked_tally import TallyGateway, txt, inventory_key
 
+SERVICE_ACCOUNTS = {
+    "freight": ("Freight & Delivery Expenses", "Indirect Expenses"),
+    "repairs": ("Repairs & Maintenance", "Indirect Expenses"),
+    "courier": ("Courier Charges", "Direct Expenses"),
+}
+
 
 def expense_category(text):
     text = str(text or "").casefold()
@@ -49,23 +55,30 @@ async def select_service_expense(db, client, data):
         raise HTTPException(409, "The connected Tally company changed. Refresh company setup before expense selection")
     nodes = await gateway.collection("ServiceExpenseAccounts", "Ledger", ["Name", "Parent"])
     matches = []
+    conflicting = []
     for node in nodes:
         name = txt(node, "NAME") or node.get("NAME", "")
         group = txt(node, "PARENT")
-        if inventory_key(group) in ("direct expenses", "indirect expenses") and expense_category(name) == category:
-            matches.append((name, group))
-    if len(matches) != 1:
+        if expense_category(name) == category:
+            if inventory_key(group) in ("direct expenses", "indirect expenses"):
+                matches.append((name, group))
+            else:
+                conflicting.append(name)
+    if len(matches) > 1 or (not matches and conflicting):
         raise HTTPException(422, "Choose the correct expense ledger for this service invoice: " +
                             ("more than one matching account exists in Tally." if matches else
-                             "no matching expense account exists in Tally."))
-    name, group = matches[0]
+                             "a matching name is in a non-expense group in Tally."))
+    # Prepare an allowlisted definition locally. Tally is changed only after the
+    # invoice is approved, by the normal verified master-creation workflow.
+    name, group = matches[0] if matches else SERVICE_ACCOUNTS[category]
     rows = (await db.execute(select(Ledger).where(
         Ledger.tenant_id == client.tenant_id, Ledger.tally_name == name))).scalars().all()
     if rows and (len(rows) != 1 or not rows[0].is_active or inventory_key(rows[0].group) != inventory_key(group)):
         raise HTTPException(409, "The saved expense account conflicts with Tally. Review Ledger Master before continuing")
     if not rows:
         db.add(Ledger(tenant_id=client.tenant_id, name=name, tally_name=name, group=group,
-                      description="Verified from connected Tally company for service expense selection"))
+                      description=("Verified from connected Tally company for service expense selection" if matches
+                                   else "Prepared service expense account for verified creation on approved posting")))
         await db.flush()
     result["default_expense_ledger"] = name
     return result
