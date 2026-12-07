@@ -50,7 +50,7 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "consignee_state": "consignee emirate/state exactly as printed, or null",
     "consignee_country": "consignee country exactly as printed, or null",
     "settles_invoice_number": "for receipts and payments: the invoice or bill number this payment settles, as written (e.g. from 'Received on account of ...', 'Full settlement of ...', 'per invoice ...'), else null",
-    "reference_invoice_number": "string or null (for credit or debit notes: the invoice number this note reverses)",
+    "reference_invoice_number": "string or null (for credit or debit notes: copy the Original invoice or Original supplier invoice number being reversed, not this note's own number or its physical return note number)",
     "delivery_notes": "array of objects with keys delivery_note_no, date, dispatch_doc_no, dispatched_through, destination, carrier_name, bill_of_lading_no, bill_of_lading_date, motor_vehicle_no, consignee_name, consignee_address, consignee_state, consignee_country, notes (null when absent), one per delivery note; dates YYYY-MM-DD; [] if none; never infer missing details",
     "receipt_notes": "array of purchase goods-receipt objects with keys receipt_note_no, date, dispatch_doc_no, dispatched_through, destination, carrier_name, bill_of_lading_no, bill_of_lading_date, motor_vehicle_no, consignee_name, consignee_address, consignee_state, consignee_country, notes (null when absent); dates YYYY-MM-DD; [] if none; never infer missing details",
     "dispatch_details": "string or null",

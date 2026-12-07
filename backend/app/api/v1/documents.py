@@ -25,6 +25,7 @@ from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
 from app.services.party_resolution import extract_text, resolve_side, classify_invoice_direction
 from app.services.logistics_extraction import normalize_logistics_locations
+from app.services.credit_note_reference import normalize_credit_reference
 from app.models.vendor_default import VendorDefault, vendor_key
 from app.services.audit_service import log as audit_log
 from pydantic import BaseModel
@@ -133,6 +134,7 @@ async def _run_extraction(doc_id: str):
                                                              Client.tenant_id == doc.tenant_id))).scalar_one_or_none()
             result_data = classify_invoice_direction(result_data, _client.trn if _client else None,
                 (_client.tally_company or _client.name) if _client else '')
+            result_data = normalize_credit_reference(result_data)
 
             confidence = float(result_data.get("overall_confidence") or 0)
             is_handwritten = bool(result_data.get("is_handwritten", False))
@@ -325,9 +327,9 @@ async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: Us
         client = (await db.execute(select(Client).where(
             Client.id == doc.client_id, Client.tenant_id == doc.tenant_id,
         ))).scalar_one_or_none() if doc.client_id else None
-        response['extracted_data'] = _with_corrections(classify_invoice_direction(
+        response['extracted_data'] = normalize_credit_reference(_with_corrections(classify_invoice_direction(
             doc.extracted_data, client.trn if client else None,
-            (client.tally_company or client.name) if client else ''), doc.corrections)
+            (client.tally_company or client.name) if client else ''), doc.corrections))
     return response
 
 
@@ -748,6 +750,7 @@ async def create_voucher_from_document(
         raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     _write_back_resolution(doc, client_row)
+    doc.extracted_data = normalize_credit_reference(_with_corrections(doc.extracted_data, doc.corrections))
     # Receipts, payments, bank transactions and journal vouchers don't carry TRNs
     if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
                                  "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher"):
@@ -756,8 +759,11 @@ async def create_voucher_from_document(
             details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
             raise HTTPException(400, f"TRN needs review before creating a voucher: {details}")
 
-    if doc.declared_side in ("our_credit_note", "supplier_credit_note") and not (doc.extracted_data or {}).get("reference_invoice_number"):
-        raise HTTPException(422, "This credit note has no referenced invoice. Correct the invoice number it refers to before creating the voucher.")
+    if doc.declared_side in ("our_credit_note", "supplier_credit_note"):
+        if doc.extracted_data.get('credit_reference_review'):
+            raise HTTPException(422, doc.extracted_data['credit_reference_review'])
+        if not doc.extracted_data.get("reference_invoice_number"):
+            raise HTTPException(422, "This credit note has no referenced invoice. Correct the invoice number it refers to before creating the voucher.")
 
     # Duplicate detection: check if a voucher for this invoice number already exists
     from app.api.v1.vouchers import check_duplicate_invoice
