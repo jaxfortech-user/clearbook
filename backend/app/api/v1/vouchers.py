@@ -674,6 +674,32 @@ class ReviewedLedger(BaseModel):
     group: str = Field(min_length=1, max_length=100)
 
 
+class PartyGroupReviewRequest(BaseModel):
+    reviewed: bool
+    proposal: dict
+
+
+@router.post('/{voucher_id}/review-party-group')
+async def review_voucher_party_group(voucher_id: str, body: PartyGroupReviewRequest,
+        db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    if user.role not in ('ca_admin', 'super_admin'):
+        raise HTTPException(403, 'A CA admin must review the existing party-group correction')
+    if not body.reviewed:
+        raise HTTPException(422, 'Review the party name and group correction before applying it')
+    query = select(Voucher).where(Voucher.id == voucher_id).with_for_update()
+    if user.role != 'super_admin':
+        query = query.where(Voucher.tenant_id == user.tenant_id)
+    voucher = (await db.execute(query)).scalar_one_or_none()
+    if not voucher:
+        raise HTTPException(404, 'Voucher not found')
+    client = (await db.execute(select(Client).where(Client.id == voucher.client_id,
+        Client.tenant_id == voucher.tenant_id))).scalar_one_or_none()
+    if not client or not client.tally_company:
+        raise HTTPException(409, 'Configure the saved Tally company first')
+    from app.services.party_group_review import apply_party_group_fix
+    return await apply_party_group_fix(db, client, voucher, body.proposal, user)
+
+
 class VoucherLedgerSetupRequest(BaseModel):
     reviewed: bool
     company_guid: str
@@ -741,7 +767,9 @@ async def logistics_plan(voucher_id: str, check_tally: bool = Query(False), db: 
             plan = linked_note_plan(v.id, resolved_details)
             readiness = await gateway.readiness(plan, inventory_catalog, availability=not bool(v.tally_linked_posting))
             from app.services.company_setup import accounting_issues
-            readiness["issues"].extend(await accounting_issues(db, client, v, party_preflight=True))
+            accounting = await accounting_issues(db, client, v, party_preflight=True)
+            readiness['automatic_setup'] = [row for row in accounting if row.get('automatic')]
+            readiness["issues"].extend(row for row in accounting if not row.get('automatic'))
             readiness["ready"] = not readiness["issues"]
             readiness["reason"] = "; ".join(row["message"] for row in readiness["issues"])
             guid = inventory_catalog["company_guid"]
@@ -872,6 +900,11 @@ async def post_voucher_to_tally(
         allow_create=not repost and current_user.role in ('ca_admin', 'super_admin'), actor=current_user.email)
     if party_issue:
         raise HTTPException(409, party_issue['message'])
+
+    if not repost:
+        from app.services.voucher_ledger_setup import ensure_approved_invoice_ledgers
+        await ensure_approved_invoice_ledgers(db, client_lock, v,
+            allow_create=current_user.role in ('ca_admin', 'super_admin'), actor=current_user.email)
 
     attempt_id = str(uuid.uuid4())
     claim_query = update(Voucher).where(

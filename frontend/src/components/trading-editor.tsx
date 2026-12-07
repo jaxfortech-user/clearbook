@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uploadDocument } from "@/lib/api";
 import { MissingVoucherLedgers } from "@/components/missing-voucher-ledgers";
+import { VoucherPartyGroupReview } from "@/components/voucher-party-group-review";
 
 type Stock = { name: string; quantity: string; unit_price: string; per: string; amount: string; ledger_name: string; cost_centre: string };
 type Allocation = { stock_line_index: number; quantity: string; godown: string; batch: string };
@@ -193,6 +194,17 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       onSaved(result); setDirty(false);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save invoice details"); } finally { setBusy(false); }
   }
+  async function checkSavedPlan() {
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/logistics-plan?check_tally=true`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not load movement plan");
+      setPlan(result);
+      if (result.tally_inventory) setTallyInventory(result.tally_inventory);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not load movement plan"); }
+    finally { setBusy(false); }
+  }
   return <section style={{ background: "white", border: "1px solid #e5e7eb", borderRadius: 12, padding: "clamp(14px, 3vw, 22px)", marginBottom: 18, boxShadow: "0 1px 3px rgba(15,23,42,.04)", minWidth: 0, maxWidth: "100%", overflow: "hidden" }}><div style={{ marginBottom: 18 }}><h2 style={{ margin: 0, fontSize: 20, color: "#111827" }}>Invoice, stock &amp; dispatch</h2><p style={{ margin: "6px 0 0", color: "#6b7280", lineHeight: 1.5 }}>Review invoice mode, stock and delivery details before approval. Saving changes returns the voucher to Draft.</p></div>
     {error && <p role="alert" style={{ color: "#b91c1c", whiteSpace: "pre-wrap" }}>{error}</p>}
     <fieldset disabled={!editable || busy || mappingBusy} style={{ border: 0, padding: 0, margin: 0 }} onChange={() => setDirty(true)}>
@@ -271,12 +283,12 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
         <div style={{ marginTop: 14 }}><button type="button" style={dangerButton} onClick={() => { setDispatch(dispatch.filter((_, n) => n !== i)); setDirty(true); }}>Remove note</button></div></details>)}</div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}><button type="button" style={button} onClick={() => { setDispatch([...dispatch, { ...emptyDispatch, allocations: [] }]); setDirty(true); }}>Add {purchase ? "receipt" : "delivery"} note</button><button type="button" style={dirty ? primaryButton : { ...primaryButton, background: "#e5e7eb", borderColor: "#e5e7eb", color: "#6b7280", cursor: "default" }} disabled={!dirty || busy} title={dirty ? "Save your invoice detail changes" : "These invoice details are already saved"} onClick={save}>{busy ? "Saving…" : dirty ? "Save invoice details" : "Invoice details saved"}</button></div>{dirty && <p role="status" style={{ color: "#b45309", marginTop: 10 }}>Unsaved changes. Save before approval.</p>}
     </fieldset>
-    {logisticsMode === "linked_notes" && <><button type="button" style={{ ...button, marginTop: 14 }} disabled={dirty || busy} onClick={async () => {
-      setBusy(true); setError(""); try {
-        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1/vouchers/${voucher.id}/logistics-plan?check_tally=true`, { headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } });
-        const result = await response.json(); if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : JSON.stringify(result.detail)); setPlan(result); if (result.tally_inventory) setTallyInventory(result.tally_inventory);
-      } catch (e) { setError(e instanceof Error ? e.message : "Could not load movement plan"); } finally { setBusy(false); }
-    }}>Check Tally &amp; review saved plan</button><MissingVoucherLedgers plan={plan} voucherId={voucher.id} disabled={dirty || busy} onCreated={() => setPlan(null)} />{plan && <div><p role="status">{plan.tally_readiness?.ready ? "Tally tracking, godowns and stock units checked. The normal review and approval steps are still required." : plan.tally_readiness?.reason || plan.requirements}</p>{plan.tally_readiness?.issues?.length > 0 && <ul>{plan.tally_readiness.issues.map((issue: any, index: number) => <li key={index}>{issue.message}</li>)}</ul>}{plan.notes.map((n: any) => <div key={n.remote_id}><strong>{n.voucher_type} {n.number} — {n.details.date}</strong><p>Tracking reference: {n.tracking_number}</p><ul>{n.items.map((item: any) => <li key={item.stock_line_index}>{item.name}: {item.quantity} {item.per}; godown {item.godown}; batch {item.batch}</li>)}</ul></div>)}</div>}</>}
+    {logisticsMode === "linked_notes" && <>
+      <button type="button" style={{ ...button, marginTop: 14 }} disabled={dirty || busy} onClick={checkSavedPlan}>Check Tally &amp; review saved plan</button>
+      <MissingVoucherLedgers plan={plan} voucherId={voucher.id} disabled={dirty || busy} onCreated={() => { void checkSavedPlan(); }} />
+      <VoucherPartyGroupReview plan={plan} voucherId={voucher.id} disabled={dirty || busy} onVerified={() => { void checkSavedPlan(); }} />
+      {plan && <div><p role="status">{plan.tally_readiness?.ready ? "Tally tracking, godowns and stock units checked. The normal review and approval steps are still required." : plan.tally_readiness?.issues?.length ? "Review the items below before posting." : plan.tally_readiness?.reason || plan.requirements}</p>{plan.tally_readiness?.issues?.length > 0 && <ul>{plan.tally_readiness.issues.map((issue: any, index: number) => <li key={index}>{issue.message}</li>)}</ul>}{plan.notes.map((n: any) => <div key={n.remote_id}><strong>{n.voucher_type} {n.number} — {n.details.date}</strong><p>Tracking reference: {n.tracking_number}</p><ul>{n.items.map((item: any) => <li key={item.stock_line_index}>{item.name}: {item.quantity} {item.per}; godown {item.godown}; batch {item.batch}</li>)}</ul></div>)}</div>}
+    </>}
     {voucher.tally_linked_posting && <div style={{ marginTop: 16 }}><h3>Linked posting progress</h3><p>{voucher.tally_linked_posting.cancelled_at ? "Linked records were checked as cancelled." : voucher.tally_linked_posting.verified && ["synced_to_tally", "posted_to_tally"].includes(voucher.raw_status || voucher.status) ? "All notes and the invoice passed read-back and stock continuity checks." : "Posting is incomplete. Keep this invoice and recover its existing records."}</p><div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%" }}><thead><tr><th>Record</th><th>Date</th><th>Status</th><th>Review needed</th></tr></thead><tbody>{Object.entries(voucher.tally_linked_posting.steps || {}).map(([id, s]: [string, any]) => <tr key={id}><td>{s.kind} {s.number}</td><td>{s.date}</td><td>{s.state.replaceAll("_", " ")}</td><td>{s.last_error || "—"}</td></tr>)}</tbody></table></div><p>To replace this invoice after a partial posting, first cancel every created note and the invoice in Tally. Clearbook checks their cancellation before allowing a replacement.</p></div>}
   </section>;
 }

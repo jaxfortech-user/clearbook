@@ -276,7 +276,7 @@ async def edit(client_id: str, party_id: str, body: PartyEdit, db=Depends(get_db
 
 
 def read_xml(company, name):
-    return f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Ledger</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>Address.*</FETCH><FETCH>LedMailingDetails.*</FETCH><FETCH>StateName</FETCH><FETCH>CountryOfResidence</FETCH><FETCH>VATTINNumber</FETCH><FETCH>OpeningBalance</FETCH><FETCH>BillAllocations.*</FETCH><FETCH>IsBillWiseOn</FETCH><FETCH>BillCreditPeriod</FETCH><FETCH>Email</FETCH><FETCH>LedgerPhone</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>'
+    return f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Ledger</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>Address.*</FETCH><FETCH>LedMailingDetails.*</FETCH><FETCH>StateName</FETCH><FETCH>CountryOfResidence</FETCH><FETCH>VATTINNumber</FETCH><FETCH>OpeningBalance</FETCH><FETCH>ClosingBalance</FETCH><FETCH>BillAllocations.*</FETCH><FETCH>IsBillWiseOn</FETCH><FETCH>BillCreditPeriod</FETCH><FETCH>Email</FETCH><FETCH>LedgerPhone</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>'
 
 
 def party_xml(p, company, action, effective_from=None):
@@ -302,20 +302,23 @@ def party_master_hash(ledger):
     data['address'] = [node.text or '' for node in ledger.findall('ADDRESS.LIST/ADDRESS')]
     data['mailing'] = [ET.tostring(node, encoding='unicode') for node in ledger.findall('LEDMAILINGDETAILS.LIST')]
     data['opening'] = str(num(ledger.findtext('OPENINGBALANCE') or '0'))
+    data['closing'] = str(num(ledger.findtext('CLOSINGBALANCE') or '0'))
     data['bills'] = sorted(bill_signature(ledger).items(), key=lambda item: repr(item[0]))
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
 
 
 @router.post("/{client_id}/{party_id}/sync")
-async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user), *, create_only: bool = False, expected_existing_hash: str | None = None):
+async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user), *, create_only: bool = False, expected_existing_hash: str | None = None, expected_party_version: int | None = None):
     if user.role not in ("ca_admin", "super_admin"):
         raise HTTPException(403, "A CA admin must synchronize party masters")
     client = await client_for(db, user, client_id)
     if not client.tally_company:
         raise HTTPException(409, "Configure the client's Tally company first")
-    p = (await db.execute(select(Party).where(Party.id == party_id, Party.client_id == client_id).with_for_update())).scalar_one_or_none()
+    p = (await db.execute(select(Party).where(Party.id == party_id, Party.client_id == client_id).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Party not found")
+    if expected_party_version is not None and p.version != expected_party_version:
+        raise HTTPException(409, 'The saved party changed after review; no Tally master update was sent')
     phase = "reading the existing Tally ledger"
     try:
         from datetime import date
@@ -344,6 +347,7 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
         if not re.fullmatch(r"[0-9]{8}", effective_from):
             raise ValueError("The company books-beginning date could not be verified")
         before_opening = (num(existing.findtext("OPENINGBALANCE") or "0"), bill_signature(existing)) if existing is not None else None
+        before_closing = num(existing.findtext('CLOSINGBALANCE') or '0') if existing is not None else None
         phase = "updating reviewed supplier details"
         reply = xml_root(await route_tally_xml(client, party_xml(p, client.tally_company, "Alter" if existing is not None else "Create", effective_from)))
         if reply.findtext(".//LINEERROR") or sum(int(reply.findtext(f".//{tag}") or 0) for tag in ("CREATED", "ALTERED")) != 1:
@@ -367,6 +371,8 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
             raise ValueError("Tally read-back did not confirm the party contact details")
         if before_opening is not None and (num(ledger.findtext("OPENINGBALANCE") or "0"), bill_signature(ledger)) != before_opening:
             raise ValueError("Opening balance or bill allocations changed; reconcile in Tally before continuing")
+        if before_closing is not None and num(ledger.findtext('CLOSINGBALANCE') or '0') != before_closing:
+            raise ValueError('Ledger closing balance changed; reconcile in Tally before continuing')
         p.sync_status = "verified"
         p.synced_at = datetime.utcnow()
         p.synced_company = client.tally_company

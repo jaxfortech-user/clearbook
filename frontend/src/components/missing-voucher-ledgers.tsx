@@ -8,8 +8,14 @@ export function MissingVoucherLedgers({ plan, voucherId, disabled, onCreated }: 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const items = (plan?.tally_readiness?.issues || []).filter((issue: any) => issue.code === "ledger_missing" && issue.proposed_ledger).map((issue: any) => issue.proposed_ledger);
+  const automatic = (plan?.tally_readiness?.automatic_setup || []).filter((issue: any) => issue.proposed_ledger).map((issue: any) => issue.proposed_ledger);
   const signature = JSON.stringify([voucherId, plan?.tally_inventory?.company_guid, items]);
   useEffect(() => { setApproved(false); }, [signature]);
+  if (automatic.length) return <div role="status" style={{ marginTop: 14, padding: 16, border: "1px solid #c7d2fe", borderRadius: 8 }}>
+    <h3>Invoice ledgers prepared for automatic setup</h3>
+    <p>When a CA admin posts this approved invoice, Clearbook will create and verify these missing ledgers in <strong>{plan?.tally_inventory?.company}</strong> before posting:</p>
+    <ul>{automatic.map((item: any) => <li key={item.name}><strong>{item.name}</strong> — {item.group}</li>)}</ul>
+  </div>;
   if (!items.length) return message ? <p role="status">{message}</p> : null;
   return <div style={{ marginTop: 14, padding: 16, border: "1px solid #c7d2fe", borderRadius: 8 }}>
     <h3>Missing invoice ledgers</h3>

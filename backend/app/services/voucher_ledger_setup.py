@@ -88,3 +88,32 @@ async def create_reviewed_ledgers(db, client, voucher, items, company_guid, acto
                         details={'company_guid': saved_guid, 'ledgers': verified})
         await db.commit()
         return {'verified': True, 'ledgers': verified}
+
+
+async def ensure_approved_invoice_ledgers(db, client, voucher, *, allow_create=False, actor='system'):
+    """Use the approved invoice and tenant chart to prepare its sales/purchase ledgers."""
+    if (voucher.voucher_type or '').lower() not in ('sales', 'purchase'):
+        return
+    proposals = await ledger_proposals(db, client, voucher)
+    if not proposals:
+        return
+    gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
+    nodes = await gateway.collection('InvoiceLedgerPreparation', 'Ledger', ['Name', 'Parent'])
+    current = {}
+    for node in nodes:
+        key = inventory_key(txt(node, 'NAME') or node.get('NAME', ''))
+        if key in current:
+            raise HTTPException(409, 'Tally returned ambiguous ledger names; no invoice ledgers were created')
+        current[key] = node
+    missing = []
+    for key, item in proposals.items():
+        node = current.get(key)
+        if node is None:
+            missing.append(item)
+        elif inventory_key(txt(node, 'PARENT')) != inventory_key(item['group']):
+            raise HTTPException(409, f"Ledger '{item['name']}' has a conflicting group. Review its existing master")
+    if missing:
+        if not allow_create or voucher.status not in ('approved', 'queued_for_tally'):
+            raise HTTPException(409, 'A CA admin must post the approved invoice to create its missing invoice ledgers automatically')
+        await create_reviewed_ledgers(db, client, voucher, missing,
+            (client.tally_setup or {}).get('company_guid'), actor)

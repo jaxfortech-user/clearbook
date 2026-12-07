@@ -16,6 +16,10 @@ from app.core.tally_routing import route_tally_xml
 from app.services.party_resolution import _labelled_blocks
 
 
+class PartyGroupConflict(ValueError):
+    pass
+
+
 def issue(message):
     return {"code": "party_unverified", "message": message}
 
@@ -42,7 +46,7 @@ def matching_master(root, name, kind, trn, *, allow_blank_trn=False):
     actual_group = ledger.findtext('PARENT') or ''
     actual_trn = (ledger.findtext('VATTINNUMBER') or '').strip()
     if actual_group != group:
-        raise ValueError(f"The Tally party group '{actual_group or 'blank'}' conflicts with the invoice's expected '{group}'. Review Customers & Suppliers")
+        raise PartyGroupConflict(f"The Tally party group '{actual_group or 'blank'}' conflicts with the invoice's expected '{group}'. Review the proposed correction")
     if actual_trn != trn and not (allow_blank_trn and not actual_trn):
         raise ValueError(f"The Tally party TRN '{actual_trn or 'blank'}' conflicts with invoice TRN '{trn}'. Review Customers & Suppliers")
     if (ledger.findtext('ISBILLWISEON') or '').lower() != 'yes':
@@ -171,6 +175,8 @@ async def ensure_invoice_party(db, client, voucher, *, allow_create=False, prefl
                        expected_existing_hash=before_hash, db=db,
                        user=SimpleNamespace(role='ca_admin', tenant_id=client.tenant_id, email=actor))
             return None
+    except PartyGroupConflict as exc:
+        return {'code': 'party_group_conflict', 'message': str(exc)}
     except (HTTPException, ValueError) as exc:
         return issue(str(exc.detail if isinstance(exc, HTTPException) else exc))
     except Exception as exc:

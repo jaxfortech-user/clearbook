@@ -160,13 +160,21 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
     from app.services.invoice_party_setup import ensure_invoice_party
     party_issue = await ensure_invoice_party(db, client, voucher, preflight=party_preflight)
     if party_issue:
+        if party_preflight and party_issue['code'] == 'party_group_conflict':
+            from app.services.party_group_review import propose_party_group_fix
+            try:
+                proposal = await propose_party_group_fix(db, client, voucher)
+                if proposal:
+                    party_issue['proposed_party_group_fix'] = proposal
+            except Exception as exc:
+                party_issue['message'] += f'. Correction could not be prepared: {str(exc)[:250]}'
         issues.append(party_issue)
     entries = voucher.approved_entries or voucher.ledger_entries or []
     if isinstance(entries, str): entries = json.loads(entries)
     stock = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
     gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
     try:
-        nodes = await gateway.collection("LedgerReadiness", "Ledger", ["Name"])
+        nodes = await gateway.collection("LedgerReadiness", "Ledger", ["Name", "Parent"])
         from app.services.linked_tally import txt
         names = {inventory_key(txt(node, "NAME") or node.get("NAME", "")) for node in nodes}
         required = {str(row.get("ledger_name") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
@@ -179,8 +187,9 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
                     # blocker or confirmed it can be created on approved post.
                     continue
                 proposal = proposals.get(inventory_key(name))
-                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' is missing. Review its creation below" if proposal else f"Ledger '{name}' is missing. Review its company master setup",
-                               "proposed_ledger": proposal})
+                automatic = bool(party_preflight and proposal)
+                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' will be created and verified when this approved invoice is posted" if automatic else f"Ledger '{name}' is missing. Review its company master setup",
+                               "proposed_ledger": proposal, 'automatic': automatic})
         centres = {str(row.get("cost_centre") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
         if centres:
             nodes = await gateway.collection("CostCentreReadiness", "CostCentre", ["Name"])

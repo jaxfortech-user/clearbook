@@ -29,9 +29,10 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('LedMailingDetails.*',fetch)
         self.assertIn('VATTINNumber',fetch)
 
-    async def scenario(self,wrong_trn=False,changed_opening=False,wrong_company=False,auto_enrich=False,changed_since_read=False):
+    async def scenario(self,wrong_trn=False,changed_opening=False,wrong_company=False,auto_enrich=False,changed_since_read=False,changed_closing=False):
         p=self.party()
         state=ET.fromstring('<LEDGER NAME="Oasis Pipe &amp; Fittings LLC"><PARENT>Sundry Creditors</PARENT><OPENINGBALANCE>4200.00</OPENINGBALANCE><BILLALLOCATIONS.LIST><NAME>OP-APR-081</NAME><BILLDATE>20260424</BILLDATE><OPENINGBALANCE>4200.00</OPENINGBALANCE></BILLALLOCATIONS.LIST></LEDGER>')
+        ET.SubElement(state, 'CLOSINGBALANCE').text = '0'
         expected = party_master_hash(state) if auto_enrich else None
         if changed_since_read:
             ET.SubElement(state, 'VATTINNUMBER').text = '100000000000999'
@@ -48,13 +49,16 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
                 writes.append(copy.deepcopy(ledger))
                 old_balance=copy.deepcopy(state.find('OPENINGBALANCE'))
                 old_bill=copy.deepcopy(state.find('BILLALLOCATIONS.LIST'))
+                old_closing=copy.deepcopy(state.find('CLOSINGBALANCE'))
                 state=copy.deepcopy(ledger)
                 # Recent Tally reads the dated mailing collection; legacy address
                 # may be absent. This must not cause a false verification failure.
                 state.remove(state.find('ADDRESS.LIST'))
                 state.append(old_balance);state.append(old_bill)
+                state.append(old_closing)
                 if wrong_trn:state.find('VATTINNUMBER').text='100000000000999'
                 if changed_opening:state.find('OPENINGBALANCE').text='0'
+                if changed_closing:state.find('CLOSINGBALANCE').text='100'
                 return '<RESPONSE><ALTERED>1</ALTERED></RESPONSE>'
             return '<ENVELOPE><BODY><DATA><TALLYMESSAGE>'+ET.tostring(state,encoding='unicode')+'</TALLYMESSAGE></DATA></BODY></ENVELOPE>'
         client=NS(id='client',tenant_id='firm',tally_company='Company',tally_setup={'company_guid':'guid'})
@@ -109,3 +113,8 @@ class PartySyncReadbackTests(unittest.IsolatedAsyncioTestCase):
         p,_,error=await self.scenario(auto_enrich=True,changed_opening=True)
         self.assertEqual(p.sync_status,'verification_required')
         self.assertIn('Opening balance or bill allocations changed',error.detail)
+
+    async def test_closing_balance_change_cannot_be_marked_verified(self):
+        p,_,error=await self.scenario(auto_enrich=True,changed_closing=True)
+        self.assertEqual(p.sync_status,'verification_required')
+        self.assertIn('closing balance changed',error.detail)
