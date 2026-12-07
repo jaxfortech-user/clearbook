@@ -772,6 +772,9 @@ async def create_voucher_from_document(
         data["default_expense_ledger"] = vd.expense_ledger
         if vd.cost_centre and not data.get("cost_centre"):
             data["cost_centre"] = vd.cost_centre
+    else:
+        from app.services.expense_selection import select_service_expense
+        data = await select_service_expense(db, client_row, data)
     try:
         suggestion = suggest_voucher_entries(data, own_company=own_name)
         if suggestion.get("needs_review"):
