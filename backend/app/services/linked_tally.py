@@ -468,11 +468,12 @@ class TallyGateway:
         """Reconstruct dated stock by item/location/batch, never use today's stock for backdated sales."""
         wanted = {(i["name"], i["godown"], i.get("batch") or "Primary Batch")
                   for n in plan for i in n["items"]}
+        wanted_names = {key[0] for key in wanted}
         balances = defaultdict(Decimal)
         masters = await self.stock_collection('OpeningStock', ['Name', 'BaseUnits', 'OpeningBalance',
             'BatchAllocations.GodownName', 'BatchAllocations.BatchName',
             'BatchAllocations.OpeningBalance', 'BatchAllocations.OpeningValue'])
-        for name in sorted({key[0] for key in wanted}):
+        for name in sorted(wanted_names):
             master = masters.get(name)
             if master is None or master.find('OPENINGBALANCE') is None:
                 raise LinkedPostingError(f'Opening stock for {name} was not returned by Tally; availability is unverified')
@@ -490,25 +491,46 @@ class TallyGateway:
                 raise LinkedPostingError(f"Opening stock allocations for {name} could not be reconciled by godown and batch")
         last = max(date.fromisoformat(n["details"]["date"]) for n in plan)
         vouchers = await self._vouchers(date(1900, 1, 1), last,
-            "GUID,RemoteID,Date,IsCancelled,IsOptional,AllInventoryEntries.*,LedgerEntries.*")
+            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
         movements = []
         for voucher in vouchers:
             if not active(voucher): continue
             lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
             for line in lines:
                 name = txt(line, "STOCKITEMNAME")
-                for batch in line.findall("BATCHALLOCATIONS.LIST"):
+                if name not in wanted_names:
+                    continue
+                batches = line.findall('BATCHALLOCATIONS.LIST')
+                line_qty = txt(line, 'ACTUALQTY')
+                line_physical = abs(quantity(line_qty)[0]) if line_qty else None
+                if not batches and line_qty and quantity(line_qty)[0] != 0:
+                    raise LinkedPostingError(f'Tally omitted batch allocations for a physical movement of {name}; availability is unverified')
+                allocated_physical = Decimal(0)
+                for batch in batches:
                     raw = txt(batch, "ACTUALQTY")
-                    if not raw: continue
-                    qty = abs(quantity(raw)[0]) * (1 if txt(line, "ISDEEMEDPOSITIVE").casefold() == "yes" else -1)
+                    if not raw:
+                        if line_physical:
+                            raise LinkedPostingError(f'Tally omitted a batch movement quantity for {name}; availability is unverified')
+                        continue
+                    physical_qty = quantity(raw)[0]
+                    allocated_physical += abs(physical_qty)
+                    if physical_qty == 0:
+                        continue
+                    direction = txt(line, 'ISDEEMEDPOSITIVE').casefold()
+                    if direction not in ('yes', 'no'):
+                        raise LinkedPostingError(f'Tally omitted the movement direction for {name}; availability is unverified')
+                    qty = abs(physical_qty) * (1 if direction == "yes" else -1)
                     movements.append((txt(voucher, "DATE"), (name, txt(batch, "GODOWNNAME"), txt(batch, "BATCHNAME") or "Primary Batch"), qty))
+                if line_physical is not None and line_physical != allocated_physical:
+                    raise LinkedPostingError(f'Physical movement allocations for {name} do not reconcile to the inventory line quantity; availability is unverified')
         # A partial detail export must never make unavailable stock appear safe.
         closing = await self.stock([i for n in plan for i in n["items"]])
         for name in closing:
-            reconstructed = sum((value for key, value in balances.items() if key[0] == name), Decimal(0))
-            reconstructed += sum((qty for _, key, qty in movements if key[0] == name), Decimal(0))
+            opening_total = sum((value for key, value in balances.items() if key[0] == name), Decimal(0))
+            movement_total = sum((qty for _, key, qty in movements if key[0] == name), Decimal(0))
+            reconstructed = opening_total + movement_total
             if reconstructed != num(closing[name]):
-                raise LinkedPostingError(f"Detailed stock history for {name} does not reconcile to Tally closing stock; availability is unverified")
+                raise LinkedPostingError(f"Detailed stock history for {name} does not reconcile to Tally closing stock: opening {opening_total} + movements {movement_total} = {reconstructed}, Tally closing {closing[name]}; availability is unverified")
         movements.sort(key=lambda row: row[0])
         cursor = 0
         issues = []

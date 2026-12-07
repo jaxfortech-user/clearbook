@@ -46,6 +46,39 @@ class StockCollectionReadbackTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LinkedPostingError, 'does not reconcile'):
             await self.gateway.availability_issues(self.plan)
 
+    async def test_history_requests_full_native_voucher_and_nested_batch_allocations(self):
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+        fetch = self.gateway._vouchers.await_args.args[2]
+        self.assertEqual(fetch.split(',')[0], '*')
+        self.assertIn('AllInventoryEntries.BatchAllocations.*', fetch)
+
+    async def test_nonzero_movement_without_direction_is_rejected(self):
+        line = self.gateway._vouchers.return_value[0].find('ALLINVENTORYENTRIES.LIST')
+        line.remove(line.find('ISDEEMEDPOSITIVE'))
+        with self.assertRaisesRegex(LinkedPostingError, 'omitted the movement direction'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_missing_batch_actual_quantity_cannot_be_replaced_with_billed_quantity(self):
+        line = self.gateway._vouchers.return_value[0].find('ALLINVENTORYENTRIES.LIST')
+        ET.SubElement(line, 'ACTUALQTY').text = '80 Pcs'
+        batch = line.find('BATCHALLOCATIONS.LIST')
+        batch.find('ACTUALQTY').tag = 'BILLEDQTY'
+        with self.assertRaisesRegex(LinkedPostingError, 'omitted a batch movement quantity'):
+            await self.gateway.availability_issues(self.plan)
+
+    async def test_invoice_with_zero_physical_quantity_does_not_move_stock_twice(self):
+        invoice = ET.fromstring('<VOUCHER><DATE>20260507</DATE><ALLINVENTORYENTRIES.LIST>'
+            '<STOCKITEMNAME>Valve</STOCKITEMNAME><ACTUALQTY>0 Pcs</ACTUALQTY>'
+            '<BATCHALLOCATIONS.LIST><ACTUALQTY>0 Pcs</ACTUALQTY><BILLEDQTY>80 Pcs</BILLEDQTY>'
+            '</BATCHALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST></VOUCHER>')
+        self.gateway._vouchers.return_value.append(invoice)
+        self.assertEqual(await self.gateway.availability_issues(self.plan), [])
+
+    async def test_incomplete_history_diagnostic_includes_opening_movement_and_closing(self):
+        self.gateway._vouchers.return_value = []
+        with self.assertRaisesRegex(LinkedPostingError, r'opening 10 \+ movements 0 = 10, Tally closing 90'):
+            await self.gateway.availability_issues(self.plan)
+
     async def test_missing_opening_quantity_is_not_assumed_zero(self):
         self.opening.remove(self.opening.find('OPENINGBALANCE'))
         with self.assertRaisesRegex(LinkedPostingError, 'Opening stock.*not returned'):

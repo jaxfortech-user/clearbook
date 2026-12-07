@@ -1155,7 +1155,7 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
         if getattr(v, "logistics_mode", None) == "linked_notes":
             if client_obj is None:
                 return {"success": False, "error": "Use the saved client Tally connection for linked notes"}
-            await _ensure_ledgers_via_tunnel(company, client_obj, entries, v.voucher_type, party_data=party_data)
+            await _ensure_ledgers_via_tunnel(company, client_obj, entries, v.voucher_type, party_data=party_data, party_name=v.party_name)
             from app.services.linked_tally import post_linked
             return await post_linked(v, company, client_obj, attempt_id)
 
@@ -1179,7 +1179,7 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
             )
         pass
         _effective_client = client_obj if client_obj else type('C', (), {'tally_host': host, 'tally_port': port, 'tenant_id': None, 'id': v.client_id, 'name': company, 'tally_direct_mode': False})()
-        await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment", party_data=party_data)
+        await _ensure_ledgers_via_tunnel(company, _effective_client, entries, v.voucher_type or "payment", party_data=party_data, party_name=v.party_name)
         if stock_items:
             from app.services.linked_tally import TallyGateway, inventory_key
             gateway = TallyGateway(_effective_client, company, voucher_date, voucher_date)

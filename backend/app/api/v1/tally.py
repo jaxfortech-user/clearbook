@@ -589,7 +589,7 @@ def _guess_ledger_group(ledger_name: str, is_debit: bool, voucher_type: str) -> 
 
 def _create_ledger_xml(company: str, ledger_name: str, under_group: str,
                         trn: str = "", country: str = "") -> str:
-    trn_xml = f"\n          <VATREGISTRATIONNUMBER>{_xml_escape(trn)}</VATREGISTRATIONNUMBER>" if trn else ""
+    trn_xml = f"\n          <VATTINNUMBER>{_xml_escape(trn)}</VATTINNUMBER>" if trn else ""
     country_xml = f"\n          <COUNTRYOFRESIDENCE>{_xml_escape(country)}</COUNTRYOFRESIDENCE>" if country else ""
     return f"""<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
@@ -703,7 +703,7 @@ def _ensure_ledgers_exist_async_wrapper(company, client, entries, voucher_type):
             raise RuntimeError(f"Error creating ledger '{ledger_name}': {str(e)}")
     return created
 
-async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type, party_data: dict | None = None):
+async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type, party_data: dict | None = None, party_name: str | None = None):
     """Create any ledger the voucher uses that Tally doesn't have yet. Raises if one can't be created.
     party_data: optional dict with vendor_name/vendor_trn/buyer_name/buyer_trn for TRN passthrough."""
     from app.core.tally_routing import route_tally_xml
@@ -722,6 +722,14 @@ async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type,
             continue
         is_debit = entry.get("is_debit", True)
         under_group = _guess_ledger_group(ledger_name, is_debit, voucher_type)
+        # A counterparty's business name may contain Maintenance, Transport,
+        # Sales or Bank. Its verified role takes precedence over such keywords.
+        if party_name and ' '.join(ledger_name.casefold().split()) == ' '.join(party_name.casefold().split()):
+            party_group = {'sales': 'Sundry Debtors', 'receipt': 'Sundry Debtors',
+                'credit note': 'Sundry Debtors', 'purchase': 'Sundry Creditors',
+                'payment': 'Sundry Creditors', 'debit note': 'Sundry Creditors'}.get((voucher_type or '').lower().replace('_', ' '))
+            if party_group:
+                under_group = party_group
         trn = _trn_map.get(ledger_name.lower(), "")
         xml = _create_ledger_xml(company, ledger_name, under_group, trn=trn)
         try:
