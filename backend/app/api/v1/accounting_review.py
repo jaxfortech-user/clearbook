@@ -127,6 +127,7 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         if state=='needs_attention' and failed_post and failed_post.state=='needs_attention' and failed_post.result.get('message'):
             issues=[{'message':failed_post.result['message']}]
         items.append({'document_id':doc.id,'file_name':doc.file_name,'document_type':doc.document_type,
+            'filing_month':str(v.voucher_date)[:7] if v else str((doc.extracted_data or {}).get('invoice_date') or (doc.extracted_data or {}).get('document_date') or doc.created_at)[:7],
             'source_fingerprint':source_fingerprint(doc),'confidence':doc.confidence_score,
             'state':state,'issues':issues,'fingerprint':review.fingerprint if review and state=='ready_for_review' else None,
             'prepared_at':review.updated_at.isoformat() if review else None,

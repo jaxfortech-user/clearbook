@@ -8,7 +8,7 @@ import styles from './review.module.css';
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
 type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;source_fingerprint:string;confidence:number|null;
-  prepared_at:string|null;issues:{message:string}[];latest_job?:{message?:string;state:string;attempts:number};
+  prepared_at:string|null;filing_month:string;issues:{message:string}[];latest_job?:{message?:string;state:string;attempts:number};
   voucher:null|{id:string;type:string;status:string;party:string;date:string;amount:string;vat:string;currency:string;
     reference:string;original_invoice?:string;narration:string;entries:Entry[];stock_items:Record<string,unknown>[];
     delivery_notes:Record<string,unknown>[];receipt_notes:Record<string,unknown>[];verification?:{verified:boolean}}};
@@ -30,6 +30,7 @@ export default function AccountingReviewPage(){
   const input=useRef<HTMLInputElement>(null),generation=useRef(0);
   const initialPreparation=useRef(new Set<string>());
   const [canApprove,setCanApprove]=useState(false);
+  const [collapsedMonths,setCollapsedMonths]=useState<Record<string,boolean>>({});
   useEffect(()=>{getClients().then(setClients).catch(e=>setError(String(e)));setCanApprove(["ca_admin","super_admin"].includes(getAuthUser()?.role||""));},[]);
   useEffect(()=>{
     setSelected({});setAttested(false);setActive(null);setPreview(null);
@@ -97,6 +98,11 @@ export default function AccountingReviewPage(){
     setMessage("Preparing a fresh draft from the source. The previous draft is retained for audit.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Could not rebuild the draft");}finally{setBusy(false);}}
   const visible=queue.items;
+  const monthGroups=Object.entries(visible.reduce<Record<string,Item[]>>((groups,row)=>{
+    const month=row.filing_month||row.voucher?.date?.slice(0,7)||"undated";
+    (groups[month]??=[]).push(row);return groups;
+  },{})).sort(([a],[b])=>b.localeCompare(a));
+  function monthLabel(month:string){if(month==="undated")return "Date to confirm";const date=new Date(`${month}-01T12:00:00`);return Number.isNaN(date.valueOf())?month:date.toLocaleDateString(undefined,{month:"long",year:"numeric"});}
   return <div style={{background:"#f8fafc",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
     <main style={{padding:"24px clamp(12px,3vw,32px)",maxWidth:1800,margin:"auto"}}>
       <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center",marginBottom:20}}>
@@ -115,13 +121,20 @@ export default function AccountingReviewPage(){
       <div className={styles.workspace}>
         <section aria-label="Document queue" style={{background:"white",padding:16,borderRadius:10,border:"1px solid #e2e8f0"}}>
           {loading?<p role="status">Loading company documents…</p>:visible.length===0&&<p>No documents in this category.</p>}
-          {visible.map(row=><div key={row.document_id} style={{padding:"14px 6px",borderBottom:"1px solid #e2e8f0",background:active===row.document_id?"#eef2ff":"white"}}>
+          {monthGroups.map(([month,rows])=><section key={month} className={styles.monthGroup} aria-label={`${monthLabel(month)} filing`}>
+            <button type="button" className={styles.monthHeader} aria-expanded={!collapsedMonths[month]} onClick={()=>setCollapsedMonths(old=>({...old,[month]:!old[month]}))}>
+              <span className={styles.monthChevron} aria-hidden="true">{collapsedMonths[month]?"›":"⌄"}</span>
+              <span className={styles.monthTitle}>{monthLabel(month)}<small>{rows.length} {rows.length===1?"document":"documents"}</small></span>
+              <span className={styles.monthStates}>{Object.entries(rows.reduce<Record<string,number>>((counts,row)=>({...counts,[row.state]:(counts[row.state]||0)+1}),{})).map(([state,count])=><span key={state}>{labels[state]||state} · {count}</span>)}</span>
+            </button>
+            {!collapsedMonths[month]&&rows.map(row=><div key={row.document_id} style={{padding:"14px 6px",borderBottom:"1px solid #e2e8f0",background:active===row.document_id?"#eef2ff":"white"}}>
             <div style={{display:"flex",gap:10,alignItems:"start"}}>
               {canApprove&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox" disabled={row.state!=="ready_for_review"||busy} checked={!!selected[row.document_id]} onChange={e=>{setSelected(old=>{const next={...old};if(e.target.checked&&row.fingerprint)next[row.document_id]=row.fingerprint;else delete next[row.document_id];return next;});setAttested(false);}}/>}
               <button style={{border:0,background:"none",textAlign:"left",cursor:"pointer",flex:1}} onClick={()=>{setActive(row.document_id);setError("");}}><strong>{row.file_name}</strong><div style={{marginTop:5,color:"#475569"}}>{row.voucher?.party||row.document_type||"Processing"}</div><div style={{marginTop:5}}>{row.voucher?`${row.voucher.currency||"AED"} ${Number(row.voucher.amount).toLocaleString(undefined,{minimumFractionDigits:2})} · `:""}{labels[row.state]||row.state}</div></button>
             </div>{row.issues.map((issue,i)=><p key={i} style={{color:"#92400e",fontSize:13,margin:"8px 0 0 24px"}}>{issue.message}</p>)}
             {row.latest_job?.message&&<p style={{fontSize:13,color:"#64748b"}}>{row.latest_job.message}</p>}
           </div>)}
+          </section>)}
           <div style={{display:"flex",gap:8,marginTop:16}}><button style={button} disabled={offset===0||busy} onClick={()=>setOffset(Math.max(0,offset-50))}>Previous</button><button style={button} disabled={offset+50>=queue.total||busy} onClick={()=>setOffset(offset+50)}>Next</button></div>
           {canApprove&&<div style={{marginTop:20,borderTop:"1px solid #e2e8f0",paddingTop:16}}><label><input type="checkbox" checked={attested} disabled={!Object.keys(selected).length||busy} onChange={e=>setAttested(e.target.checked)}/> I reviewed the source documents and proposed accounting for the selected entries.</label><p><button style={primary} disabled={!attested||!Object.keys(selected).length||busy} onClick={()=>void approve()}>Approve & queue {Object.keys(selected).length} reviewed entries</button></p><small>Posting runs in the background. Changed or expired proposals require a fresh review.</small></div>}
         </section>
