@@ -151,6 +151,48 @@ TRN: 100000000000001
         self.assertEqual(result["counterparty_name"], "Oasis Pipe & Fittings LLC")
         self.assertEqual(result["counterparty_trn"], "100000000000201")
 
+    def test_issued_by_and_issued_to_labels_automatically_correct_ai_direction(self):
+        text = """Tax Invoice
+Issued by
+TechFlow Services LLC
+Office 16, Technical Services Building, Al Karama
+Dubai, United Arab Emirates
+TRN: 100000000000204
+Issued to
+Meridian Coast Plumbing Trading LLC
+Unit 14, Crescent Trade Centre, Al Quoz Industrial Area 3
+Dubai, United Arab Emirates
+TRN: 100000000000001
+"""
+        result = classify_invoice_direction({'document_type':'sales_invoice','source_text':text,
+            'vendor_name':'Meridian Coast Plumbing Trading LLC','buyer_name':'TechFlow Services LLC'},
+            '100000000000001','Meridian Coast Plumbing Trading LLC')
+        self.assertEqual(result['document_type'],'purchase_invoice')
+        self.assertEqual(result['verified_declared_side'],'supplier_invoice')
+        self.assertEqual(result['vendor_name'],'TechFlow Services LLC')
+        self.assertEqual(result['vendor_trn'],'100000000000204')
+        self.assertEqual(result['buyer_name'],'Meridian Coast Plumbing Trading LLC')
+
+    def test_issued_by_and_issued_to_labels_identify_our_sales_invoice(self):
+        text = """Tax Invoice
+Issued by
+Meridian Coast Plumbing Trading LLC
+Unit 14, Crescent Trade Centre, Al Quoz Industrial Area 3
+Dubai, United Arab Emirates
+TRN: 100000000000001
+Issued to
+Harbor Build Facilities LLC
+Office 304, Harbour Square, Business Bay
+Dubai, United Arab Emirates
+TRN: 100000000000101
+"""
+        result = classify_invoice_direction({'document_type':'purchase_invoice','source_text':text},
+            '100000000000001','Meridian Coast Plumbing Trading LLC')
+        self.assertEqual(result['document_type'],'sales_invoice')
+        self.assertEqual(result['verified_declared_side'],'our_sales_invoice')
+        self.assertEqual(result['buyer_name'],'Harbor Build Facilities LLC')
+        self.assertEqual(result['buyer_trn'],'100000000000101')
+
 
 if __name__ == "__main__":
     unittest.main()

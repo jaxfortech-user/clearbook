@@ -12,11 +12,11 @@ import re
 import copy
 
 TRN_RE = re.compile(r"TRN[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
-BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to|credit\s+issued\s+to(?:\s+(?:buyer|customer))?)\s*:?\s*(.*)$", re.IGNORECASE)
+BILL_TO_RE = re.compile(r"^\s*(?:bill\s+to|buyer\s*/\s*bill\s+to|issued\s+to|credit\s+issued\s+to(?:\s+(?:buyer|customer))?)\s*:?\s*(.*)$", re.IGNORECASE)
 PARTY_LABEL_RE = re.compile(
-    r"^\s*(party|issued\s+to|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|credit\s+note\s+issuer|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
+    r"^\s*(party|issued\s+by|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|credit\s+note\s+issuer|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
     re.IGNORECASE)
-LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
+LABEL_WORDS = {"party", "bill to", "buyer / bill to", "issued by", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
                "supplier / invoice issuer", "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note",
                "credit note issuer", "credit issued to", "credit issued to buyer", "credit issued to customer"}
 MAX_TEXT = 1000000
