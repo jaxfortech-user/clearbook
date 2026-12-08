@@ -78,6 +78,8 @@ def _source_note(data):
 
 async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False,item_aliases=None):
     """Return (notes, ready, message); only ready plans are suitable for linked posting."""
+    note_label = "receipt note (GRN)" if purchase else "delivery note"
+    note_label_plural = "receipt notes (GRNs)" if purchase else "delivery notes"
     if not stock_items:
         return [], False, "The invoice has no extracted stock lines."
 
@@ -119,16 +121,16 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
     for candidate in candidates:
         by_number.setdefault(candidate[2], []).append(candidate)
     if not by_number:
-        return [], False, "No extracted delivery note documents linked to this invoice were found. Upload the delivery notes to fill these quantities automatically."
+        return [], False, f"No extracted {note_label} documents linked to this invoice were found. Upload the {note_label_plural} to fill these quantities automatically."
     ambiguous = [number for number, matches in by_number.items() if len(matches) > 1]
     if ambiguous:
-        return [], False, "More than one active delivery note has the same number. Archive the duplicate or review the source documents before allocating stock."
+        return [], False, f"More than one active {note_label} has the same number. Archive the duplicate or review the source documents before allocating stock."
 
     ordered_keys = [key for key in headers if key in by_number]
     ordered_keys.extend(key for key in by_number if key not in headers)
     missing = [headers[key]["delivery_note_no"] for key in headers if key not in by_number]
     if missing:
-        return [], False, "Source delivery notes are missing for: " + ", ".join(missing) + ". Upload or review them before posting linked stock notes."
+        return [], False, f"Source {note_label_plural} are missing for: " + ", ".join(missing) + ". Upload or review them before posting linked stock notes."
 
     totals = [Decimal("0") for _ in stock_items]
     result = []
@@ -136,14 +138,14 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
         row, data, _ = by_number[number_key][0]
         note = _source_note(data)
         if not note or not note.get("date"):
-            return [], False, f"Delivery note {_note_number(data)} is missing its date. Correct its extraction before allocating stock."
+            return [], False, f"{note_label.title()} {_note_number(data)} is missing its date. Correct its extraction before allocating stock."
         header = headers.get(number_key, {})
         note = {key: value if value not in (None, "") else header.get(key)
                 for key, value in note.items()}
         allocations = []
         line_items = data.get("line_items") or []
         if not line_items:
-            return [], False, f"Delivery note {note['delivery_note_no']} has no extracted goods quantities. Re-extract or correct the source document."
+            return [], False, f"{note_label.title()} {note['delivery_note_no']} has no extracted goods quantities. Re-extract or correct the source document."
         for item in line_items:
             if not isinstance(item, dict) or not item.get("description"):
                 return [], False, f"A goods line on {note['delivery_note_no']} could not be identified. Review its extraction."
@@ -169,7 +171,7 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
                                 "godown": str(godown or "").strip(), "batch": str(batch or "").strip()})
             totals[index] += quantity
         if len({a["stock_line_index"] for a in allocations}) != len(allocations):
-            return [], False, f"Delivery note {note['delivery_note_no']} repeats an invoice item. Review its extracted lines."
+            return [], False, f"{note_label.title()} {note['delivery_note_no']} repeats an invoice item. Review its extracted lines."
         note["allocations"] = allocations
         result.append(note)
 
@@ -179,8 +181,8 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
         except (InvalidOperation, TypeError):
             expected = Decimal("0")
         if totals[index] != expected:
-            return [], False, (f"Delivery quantities for {stock.get('name')} total {totals[index]} "
-                               f"but the invoice has {expected}. Review the delivery documents; quantities were not auto-filled.")
+            return [], False, (f"{note_label.title()} quantities for {stock.get('name')} total {totals[index]} "
+                               f"but the invoice has {expected}. Review the source documents; quantities were not auto-filled.")
     if purchase:
         result = [{**{k: v for k, v in note.items() if k != "delivery_note_no"},
                    "receipt_note_no": note["delivery_note_no"]} for note in result]

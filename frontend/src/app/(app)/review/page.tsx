@@ -132,7 +132,7 @@ export default function AccountingReviewPage(){
               {canApprove&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox" disabled={row.state!=="ready_for_review"||busy} checked={!!selected[row.document_id]} onChange={e=>{setSelected(old=>{const next={...old};if(e.target.checked&&row.fingerprint)next[row.document_id]=row.fingerprint;else delete next[row.document_id];return next;});setAttested(false);}}/>}
               <button className={styles.documentSelect} aria-pressed={active===row.document_id} onClick={()=>{setActive(row.document_id);setError("");}}><strong>{row.file_name}</strong><div className={styles.documentParty}>{row.voucher?.party||row.document_type||"Processing"}</div><div className={styles.documentMeta}>{row.voucher?`${row.voucher.currency||"AED"} ${Number(row.voucher.amount).toLocaleString(undefined,{minimumFractionDigits:2})} · `:""}{labels[row.state]||row.state}</div></button>
             </div>{row.issues.map((issue,i)=><p key={i} style={{color:"#92400e",fontSize:13,margin:"8px 0 0 24px"}}>{issue.message}</p>)}
-            {row.latest_job?.message&&<p style={{fontSize:13,color:"#64748b"}}>{row.latest_job.message}</p>}
+            {row.latest_job?.message&&!row.issues.some(issue=>issue.message===row.latest_job?.message)&&<p style={{fontSize:13,color:"#64748b"}}>{row.latest_job.message}</p>}
           </article>)}</div>}
           </section>)}
           <div style={{display:"flex",gap:8,marginTop:16}}><button style={button} disabled={offset===0||busy} onClick={()=>setOffset(Math.max(0,offset-50))}>Previous</button><button style={button} disabled={offset+50>=queue.total||busy} onClick={()=>setOffset(offset+50)}>Next</button></div>
