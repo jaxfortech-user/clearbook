@@ -713,11 +713,24 @@ def resolve_inventory_mappings(details, catalog, mappings):
     for row in details.stock_items:
         source_name = row.name
         source_unit = row.per
-        target = item_aliases.get(inventory_key(source_name))
+        source_key = inventory_key(source_name)
+        target = item_aliases.get(source_key)
         if isinstance(target, dict):
             tally_name, tally_unit = target.get("name"), target.get("unit")
         else:
-            match = items.get(inventory_key(source_name))
+            match = items.get(inventory_key(target or source_name))
+            if not target and not match:
+                # Invoice extraction often prefixes a SKU before a slash while
+                # Tally stores the same human-readable item description. Learn
+                # only a unique strong name match whose base unit is compatible.
+                compatible = [master["name"] for master in catalog.get("stock_items", [])
+                              if _unit_equivalent(source_unit, master.get("unit", ""))]
+                candidate = _unique_inventory_match(source_name, compatible, "stock_items")
+                match = items.get(inventory_key(candidate)) if candidate else None
+                if match:
+                    target = {"name": match["name"], "unit": match["unit"]}
+                    item_aliases[source_key] = target
+                    learned["stock_items"][source_key] = target
             tally_name, tally_unit = (match or {}).get("name"), (match or {}).get("unit")
         changes = {}
         if tally_name:
