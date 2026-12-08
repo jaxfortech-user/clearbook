@@ -1,4 +1,4 @@
-.workspace { display:grid; grid-template-columns:minmax(250px,.65fr) minmax(0,2fr); gap:18px; align-items:start; }
+.workspace { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; align-items:start; }
 .monthGroup { margin:10px 0 16px; overflow:hidden; border:1px solid #e2e8f0; border-radius:12px; background:#fff; }
 .monthHeader { display:grid; width:100%; min-width:0; grid-template-columns:26px minmax(0,1fr); align-items:center; gap:10px 12px; padding:14px 12px; text-align:left; border:0; border-bottom:1px solid #e2e8f0; background:#f8fafc; color:#0f172a; cursor:pointer; }
 .monthHeader:hover { background:#f1f5f9; }
@@ -8,6 +8,13 @@
 .monthStates { display:flex; min-width:0; grid-column:2; justify-content:flex-start; gap:4px 8px; flex-wrap:wrap; color:#64748b; font-size:12px; }
 .monthStates span { min-width:0; overflow-wrap:anywhere; }
 .monthGroup > div { padding-left:14px !important; padding-right:14px !important; }
+.documentGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr)); gap:10px; padding:14px 0; }
+.documentCard { min-width:0; padding:14px; border:1px solid #e2e8f0; border-radius:10px; background:white; transition:border-color .15s,box-shadow .15s,background .15s; }
+.documentCard:hover { border-color:#a5b4fc; box-shadow:0 3px 12px #0f172a0c; }
+.documentCardActive { border-color:#6366f1; background:#eef2ff; box-shadow:0 0 0 1px #6366f133; }
+.documentSelect { min-width:0; flex:1; border:0; background:transparent; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
+.documentParty { margin-top:6px; color:#475569; font-size:13px; }
+.documentMeta { margin-top:8px; color:#64748b; font-size:12px; }
 .comparison { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; }
 .workspace button:disabled { opacity:.5; cursor:default; }
 .comparison iframe { min-height:620px; }
