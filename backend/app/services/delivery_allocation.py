@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from app.models.document import Document
+from app.services.logistics_extraction import normalize_logistics_locations
 
 
 def _key(value):
@@ -76,7 +77,7 @@ def _source_note(data):
     return note
 
 
-async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False,item_aliases=None):
+async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False,item_aliases=None,existing_notes=None):
     """Return (notes, ready, message); only ready plans are suitable for linked posting."""
     note_label = "receipt note (GRN)" if purchase else "delivery note"
     note_label_plural = "receipt notes (GRNs)" if purchase else "delivery notes"
@@ -99,7 +100,7 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
     rows = (await db.execute(query)).scalars().all()
     candidates = []
     for row in rows:
-        data = row.extracted_data or {}
+        data = normalize_logistics_locations(row.extracted_data or {})
         expected_type = "receipt_note" if purchase else "delivery_note"
         if data.get("document_type") not in (("receipt_note", "grn") if purchase else ("delivery_note",)) or row.document_type not in ((None, "receipt_note", "grn") if purchase else (None, "delivery_note")):
             continue
@@ -133,6 +134,19 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
         return [], False, f"Source {note_label_plural} are missing for: " + ", ".join(missing) + ". Upload or review them before posting linked stock notes."
 
     totals = [Decimal("0") for _ in stock_items]
+    existing_allocations = {}
+    for old_note in existing_notes or []:
+        if not isinstance(old_note, dict):
+            continue
+        old_number = _key(old_note.get("delivery_note_no") or old_note.get("receipt_note_no") or old_note.get("number"))
+        for allocation in old_note.get("allocations") or []:
+            if not isinstance(allocation, dict):
+                continue
+            try:
+                old_index = int(allocation.get("stock_line_index"))
+            except (TypeError, ValueError):
+                continue
+            existing_allocations[(old_number, old_index)] = allocation
     result = []
     for number_key in ordered_keys:
         row, data, _ = by_number[number_key][0]
@@ -165,8 +179,9 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
                 quantity = Decimal("0")
             if quantity <= 0:
                 return [], False, f"A delivered quantity on {note['delivery_note_no']} is missing or invalid. Review its extraction."
-            godown = item.get("godown") or data.get("godown")
-            batch = item.get("batch") or data.get("batch")
+            prior = existing_allocations.get((number_key, index), {})
+            godown = item.get("godown") or data.get("godown") or prior.get("godown")
+            batch = item.get("batch") or data.get("batch") or prior.get("batch")
             allocations.append({"stock_line_index": index, "quantity": str(quantity),
                                 "godown": str(godown or "").strip(), "batch": str(batch or "").strip()})
             totals[index] += quantity

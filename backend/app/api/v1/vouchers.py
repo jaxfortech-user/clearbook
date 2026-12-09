@@ -685,7 +685,9 @@ async def auto_allocate_deliveries(voucher_id: str, db: AsyncSession = Depends(g
 
     from app.services.delivery_allocation import allocate_delivery_notes
     notes, ready, reason = await allocate_delivery_notes(
-        db, invoice_doc, invoice_doc.extracted_data, voucher.stock_items or [], purchase=(voucher.voucher_type or "").lower() == "purchase"
+        db, invoice_doc, invoice_doc.extracted_data, voucher.stock_items or [],
+        purchase=(voucher.voucher_type or "").lower() == "purchase",
+        existing_notes=(voucher.receipt_notes or voucher.delivery_notes) if (voucher.voucher_type or "").lower() == "purchase" else voucher.delivery_notes,
     )
     if not ready:
         raise HTTPException(422, reason or "Delivery note quantities could not be matched safely")

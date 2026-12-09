@@ -3,6 +3,39 @@ import copy
 import re
 
 
+def _label_key(value):
+    return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+
+
+def _description_keys(value):
+    text = str(value or "").strip()
+    return {_label_key(part) for part in [text, *re.split(r"\s*(?:/|\\\\|\||\n|\r|;)\s*", text)] if _label_key(part)}
+
+
+def _row_location_pairs(source, line_items):
+    """Read explicit Godown / batch pairs printed after a goods row."""
+    lines = source.splitlines()
+    item_keys = [_description_keys(item.get("description")) for item in line_items if isinstance(item, dict)]
+    result = {}
+    used = set()
+    for item, keys in zip(line_items, item_keys):
+        if not isinstance(item, dict):
+            continue
+        matches = [index for index, line in enumerate(lines) if _description_keys(line) & keys]
+        # Do not guess when OCR repeats a product description or the source row
+        # cannot be tied to exactly one extracted goods line.
+        if len(matches) != 1 or matches[0] in used:
+            return {}
+        start = matches[0]
+        used.add(start)
+        for candidate in lines[start + 1:start + 5]:
+            pair = re.fullmatch(r"\s*([^/]+?)\s*/\s*([^/]+?)\s*", candidate)
+            if pair:
+                result[id(item)] = (pair.group(1).strip(), pair.group(2).strip())
+                break
+    return result
+
+
 def normalize_logistics_locations(data: dict) -> dict:
     result = copy.deepcopy(data)
     kind = str(result.get("document_type") or "").strip().lower().replace(" ", "_")
@@ -12,9 +45,27 @@ def normalize_logistics_locations(data: dict) -> dict:
     # Read only a labelled, unambiguous document-wide pair. Do not infer a
     # warehouse from the supplier/consignee address or a similar invoice.
     source = str(result.get("source_text") or "")
+    line_items = [item for item in result.get("line_items") or [] if isinstance(item, dict)]
+    goods_keys = set().union(*(_description_keys(item.get("description")) for item in line_items)) if line_items else set()
     rows = re.findall(
         r"^[ \t]*Godown[ \t]*/[ \t]*batch[ \t]*:?[ \t]*(?:\r?\n[ \t]*)?([^\r\n]+)",
         source, flags=re.I | re.M)
+    # A table's "Godown / batch" column is followed by a goods description;
+    # it is not a document-wide default. Exclude that heading from defaults.
+    table_rows = [row for row in rows if _description_keys(row) & goods_keys]
+    rows = [row for row in rows if row not in table_rows]
+    old_defaults = result.get("logistics_defaults_source") or {}
+    if old_defaults.get("label") == "Godown / batch" and old_defaults.get("value") in table_rows:
+        bad_pair = tuple(part.strip() for part in old_defaults["value"].split("/"))
+        if len(bad_pair) == 2:
+            if (result.get("godown"), result.get("batch")) == bad_pair:
+                result.pop("godown", None)
+                result.pop("batch", None)
+            for item in line_items:
+                if (item.get("godown"), item.get("batch")) == bad_pair:
+                    item.pop("godown", None)
+                    item.pop("batch", None)
+        result.pop("logistics_defaults_source", None)
     pairs = [tuple(part.strip() for part in row.split("/")) for row in rows]
     if len(pairs) == 1 and len(pairs[0]) == 2 and all(pairs[0]):
         godown, batch = pairs[0]
@@ -26,9 +77,16 @@ def normalize_logistics_locations(data: dict) -> dict:
             result["batch"] = batch
             result["logistics_defaults_source"] = {"label": "Godown / batch", "value": rows[0].strip()}
 
-    for item in result.get("line_items") or []:
+    row_pairs = _row_location_pairs(source, line_items)
+    for item in line_items:
         if not isinstance(item, dict):
             continue
+        pair = row_pairs.get(id(item))
+        if pair:
+            if not str(item.get("godown") or "").strip():
+                item["godown"] = pair[0]
+            if not str(item.get("batch") or "").strip():
+                item["batch"] = pair[1]
         for key in ("godown", "batch"):
             if not str(item.get(key) or "").strip() and isinstance(result.get(key), str) and result[key].strip():
                 item[key] = result[key].strip()

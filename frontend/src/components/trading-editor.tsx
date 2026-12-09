@@ -113,13 +113,15 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   useEffect(() => {
     const notes = purchase ? (voucher.receipt_notes || []) : (voucher.delivery_notes || []);
     const datedMovements = new Set(notes.map((note: any) => note.date).filter(Boolean));
-    const hasAllocations = notes.some((note: any) => (note.allocations || []).length > 0);
+    const allocationsNeedRefresh = notes.some((note: any) =>
+      !(note.allocations || []).length || (note.allocations || []).some((allocation: any) =>
+        !String(allocation.godown || "").trim() || !String(allocation.batch || "").trim()));
     const status = voucher.raw_status || voucher.status;
     if (autoAllocationAttemptedFor.current === voucher.id ||
         !["sales", "purchase"].includes((voucher.voucher_type || "").toLowerCase()) ||
         voucher.invoice_subtype !== "item_invoice" ||
         !["draft", "pending_approval"].includes(status) ||
-        voucher.tally_linked_posting || datedMovements.size < 2 || hasAllocations) return;
+        voucher.tally_linked_posting || datedMovements.size < 2 || !allocationsNeedRefresh) return;
 
     autoAllocationAttemptedFor.current = voucher.id;
     setLogisticsMode("linked_notes");
@@ -145,7 +147,8 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
   if (!["sales", "purchase", "credit note", "debit note"].includes((voucher.voucher_type || "").toLowerCase())) return null;
   const editable = ["draft", "pending_approval"].includes(voucher.raw_status || voucher.status);
   const supportingNotesMatched = !purchase && mode === "item_invoice" && dispatch.length > 0 &&
-    dispatch.every(note => note.allocations.length > 0);
+    dispatch.every(note => note.allocations.length > 0 && note.allocations.every(allocation =>
+      Boolean(allocation.godown.trim()) && Boolean(allocation.batch.trim())));
   const input = { padding: "9px 11px", border: "1px solid #d1d5db", borderRadius: 7, width: "100%", minWidth: 0, maxWidth: "100%", marginTop: 5, background: "#fff", color: "#111827", font: "inherit", boxSizing: "border-box" as const };
   const button = { padding: "9px 13px", border: "1px solid #d1d5db", borderRadius: 7, background: "#fff", color: "#374151", fontWeight: 600, cursor: "pointer" };
   const primaryButton = { ...button, border: "1px solid #4f5fe8", background: "#4f5fe8", color: "#fff" };
