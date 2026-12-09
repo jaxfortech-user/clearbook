@@ -45,4 +45,7 @@ class AccountingReview(Base):
     confirmed_source_hash: Mapped[str] = mapped_column(String(64),nullable=True)
     source_reviewed_by: Mapped[str] = mapped_column(String(255),nullable=True)
     source_reviewed_at: Mapped[datetime] = mapped_column(DateTime,nullable=True)
+    reviewed_fingerprint: Mapped[str] = mapped_column(String(64),nullable=True)
+    reviewed_by: Mapped[str] = mapped_column(String(255),nullable=True)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime,nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime,nullable=False,default=datetime.utcnow)

@@ -126,6 +126,7 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
             'filing_month':str(v.voucher_date)[:7] if v else str((doc.extracted_data or {}).get('invoice_date') or (doc.extracted_data or {}).get('document_date') or '')[:7] or 'undated',
             'source_fingerprint':source_fingerprint(doc),'confidence':doc.confidence_score,
             'state':state,'issues':issues,'fingerprint':review.fingerprint if review and state=='ready_for_review' else None,
+            'reviewed':bool(review and state=='ready_for_review' and review.reviewed_fingerprint==fingerprint),
             'prepared_at':review.updated_at.isoformat() if review else None,
             'voucher':({'id':v.id,'type':v.voucher_type,'status':v.status,'party':v.party_name,
                 'date':str(v.voucher_date),'amount':str(v.amount),'vat':str(v.tax_amount or 0),'currency':v.currency,
@@ -165,6 +166,31 @@ class ReviewedItem(BaseModel):
 class SourceReview(BaseModel):
     fingerprint:str=Field(min_length=64,max_length=64)
     reviewed:bool
+
+@router.post('/{client_id}/mark-reviewed/{document_id}',status_code=200)
+async def mark_proposal_reviewed(client_id:str,document_id:str,body:ReviewedItem,
+                                 db=Depends(get_db),user=Depends(get_current_user)):
+    """Save that a user checked this exact prepared proposal without approving it."""
+    client=await company_for(db,user,client_id)
+    doc=(await db.execute(select(Document).where(Document.id==document_id,
+        Document.client_id==client.id,Document.tenant_id==client.tenant_id).with_for_update())).scalar_one_or_none()
+    if not doc or doc.status=='archived': raise HTTPException(404,'Document not found')
+    review=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id,
+        AccountingReview.tenant_id==client.tenant_id,AccountingReview.client_id==client.id).with_for_update())).scalar_one_or_none()
+    if not review or not review.voucher_id or review.state!='ready_for_review':
+        raise HTTPException(409,'Refresh checks and resolve attention items before marking this proposal reviewed')
+    voucher=(await db.execute(select(Voucher).where(Voucher.id==review.voucher_id,
+        Voucher.tenant_id==client.tenant_id,Voucher.client_id==client.id).with_for_update())).scalar_one_or_none()
+    if (not voucher or voucher.status!='draft' or review.fingerprint!=body.fingerprint
+        or proposal_fingerprint(doc,voucher,client)!=body.fingerprint):
+        raise HTTPException(409,'The proposal changed. Refresh checks and review the latest version.')
+    review.reviewed_fingerprint=body.fingerprint
+    review.reviewed_by=user.email
+    review.reviewed_at=datetime.utcnow()
+    await audit_log(db,'document',doc.id,'accounting_proposal_reviewed',client_id=client.id,
+        tenant_id=client.tenant_id,actor=user.email,details={'fingerprint':body.fingerprint})
+    await db.commit()
+    return {'message':'Review saved. The draft remains unapproved and unposted.'}
 
 @router.post('/{client_id}/source-review/{document_id}',status_code=202)
 async def confirm_source_review(client_id:str,document_id:str,body:SourceReview,

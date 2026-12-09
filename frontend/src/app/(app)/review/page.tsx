@@ -7,7 +7,7 @@ import { getAuthUser } from "@/lib/auth";
 import styles from './review.module.css';
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
-type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;source_fingerprint:string;confidence:number|null;
+type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;confidence:number|null;
   prepared_at:string|null;filing_month:string;issues:{message:string}[];latest_job?:{message?:string;state:string;attempts:number};
   voucher:null|{id:string;type:string;status:string;party:string;date:string;amount:string;vat:string;currency:string;
     reference:string;original_invoice?:string;narration:string;entries:Entry[];stock_items:Record<string,unknown>[];
@@ -95,6 +95,10 @@ export default function AccountingReviewPage(){
     await api.post(`/api/v1/accounting-review/${client}/source-review/${row.document_id}`,{reviewed:true,fingerprint:row.source_fingerprint});
     setMessage("Source field review recorded. Readiness checks are running again.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Could not record field review");}finally{setBusy(false);}}
+  async function markReviewed(row:Item){if(!row.fingerprint)return;setBusy(true);setError("");try{
+    await api.post(`/api/v1/accounting-review/${client}/mark-reviewed/${row.document_id}`,{document_id:row.document_id,fingerprint:row.fingerprint});
+    setMessage("Review saved. This draft remains unapproved and unposted.");await refresh();
+  }catch(e){setError(e instanceof Error?e.message:"Could not save review");}finally{setBusy(false);}}
   async function withdraw(id:string){setBusy(true);setError("");try{
     await api.post(`/api/v1/accounting-review/${client}/withdraw/${id}`,{});
     setMessage("Approval withdrawn. Correct the draft or source fields, then refresh checks before approving again.");await refresh();
@@ -137,6 +141,8 @@ export default function AccountingReviewPage(){
             <div style={{display:"flex",gap:10,alignItems:"start"}}>
               {canApprove&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox" disabled={row.state!=="ready_for_review"||busy} checked={!!selected[row.document_id]} onChange={e=>{setSelected(old=>{const next={...old};if(e.target.checked&&row.fingerprint)next[row.document_id]=row.fingerprint;else delete next[row.document_id];return next;});setAttested(false);}}/>}
               <button className={styles.documentSelect} aria-pressed={active===row.document_id} onClick={()=>{setActive(row.document_id);setError("");}}><strong>{row.file_name}</strong><div className={styles.documentParty}>{row.voucher?.party||row.document_type||"Processing"}</div><div className={styles.documentMeta}>{row.voucher?`${row.voucher.currency||"AED"} ${Number(row.voucher.amount).toLocaleString(undefined,{minimumFractionDigits:2})} · `:""}{labels[row.state]||row.state}</div></button>
+              {row.voucher&&!['posted','posting'].includes(row.state)&&<span aria-label={row.reviewed?"Proposal reviewed":"Proposal not reviewed"} style={{display:"inline-block",marginTop:7,padding:"3px 8px",borderRadius:999,fontSize:12,fontWeight:600,color:row.reviewed?"#166534":"#92400e",background:row.reviewed?"#dcfce7":"#fef3c7"}}>{row.reviewed?"Reviewed · waiting for batch approval":"Not reviewed"}</span>}
+              {!row.voucher&&row.state==="supporting_document"&&<span style={{display:"inline-block",marginTop:7,padding:"3px 8px",borderRadius:999,fontSize:12,color:"#475569",background:"#f1f5f9"}}>Evidence only · no voucher to review</span>}
             </div>{row.issues.map((issue,i)=><p key={i} style={{color:"#92400e",fontSize:13,margin:"8px 0 0 24px"}}>{issue.message}</p>)}
             {row.latest_job?.message&&!row.issues.some(issue=>issue.message===row.latest_job?.message)&&<p style={{fontSize:13,color:"#64748b"}}>{row.latest_job.message}</p>}
           </article>)}</div>}
@@ -147,6 +153,7 @@ export default function AccountingReviewPage(){
         <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" style={{background:"white",padding:16,borderRadius:10,border:"1px solid #e2e8f0",minWidth:0}}>
           {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 style={{fontSize:18}}>{item.file_name}</h2>
             <div style={{display:"flex",gap:12,marginBottom:14}}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
+            {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{item.state==="ready_for_review"&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}
             <div className={styles.comparison}><div>
             {preview&&(previewType==="pdf"?<iframe title="Source document preview" src={preview} style={{width:"100%",height:420,border:"1px solid #e2e8f0"}}/>:["png","jpg","jpeg","webp"].includes(previewType)?<img alt="Source document" src={preview} style={{maxWidth:"100%",maxHeight:500,objectFit:"contain"}}/>:<a href={preview} target="_blank" rel="noreferrer">Open source file</a>)}
             {item.state==='needs_attention'&&item.issues.some(i=>i.message.startsWith('The extracted document needs a field review'))&&<p><button style={button} disabled={busy||!preview} onClick={()=>void confirmFields(item)}>I checked the source fields, company and counterparty</button></p>}
