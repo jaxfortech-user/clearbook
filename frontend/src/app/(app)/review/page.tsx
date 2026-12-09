@@ -53,7 +53,7 @@ export default function AccountingReviewPage(){
   },[client,offset,filter]);
   const item=queue.items.find(i=>i.document_id===active);
   useEffect(()=>{
-    if(active&&window.matchMedia("(max-width: 1250px)").matches){
+    if(active){
       detailPanel.current?.scrollIntoView({behavior:"smooth",block:"start"});
     }
   },[active]);

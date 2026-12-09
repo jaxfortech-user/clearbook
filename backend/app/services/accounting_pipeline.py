@@ -305,15 +305,17 @@ async def prepare_document(db,doc,user):
     if v.status=='draft' and not v.tally_linked_posting:
         if v.voucher_type in ('Sales','Purchase') and v.invoice_subtype=='item_invoice':
             from app.services.delivery_allocation import allocate_delivery_notes
-            if v.logistics_mode=='linked_notes' and (v.receipt_notes or v.delivery_notes):
-                await verify_supporting_snapshot(db,doc,v,client)
+            # Draft proposals must be refreshable when supporting notes or
+            # company item mappings arrive later. The immutable snapshot check
+            # belongs to the approved posting path, not draft preparation.
+            notes,ready,reason=await allocate_delivery_notes(db,doc,doc.extracted_data or {},v.stock_items or [],
+                purchase=v.voucher_type=='Purchase',item_aliases=company_item_aliases(client))
+            if not ready: raise HTTPException(422,reason)
+            if v.voucher_type=='Purchase':
+                v.receipt_notes=notes; v.delivery_notes=[]
             else:
-                notes,ready,reason=await allocate_delivery_notes(db,doc,doc.extracted_data or {},v.stock_items or [],
-                    purchase=v.voucher_type=='Purchase',item_aliases=company_item_aliases(client))
-                if not ready: raise HTTPException(422,reason)
-                if v.voucher_type=='Purchase': v.receipt_notes=notes
-                else: v.delivery_notes=notes
-                v.logistics_mode='linked_notes'
+                v.delivery_notes=notes; v.receipt_notes=[]
+            v.logistics_mode='linked_notes'
         if v.voucher_type in ('Credit Note','Debit Note') and v.invoice_subtype=='item_invoice' and not v.stock_items:
             from app.api.v1.vouchers import restore_return_stock
             await restore_return_stock(v.id,db,user)

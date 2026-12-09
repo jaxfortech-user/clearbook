@@ -1,4 +1,4 @@
-.workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(360px,.95fr); gap:18px; align-items:start; }
+.workspace { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; align-items:start; }
 .monthGroup { margin:10px 0 16px; overflow:hidden; border:1px solid #e2e8f0; border-radius:12px; background:#fff; }
 .monthHeader { display:grid; width:100%; min-width:0; grid-template-columns:26px minmax(0,1fr); align-items:center; gap:10px 12px; padding:14px 12px; text-align:left; border:0; border-bottom:1px solid #e2e8f0; background:#f8fafc; color:#0f172a; cursor:pointer; }
 .monthHeader:hover { background:#f1f5f9; }
@@ -18,10 +18,8 @@
 .comparison { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; }
 .workspace button:disabled { opacity:.5; cursor:default; }
 .comparison iframe { min-height:620px; }
-.workspace > section[aria-label="Source and proposed entry"] { position:sticky; top:230px; max-height:calc(100vh - 250px); overflow:auto; scroll-margin-top:230px; }
+.workspace > section[aria-label="Source and proposed entry"] { scroll-margin-top:230px; }
 @media(max-width:1250px) {
-  .workspace { grid-template-columns:minmax(0,1fr); }
-  .workspace > section[aria-label="Source and proposed entry"] { position:static; max-height:none; overflow:visible; scroll-margin-top:230px; }
   .comparison { grid-template-columns:minmax(0,1fr); }
 }
 @media(max-width:600px) { .monthHeader { align-items:start; } }
