@@ -57,7 +57,13 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
                else r'Customer(?: goods)? return note')
     if not re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M):
         raise HTTPException(422,'The supporting return note has a different movement direction')
-    note_ref = normalize_credit_reference({**note,'document_type':'credit_note'})
+    # A return note also names its related credit note. The extractor can put
+    # that number in reference_invoice_number; for this cross-check, trust only
+    # the source's explicitly labelled original-invoice reference.
+    corrected_fields=[field for field in (note.get('corrected_fields') or [])
+                      if field!='reference_invoice_number']
+    note_ref = normalize_credit_reference({**note,'document_type':'credit_note',
+        'reference_invoice_number':None,'corrected_fields':corrected_fields})
     if note_ref.get('credit_reference_review') or str(note_ref.get('reference_invoice_number') or '').casefold() != str(ref or '').casefold():
         raise HTTPException(422,'The return note does not reference the same original invoice')
     day = data.get('document_date') or data.get('invoice_date')
