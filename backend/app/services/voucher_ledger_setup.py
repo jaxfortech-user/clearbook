@@ -135,6 +135,6 @@ async def ensure_approved_invoice_ledgers(db, client, voucher, *, allow_create=F
                 raise HTTPException(409, f"Ledger '{item['name']}' has a conflicting group. Review its existing master")
     if missing:
         if not allow_create or voucher.status not in ('approved', 'queued_for_tally'):
-        raise HTTPException(409, 'A CA admin must approve and post this voucher to create its missing standard ledgers automatically')
+            raise HTTPException(409, 'A CA admin must approve and post this voucher to create its missing standard ledgers automatically')
         await create_reviewed_ledgers(db, client, voucher, missing,
             (client.tally_setup or {}).get('company_guid'), actor)
