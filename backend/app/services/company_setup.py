@@ -188,7 +188,7 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
                     continue
                 proposal = proposals.get(inventory_key(name))
                 automatic = bool(party_preflight and proposal)
-                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' will be created and verified when this approved invoice is posted" if automatic else f"Ledger '{name}' is missing. Review its company master setup",
+                issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' will be created and verified when this approved voucher is posted" if automatic else f"Ledger '{name}' is missing. Review its company master setup",
                                "proposed_ledger": proposal, 'automatic': automatic})
         centres = {str(row.get("cost_centre") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
         if centres:

@@ -1063,6 +1063,7 @@ _LEDGER_GROUP_MAP: dict[str, str] = {
     "VAT Recoverable":       "Duties & Taxes",
     # Sales & income
     "Sales Account":         "Sales Accounts",
+    "Sales Return":          "Sales Accounts",
     "Sales":                 "Sales Accounts",
     "Scrap Sales":           "Sales Accounts",
     "Service Revenue":       "Sales Accounts",

@@ -1,4 +1,4 @@
-"""Create only reviewed purchase/sales ledgers required by one company voucher."""
+"""Create only approved standard sales/purchase ledgers required by one voucher."""
 from fastapi import HTTPException
 from sqlalchemy import select
 from app.models.ledger import Ledger
@@ -25,8 +25,17 @@ async def ledger_proposals(db, client, voucher):
             grouped.setdefault(key, []).append(row)
     # Party and tax masters have separate verified workflows. Never guess their
     # group from debit/credit direction or copy the tenant's entire chart.
-    expected_group = {'purchase': 'Purchase Accounts', 'sales': 'Sales Accounts'}.get(
-        (voucher.voucher_type or '').lower())
+    voucher_kind=(voucher.voucher_type or '').strip().casefold()
+    expected_group = {'purchase': 'Purchase Accounts', 'sales': 'Sales Accounts'}.get(voucher_kind)
+    return_groups={
+        ('credit note',inventory_key('Sales Return')):('Sales Return','Sales Accounts'),
+        ('debit note',inventory_key('Purchase Return')):('Purchase Return','Purchase Accounts'),
+    }
+    # These two canonical contra ledgers have known groups. The extraction-time
+    # tenant chart can contain an older guessed group, so don't infer their
+    # Tally group from that record.
+    canonical={key:{'name':name,'group':group} for (kind,key),(name,group) in return_groups.items()
+        if kind==voucher_kind and key in names}
     from app.services.expense_selection import SERVICE_ACCOUNTS
     def permitted(row):
         if expected_group and row.group == expected_group:
@@ -35,9 +44,11 @@ async def ledger_proposals(db, client, voucher):
                 and not normalize_stock_items(voucher.stock_items, voucher.voucher_type)
                 and (row.tally_name, row.group) in SERVICE_ACCOUNTS.values())
 
-    return {key: {'name': matches[0].tally_name, 'group': matches[0].group}
+    result={key: {'name': matches[0].tally_name, 'group': matches[0].group}
             for key, matches in grouped.items() if len(matches) == 1 and expected_group
             and permitted(matches[0]) and key != inventory_key(voucher.party_name or '')}
+    result.update(canonical)
+    return result
 
 
 async def create_reviewed_ledgers(db, client, voucher, items, company_guid, actor):
@@ -99,8 +110,8 @@ async def create_reviewed_ledgers(db, client, voucher, items, company_guid, acto
 
 
 async def ensure_approved_invoice_ledgers(db, client, voucher, *, allow_create=False, actor='system'):
-    """Use the approved invoice and tenant chart to prepare its sales/purchase ledgers."""
-    if (voucher.voucher_type or '').lower() not in ('sales', 'purchase'):
+    """Create and verify only approved sales/purchase and return ledgers."""
+    if (voucher.voucher_type or '').strip().casefold() not in ('sales', 'purchase', 'credit note', 'debit note'):
         return
     proposals = await ledger_proposals(db, client, voucher)
     if not proposals:
@@ -124,6 +135,6 @@ async def ensure_approved_invoice_ledgers(db, client, voucher, *, allow_create=F
                 raise HTTPException(409, f"Ledger '{item['name']}' has a conflicting group. Review its existing master")
     if missing:
         if not allow_create or voucher.status not in ('approved', 'queued_for_tally'):
-            raise HTTPException(409, 'A CA admin must post the approved invoice to create its missing invoice ledgers automatically')
+        raise HTTPException(409, 'A CA admin must approve and post this voucher to create its missing standard ledgers automatically')
         await create_reviewed_ledgers(db, client, voucher, missing,
             (client.tally_setup or {}).get('company_guid'), actor)
