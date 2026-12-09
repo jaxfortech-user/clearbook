@@ -137,8 +137,8 @@ def issue_state(message):
 def source_kind(data):
     import re
     source=data.get('source_text') or ''
-    for heading,kind in (('Supplier goods return note','supplier_return_note'),
-                         ('Customer goods return note','customer_return_note')):
+    for heading,kind in ((r'Supplier(?: goods)? return note','supplier_return_note'),
+                         (r'Customer(?: goods)? return note','customer_return_note')):
         if re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M): return kind
     return str(data.get('document_type') or '').lower().replace(' ','_')
 
@@ -149,7 +149,7 @@ async def set_review(db,doc,state,issues=None,voucher=None,client=None):
         db.add(row)
     row.state=state; row.issues=issues or []; row.updated_at=datetime.utcnow()
     row.client_id=doc.client_id
-    row.voucher_id=voucher.id if voucher else row.voucher_id
+    row.voucher_id=voucher.id if voucher else None if state=='supporting_document' else row.voucher_id
     row.fingerprint=proposal_fingerprint(doc,voucher,client) if state=='ready_for_review' and voucher and client else None
     await db.commit()
     return row
@@ -267,6 +267,17 @@ async def prepare_document(db,doc,user):
     if len(active)>1: raise HTTPException(409,'Multiple active vouchers refer to this source; review duplicate records')
     v=active[0] if active else max(existing,key=lambda v:v.created_at) if existing else None
     if v and v.status=='rejected' and v.rejection_reason=='Superseded by corrected source' and doc.status=='reviewed': v=None
+    if v and v.status=='draft' and not v.tally_linked_posting:
+        current_data=normalize_credit_reference(classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name))
+        current_kind=source_kind(current_data)
+        if current_kind in ('supplier_return_note','customer_return_note'):
+            # Older extraction rules could mistake a physical return note for a
+            # financial credit note. Retire only the unposted draft; never alter
+            # a submitted, approved, or Tally-linked voucher during refresh.
+            v.status='rejected'; v.rejection_reason='Reclassified as supporting physical return note'
+            v.updated_at=datetime.utcnow(); await db.flush()
+            doc.extracted_data=current_data; doc.document_type=current_kind
+            v=None
     if v and v.status not in ('draft','pending_approval'):
         return await set_review(db,doc,'posted' if v.status in POSTED and v.tally_verified_at else 'posting' if v.status in
             ('approved','queued_for_tally','posting_to_tally') else 'needs_attention',
@@ -280,6 +291,7 @@ async def prepare_document(db,doc,user):
         doc.extracted_data=data; doc.document_type=data.get('document_type')
         kind=source_kind(data)
         if kind in SUPPORTING:
+            doc.document_type=kind
             if kind!='supporting_file':
                 try: await verify_source_quality(db,doc)
                 except HTTPException as exc:

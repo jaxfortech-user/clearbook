@@ -12,7 +12,7 @@ EXTRACTION_PROMPT = """You are a precise UAE accounting document extractor. Alwa
 
 Extract structured data from this document. Return a JSON object with ALL of these fields (use null if not found):
 {
-    "document_type": "purchase_invoice|sales_invoice|receipt|payment_voucher|contra_voucher|journal_voucher|bank_statement|purchase_order|credit_note|debit_note|petty_cash|delivery_note|receipt_note|other",
+    "document_type": "purchase_invoice|sales_invoice|receipt|payment_voucher|contra_voucher|journal_voucher|bank_statement|purchase_order|credit_note|debit_note|petty_cash|delivery_note|receipt_note|customer_return_note|supplier_return_note|other",
     "invoice_subtype": "item_invoice|accounting_invoice",
     "is_handwritten": false,
     "language": "english|arabic|mixed",
@@ -102,6 +102,8 @@ RULES:
   - petty_cash: small cash expense reimbursement
   - receipt_note: a goods-receipt/GRN document listing goods actually received; capture receipt_note_number and received quantities; not a payment receipt
   - delivery_note: a dispatch/delivery document listing goods and delivered quantities; capture its own goods quantities and any related invoice number
+  - customer_return_note: a physical goods return from a customer, titled Customer Return Note or Customer Goods Return Note; do not treat it as a credit note
+  - supplier_return_note: a physical goods return to a supplier, titled Supplier Return Note or Supplier Goods Return Note; do not treat it as a debit or credit note
 - invoice_subtype: use "item_invoice" if the invoice has physical goods with quantity/rate/unit columns;
   use "accounting_invoice" if it's a service or single-amount billing (no stock items)
 - is_handwritten: true if any part of the document is handwritten

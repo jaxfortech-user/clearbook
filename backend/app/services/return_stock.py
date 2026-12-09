@@ -53,7 +53,8 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
         raise HTTPException(422,f'Upload one supporting return note {number} before preparing the physical return')
     note = matches[0].extracted_data or {}
     source = note.get('source_text') or ''
-    heading = 'Supplier goods return note' if voucher_type == 'Debit Note' else 'Customer goods return note'
+    heading = (r'Supplier(?: goods)? return note' if voucher_type == 'Debit Note'
+               else r'Customer(?: goods)? return note')
     if not re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M):
         raise HTTPException(422,'The supporting return note has a different movement direction')
     note_ref = normalize_credit_reference({**note,'document_type':'credit_note'})

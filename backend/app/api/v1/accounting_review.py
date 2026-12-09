@@ -109,6 +109,7 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
     items=[]
     for doc in docs:
         v=by_doc.get(doc.id); review=by_review.get(doc.id)
+        if review and review.state=='supporting_document': v=None
         work=[j for j in jobs if j.target_id in (doc.id,v.id if v else None)]
         state=states[doc.id]
         fingerprint=proposal_fingerprint(doc,v,client) if v else None
