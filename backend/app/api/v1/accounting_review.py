@@ -1,7 +1,7 @@
 """Company review queue and version-bound batch approval."""
 import uuid
 import logging
-from datetime import datetime,timedelta
+from datetime import datetime
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel,Field
 from sqlalchemy import select,func,case,and_,or_,update
@@ -35,7 +35,6 @@ def queue_selection(client):
         AccountingJob.target_id==Document.id,AccountingJob.action=='extract').order_by(
             AccountingJob.created_at.desc(),AccountingJob.id.desc()).limit(1).correlate(Document).scalar_subquery())
     stale=and_(AccountingReview.state=='ready_for_review',or_(
-        AccountingReview.updated_at<datetime.utcnow()-timedelta(minutes=15),
         Voucher.updated_at>AccountingReview.updated_at,Document.updated_at>AccountingReview.updated_at,
         client.updated_at>AccountingReview.updated_at))
     state=case(
@@ -114,12 +113,9 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         state=states[doc.id]
         fingerprint=proposal_fingerprint(doc,v,client) if v else None
         if state=='ready_for_review' and (not review or review.fingerprint!=fingerprint): state='needs_attention'
-        expired=bool(review and review.state=='ready_for_review' and review.updated_at<datetime.utcnow()-timedelta(minutes=15))
-        if expired: state='needs_attention'
         issues=list(review.issues or []) if review else []
         if review and review.state=='ready_for_review' and state=='needs_attention':
-            issues=[{'message':'Readiness checks expired. Refresh checks before approval.' if expired else
-                'The proposal changed. Refresh checks and review the latest version.'}]
+            issues=[{'message':'The proposal changed. Refresh checks and review the latest version.'}]
         if v and v.status=='verification_failed': issues=[{'message':'The existing Tally posting needs verification. Recovery checks it before any write.'}]
         if state=='needs_attention' and work and work[0].result.get('message'):
             issues.append({'message':work[0].result['message']})
@@ -262,12 +258,9 @@ async def approve_reviewed_item(db,user,client_id,item):
         raise HTTPException(409,'This proposal is no longer ready for approval')
     if review.fingerprint!=item.fingerprint or proposal_fingerprint(doc,v,client)!=item.fingerprint:
         raise HTTPException(409,'The proposal changed after review. Prepare and review the latest version.')
-    if review.updated_at<datetime.utcnow()-timedelta(minutes=15):
-        raise HTTPException(409,'The live checks expired. Prepare this company again before approval.')
-    # A fresh preparation already checked the live masters. Approval repeats
-    # local controls against that reviewed snapshot; temporary connector loss
-    # must not turn a reviewed batch into a long-running HTTP posting request.
-    # The posting worker independently repeats live identity/master/stock checks.
+    # Readiness does not expire just because time passed. Approval repeats local
+    # controls against the reviewed snapshot; the posting worker independently
+    # checks live Tally identity, masters and stock before it writes.
     await validate_proposal(db,doc,v,client,live=False)
     # Reacquire in a fixed order and reload before recording the durable intent.
     for model,identity in ((Client,client.id),(Document,doc.id),(Voucher,v.id),(AccountingReview,doc.id)):
