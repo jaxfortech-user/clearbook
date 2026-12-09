@@ -39,7 +39,7 @@ def _note_number(data):
                or data.get("invoice_number") or "").strip()
 
 
-def _invoice_note_headers(extracted):
+def _invoice_note_headers(extracted, existing_notes=None):
     headers = {}
     for raw in extracted.get("delivery_notes") or []:
         if not isinstance(raw, dict):
@@ -50,6 +50,16 @@ def _invoice_note_headers(extracted):
     if extracted.get("delivery_note_number"):
         number = str(extracted["delivery_note_number"]).strip()
         headers.setdefault(_key(number), {"delivery_note_no": number})
+    # The saved voucher can contain a note reference entered from the invoice
+    # or a prior source review even when invoice extraction missed that field.
+    # Use only the exact number as a link; the candidate must still be an
+    # extracted delivery-note document for this company and match its items.
+    for raw in existing_notes or []:
+        if not isinstance(raw, dict):
+            continue
+        number = str(raw.get("delivery_note_no") or raw.get("number") or "").strip()
+        if number:
+            headers.setdefault(_key(number), {**raw, "delivery_note_no": number})
     return headers
 
 
@@ -90,7 +100,7 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
             for note in invoice_data.get("receipt_notes", []) if isinstance(note, dict)],
             "delivery_note_number": invoice_data.get("receipt_note_number")}
     invoice_number = _key(invoice_data.get("document_number") or invoice_data.get("invoice_number"))
-    headers = _invoice_note_headers(invoice_data)
+    headers = _invoice_note_headers(invoice_data, existing_notes)
     query = select(Document).where(
         Document.tenant_id == invoice_doc.tenant_id,
         Document.client_id == invoice_doc.client_id,
