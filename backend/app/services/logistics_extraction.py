@@ -83,10 +83,10 @@ def normalize_logistics_locations(data: dict) -> dict:
             continue
         pair = row_pairs.get(id(item))
         if pair:
-            if not str(item.get("godown") or "").strip():
-                item["godown"] = pair[0]
-            if not str(item.get("batch") or "").strip():
-                item["batch"] = pair[1]
+            # The row-level source text is authoritative. Extraction can
+            # mistakenly place the full "Godown / batch" pair in one field
+            # and the item description in the other when it reads this table.
+            item["godown"], item["batch"] = pair
         for key in ("godown", "batch"):
             if not str(item.get(key) or "").strip() and isinstance(result.get(key), str) and result[key].strip():
                 item[key] = result[key].strip()

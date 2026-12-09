@@ -114,8 +114,13 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     const notes = purchase ? (voucher.receipt_notes || []) : (voucher.delivery_notes || []);
     const datedMovements = new Set(notes.map((note: any) => note.date).filter(Boolean));
     const allocationsNeedRefresh = notes.some((note: any) =>
-      !(note.allocations || []).length || (note.allocations || []).some((allocation: any) =>
-        !String(allocation.godown || "").trim() || !String(allocation.batch || "").trim()));
+      !(note.allocations || []).length || (note.allocations || []).some((allocation: any) => {
+        const godown = String(allocation.godown || "").trim();
+        const batch = String(allocation.batch || "").trim();
+        const stockName = voucher.stock_items?.[Number(allocation.stock_line_index)]?.name || "";
+        return !godown || !batch || godown.includes("/") ||
+          (!!stockName && inventoryMappingKey(batch) === inventoryMappingKey(stockName));
+      }));
     const status = voucher.raw_status || voucher.status;
     if (autoAllocationAttemptedFor.current === voucher.id ||
         !["sales", "purchase"].includes((voucher.voucher_type || "").toLowerCase()) ||
@@ -127,7 +132,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
     setLogisticsMode("linked_notes");
     setAllocationMessage("Checking source delivery notes for item quantities, godown and batch…");
     void fillDeliveryQuantities();
-  }, [voucher.id, voucher.voucher_type, voucher.invoice_subtype, voucher.delivery_notes, voucher.raw_status, voucher.status, voucher.tally_linked_posting, fillDeliveryQuantities]);
+  }, [voucher.id, voucher.voucher_type, voucher.invoice_subtype, voucher.delivery_notes, voucher.stock_items, voucher.raw_status, voucher.status, voucher.tally_linked_posting, fillDeliveryQuantities]);
   useEffect(() => {
     if (mode !== "item_invoice" || !voucher.stock_items?.length || autoInventoryAttemptedFor.current === voucher.id ||
         !["draft", "pending_approval"].includes(voucher.raw_status || voucher.status)) return;
@@ -282,7 +287,7 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
       </div>}
       {!purchase && mode === "item_invoice" && dispatch.length > 0 && <div style={{ marginTop: 14, padding: 14, border: `1px solid ${supportingNotesMatched ? "#a7f3d0" : "#bfdbfe"}`, borderRadius: 9, background: supportingNotesMatched ? "#ecfdf5" : "#eff6ff" }}>
         <strong style={{ color: supportingNotesMatched ? "#166534" : "#1e3a8a" }}>{supportingNotesMatched ? "Supporting documents matched" : "Supporting documents needed"}</strong>
-        <p style={{ margin: "6px 0 10px", color: "#334155", lineHeight: 1.5 }}>{supportingNotesMatched ? "Clearbook matched the delivery notes and filled the movement allocations from their extracted quantities, godown and batch. Review the movement details before saving or approval." : "Upload the delivery note files referenced by this invoice. Clearbook will extract the per-note item quantities, delivery details, godown and batch, then match totals to the invoice. It will stop for review if any detail is missing or inconsistent."}</p>
+        <p style={{ margin: "6px 0 10px", color: "#334155", lineHeight: 1.5 }}>{supportingNotesMatched ? "Clearbook matched the delivery notes and filled the movement quantities and source locations. Confirm each Tally godown and batch below is selected before saving or approval." : "Upload the delivery note files referenced by this invoice. Clearbook will extract the per-note item quantities, delivery details, godown and batch, then match totals to the invoice. It will stop for review if any detail is missing or inconsistent."}</p>
         <p style={{ margin: "0 0 10px", color: "#334155" }}>{supportingNotesMatched ? "Matched delivery notes: " : "Expected delivery notes: "}{dispatch.map((d, i) => d.delivery_note_no || `Delivery ${i + 1}`).join(", ")}</p>
         {!supportingNotesMatched && <>
           <input ref={supportingFilesRef} type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp" disabled={!editable || dirty || supportingUploadBusy || busy} onChange={e => void uploadSupportingDocuments(e.target.files)} style={{ display: "none" }} />
