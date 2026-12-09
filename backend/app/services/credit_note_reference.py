@@ -6,7 +6,7 @@ import re
 REFERENCE = re.compile(
     r"\b(?:original\s+(?:supplier\s+|sales\s+|purchase\s+|customer\s+)?invoice|"
     r"invoice\s+(?:being\s+credited|being\s+reversed)|credit\s+against\s+invoice)"
-    r"\s*(?:(?:number|no\.?)\s*)?[:#]?\s*([A-Z0-9][A-Z0-9/_-]*)", re.I)
+    r"(?:\s+reference)?\s*(?:(?:number|no\.?)\s*)?[:#]?\s*([A-Z0-9][A-Z0-9/_-]*)", re.I)
 
 
 def normalize_credit_reference(data):
