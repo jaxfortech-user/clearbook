@@ -167,9 +167,12 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         self.user.role='ca_admin'; self.user.tenant_id='another-tenant'
         await self.assert_http(404,self.approve())
 
-    async def test_expired_live_checks_require_repreparation(self):
+    async def test_unchanged_live_checks_remain_valid_after_16_minutes(self):
         self.review.updated_at=datetime.utcnow()-timedelta(minutes=16); self.session.commit()
-        await self.assert_http(409,self.approve())
+        result=await self.approve()
+        self.assertEqual(result['status'],'queued')
+        self.assertEqual(self.v.status,'approved')
+        self.assertEqual(self.review.state,'posting')
 
     async def test_upload_duplicate_returns_original_and_one_durable_extraction(self):
         with patch('app.api.v1.documents._upload_to_s3') as storage:
