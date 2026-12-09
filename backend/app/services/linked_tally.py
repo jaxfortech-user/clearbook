@@ -672,7 +672,11 @@ def _inventory_signature(value, kind):
 
 def _unique_inventory_match(source, choices, kind):
     """Return only an exact/strong, unique candidate; never choose a default."""
-    phrases = [part.strip() for part in re.split(r"[/|\n;]+", str(source or "")) if part.strip()] if kind == "stock_items" else [str(source or "").strip()]
+    # A slash can separate an SKU from its description ("BV15 / Valve"),
+    # but it is also part of common dimensions such as "1/2 inch". Only
+    # split a stock name on a slash when it is spaced like a delimiter; keep
+    # fractions together so an otherwise exact Tally description can match.
+    phrases = [part.strip() for part in re.split(r"\s+/\s+|[|\n;]+", str(source or "")) if part.strip()] if kind == "stock_items" else [str(source or "").strip()]
     source_signatures = [_inventory_signature(part, kind) for part in phrases]
     ranked = []
     for choice in choices:
