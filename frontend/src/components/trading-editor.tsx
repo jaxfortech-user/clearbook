@@ -289,6 +289,9 @@ export function TradingEditor({ voucher, onSaved, onDirtyChange }: { voucher: an
         <strong style={{ color: supportingNotesMatched ? "#166534" : "#1e3a8a" }}>{supportingNotesMatched ? "Supporting documents matched" : "Supporting documents needed"}</strong>
         <p style={{ margin: "6px 0 10px", color: "#334155", lineHeight: 1.5 }}>{supportingNotesMatched ? "Clearbook matched the delivery notes and filled the movement quantities and source locations. Confirm each Tally godown and batch below is selected before saving or approval." : "Upload the delivery note files referenced by this invoice. Clearbook will extract the per-note item quantities, delivery details, godown and batch, then match totals to the invoice. It will stop for review if any detail is missing or inconsistent."}</p>
         <p style={{ margin: "0 0 10px", color: "#334155" }}>{supportingNotesMatched ? "Matched delivery notes: " : "Expected delivery notes: "}{dispatch.map((d, i) => d.delivery_note_no || `Delivery ${i + 1}`).join(", ")}</p>
+        {supportingNotesMatched && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+          <button type="button" style={button} disabled={!editable || allocating || dirty || busy} onClick={() => void fillDeliveryQuantities()}>{allocating ? "Rechecking notes…" : "Recheck uploaded notes"}</button>
+        </div>}
         {!supportingNotesMatched && <>
           <input ref={supportingFilesRef} type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp" disabled={!editable || dirty || supportingUploadBusy || busy} onChange={e => void uploadSupportingDocuments(e.target.files)} style={{ display: "none" }} />
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
