@@ -950,7 +950,8 @@ async def post_voucher_to_tally(
         if verification.get("verified"):
             raise HTTPException(409, "The existing Tally voucher was found and verified. Refresh this page; do not create another.")
         if verification.get("reason") != "No exported Tally voucher with the Clearbook remote ID":
-            raise HTTPException(409, "Could not prove the earlier posting is absent from Tally. No new entry was sent; reconcile the existing voucher first.")
+            readback_reason = str(verification.get("reason") or "No specific read-back result was returned.").strip()[:300]
+            raise HTTPException(409, f"Could not prove the earlier posting is absent from Tally. Read-back result: {readback_reason} No new entry was sent; reconcile the existing voucher first.")
         from app.services.native_duplicates import find_native_duplicates
         from app.services.accounting_pipeline import verify_company_identity
         company_node = await verify_company_identity(client_lock, v.voucher_date)
