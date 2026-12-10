@@ -408,6 +408,9 @@ function DocumentDetailPage() {
   };
   const supplierName = String(doc?.extracted_data?.vendor_name ?? "");
   const supplierTrn = String(doc?.extracted_data?.vendor_trn ?? "");
+  const hasBankFeeLine = (doc?.extracted_data?.line_items || []).some(item =>
+    /\b(bank service fee|bank fees?|bank charges?)\b/i.test(String(item.description || item.item_name || ""))
+  );
 
   useEffect(() => {
     if (!doc?.client_id) return;
@@ -427,11 +430,11 @@ function DocumentDetailPage() {
       .then(rows => {
         const key = supplierKey(supplierName, supplierTrn);
         const match = rows.find(r => r.vendor_key === key);
-        setExpenseLedger(match?.expense_ledger ?? "");
+        setExpenseLedger(match?.expense_ledger ?? (hasBankFeeLine ? "Bank Charges" : ""));
       })
-      .catch(() => setExpenseLedger(""));
+      .catch(() => setExpenseLedger(hasBankFeeLine ? "Bank Charges" : ""));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc?.client_id, supplierName, supplierTrn]);
+  }, [doc?.client_id, supplierName, supplierTrn, hasBankFeeLine]);
 
   const handleSaveLedger = async () => {
     if (!doc?.client_id || !expenseLedger.trim()) return;
@@ -673,10 +676,11 @@ function DocumentDetailPage() {
                 <input
                   value={expenseLedger}
                   onChange={e => { setExpenseLedger(e.target.value); setLedgerSaved(false); }}
-                  placeholder="Expense ledger for this supplier"
-                  title="Tally expense ledger used for this supplier's invoices. Saved once, reused next time."
+                  placeholder={hasBankFeeLine ? "Suggested: Bank Charges" : "Expense ledger for this supplier"}
+                  title={hasBankFeeLine ? "Suggested from the bank service fee line. Confirm it exists in Tally before creating the voucher." : "Tally expense ledger used for this supplier's invoices. Saved once, reused next time."}
                   style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", width: "240px", background: "#ffffff" }}
                 />
+                {hasBankFeeLine && <span style={{ fontSize: "12px", color: "#64748b" }}>Suggested from “{String(doc?.extracted_data?.line_items?.find(item => /\b(bank service fee|bank fees?|bank charges?)\b/i.test(String(item.description || item.item_name || "")))?.description || "Bank Service Fee"}”.</span>}
                 <Button
                   size="sm"
                   variant="outline"
