@@ -153,12 +153,28 @@ export default function BankRecPage() {
               ))}
             </div>
 
+            <section aria-label="Book and statement balance check" style={{ background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, padding: "16px 20px" }}>
+              <strong>Statement and book reconciliation</strong>
+              {rec.statement_balance_check && <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 10, fontSize: 13 }}>
+                <span>Opening: AED {fmt(rec.statement_balance_check.opening)}</span>
+                <span>Net movement: AED {fmt(rec.statement_balance_check.net_movement)}</span>
+                <span>Expected closing: AED {fmt(rec.statement_balance_check.expected_closing)}</span>
+                <strong style={{ color: rec.statement_balance_check.balanced ? "#059669" : "#dc2626" }}>Statement closing: AED {fmt(rec.statement_balance_check.statement_closing)} · Difference AED {fmt(rec.statement_balance_check.difference)} · {rec.statement_balance_check.balanced ? "Agrees" : "Missing or incorrect statement items"}</strong>
+              </div>}
+              {rec.book_reconciliation?.available ? <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 10, fontSize: 13 }}>
+                <span>Book balance: AED {fmt(rec.book_reconciliation.book_balance ?? 0)}</span>
+                <span>Statement closing: AED {fmt(rec.book_reconciliation.statement_balance ?? rec.summary.closing_balance)}</span>
+                <span>Adjusted book: AED {fmt(rec.book_reconciliation.adjusted_book_balance ?? 0)}</span>
+                <strong style={{ color: rec.book_reconciliation.balanced ? "#059669" : "#dc2626" }}>Difference: AED {fmt(rec.book_reconciliation.variance ?? 0)} · {rec.book_reconciliation.balanced ? "Balanced" : "Needs review"}</strong>
+              </div> : <p style={{ margin: "8px 0 0", color: "#b45309", fontSize: 13 }}>{rec.book_reconciliation?.error || "Tally book balance is not available; completion will stay blocked."}</p>}
+            </section>
+
             {/* Unmatched first */}
             {unmatched.length > 0 && (
               <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
                 <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#fef3c7", display: "flex", alignItems: "center", gap: "8px" }}>
                   <AlertCircle size={13} color="#b45309" />
-                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309" }}>{unmatched.length} Unmatched Transactions — need Tally reference</span>
+                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309" }}>{unmatched.length} Transactions need review</span>
                 </div>
                 <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
@@ -180,7 +196,7 @@ export default function BankRecPage() {
                           {matchingId === txn.id ? (
                             <input
                               autoFocus
-                              value={matchInput[txn.id] ?? txn.suggested ?? ""}
+                              value={matchInput[txn.id] ?? txn.suggested_voucher_id ?? ""}
                               onChange={e => setMatchInput(p => ({ ...p, [txn.id]: e.target.value }))}
                               onKeyDown={e => { if (e.key === "Enter") handleMatch(txn); if (e.key === "Escape") setMatchingId(null); }}
                               placeholder="e.g. PAY-2605-010 or voucher ID"
@@ -189,6 +205,10 @@ export default function BankRecPage() {
                           ) : (
                             <span style={{ fontSize: "12px", color: txn.suggested ? "#b45309" : "#c0c0c0" }}>
                               {txn.suggested ? `Suggested: ${txn.suggested}` : "No suggestion"}
+                              {txn.suggested_voucher ? <span style={{ display: "block", color: "#525252", marginTop: 4, lineHeight: 1.5 }}>
+                                {txn.suggested_voucher.party || "Party not identified"} · {txn.suggested_voucher.date || "Date unavailable"} · AED {fmt(txn.suggested_voucher.amount)} · {txn.suggested_voucher.verified ? "Posted and verified" : `Draft: ${txn.suggested_voucher.status}`}
+                                {txn.suggested_voucher.bill_ref ? ` · Bill ${txn.suggested_voucher.bill_ref}` : ""}
+                              </span> : null}
                             </span>
                           )}
                         </td>
@@ -242,7 +262,7 @@ export default function BankRecPage() {
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: "#525252" }}>{fmt(txn.balance)}</td>
                       <td style={{ padding: "10px 16px" }}><StatusPill matched={true} /></td>
-                      <td style={{ padding: "10px 16px", fontSize: "12.5px", color: "#525252" }}>{txn.tally_ref ?? "—"}</td>
+                      <td style={{ padding: "10px 16px", fontSize: "12.5px", color: "#525252" }}>{txn.suggested_voucher ? <>{txn.suggested_voucher.reference || txn.tally_ref || "Tally voucher"}<span style={{ display: "block", fontSize: 11, color: "#737373" }}>{txn.suggested_voucher.party} · {txn.suggested_voucher.date} · AED {fmt(txn.suggested_voucher.amount)}</span></> : txn.tally_ref ?? "—"}</td>
                     </tr>
                   ))}
                 </tbody>

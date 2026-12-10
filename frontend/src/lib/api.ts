@@ -501,6 +501,8 @@ export interface BankTransaction {
   matched: boolean;
   tally_ref: string | null;
   suggested?: string | null;
+  suggested_voucher_id?: string | null;
+  suggested_voucher?: { reference: string; party: string; date: string; amount: number; status: string; verified: boolean; bill_ref?: string | null } | null;
 }
 
 export interface ReconciliationSummary {
@@ -521,6 +523,8 @@ export interface Reconciliation {
   status: string;
   transactions: BankTransaction[];
   summary: ReconciliationSummary;
+  book_reconciliation?: { available: boolean; balanced: boolean; book_balance?: number; statement_balance?: number; adjusted_book_balance?: number; variance?: number; all_reviewed?: boolean; error?: string };
+  statement_balance_check?: { opening: number; net_movement: number; expected_closing: number; statement_closing: number; difference: number; balanced: boolean } | null;
 }
 
 export async function uploadBankStatement(clientId: string, file: File, bankLedger?: string): Promise<Reconciliation> {

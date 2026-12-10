@@ -52,6 +52,8 @@ def _txn_out(t: BankTransaction) -> dict:
         "matched": bool(t.is_matched),
         "tally_ref": t.tally_ref,
         "suggested": getattr(t, "suggested_voucher_ref", None),
+        "suggested_voucher_id": t.suggested_voucher_id,
+        "suggested_voucher": getattr(t, "_suggested_voucher_details", None),
     }
 
 
@@ -62,10 +64,37 @@ async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
         .order_by(BankTransaction.transaction_date)
     )
     txns = result.scalars().all()
+    voucher_ids = {t.suggested_voucher_id for t in txns if t.suggested_voucher_id}
+    if voucher_ids:
+        voucher_rows = (await db.execute(select(Voucher).where(Voucher.id.in_(voucher_ids),
+            Voucher.client_id == rec.client_id, Voucher.tenant_id == rec.tenant_id))).scalars().all()
+        voucher_map = {str(v.id): v for v in voucher_rows}
+        for txn in txns:
+            voucher = voucher_map.get(str(txn.suggested_voucher_id or ""))
+            if voucher:
+                txn._suggested_voucher_details = {
+                    "reference": voucher.voucher_number or voucher.bill_ref or voucher.tally_voucher_id or "",
+                    "party": voucher.party_name or "",
+                    "date": voucher.voucher_date.isoformat() if voucher.voucher_date else "",
+                    "amount": float(voucher.amount or 0),
+                    "status": voucher.status,
+                    "verified": bool(voucher.tally_verified_at and voucher.status in ("synced_to_tally", "posted_to_tally")),
+                    "bill_ref": voucher.bill_ref,
+                }
     out_txns = [_txn_out(t) for t in txns]
     matched = sum(1 for t in out_txns if t["matched"])
     total_credits = sum(t["credit"] for t in out_txns)
     total_debits  = sum(t["debit"]  for t in out_txns)
+    statement_balance_check = None
+    if rec.opening_balance is not None:
+        expected_closing = Decimal(str(rec.opening_balance)) + sum(
+            (Decimal(str(t["credit"])) - Decimal(str(t["debit"])) for t in out_txns), Decimal("0"))
+        closing = Decimal(str(rec.statement_balance or 0))
+        statement_balance_check = {"opening": float(rec.opening_balance),
+            "net_movement": round(total_credits - total_debits, 2),
+            "expected_closing": float(expected_closing), "statement_closing": float(closing),
+            "difference": float(expected_closing - closing),
+            "balanced": abs(expected_closing - closing) <= Decimal("0.01")}
 
     # Resolve client name
     client_name = ""
@@ -81,6 +110,7 @@ async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
     bridge = await reconciliation_bridge(db, rec)
     return {
         "book_reconciliation": bridge,
+        "statement_balance_check": statement_balance_check,
         "id": rec.id,
         "reconciliation_scope": "clearbook_statement_matching",
         "tally_bank_reconciliation_verified": False,
@@ -156,28 +186,26 @@ async def _auto_match_and_suggest(
             v_amount = abs(float(movement))
             if v_amount == 0:
                 continue
-            if abs(v_amount - txn_amount) > _MATCH_AMOUNT_DIFF * max(v_amount, txn_amount) + 1:
+            if abs(v_amount - txn_amount) > _MATCH_AMOUNT_DIFF:
                 continue
-            # Amount roughly matches — check date window
-            if v.voucher_date and txn.transaction_date:
-                delta = abs((v.voucher_date - txn.transaction_date).days)
-                if delta <= _MATCH_TOLERANCE_DAYS:
-                    txn_ref = (txn.reference or "").strip().casefold()
-                    voucher_refs = [v.voucher_number, v.bill_ref, v.tally_voucher_id, v.id, v.narration]
-                    voucher_refs.extend(str(e.get("bill_ref") or "") for e in (v.approved_entries or v.ledger_entries or []))
-                    exact_reference = bool(txn_ref and any(txn_ref == str(ref or "").strip().casefold() for ref in voucher_refs))
-                    candidates.append((v, delta, v_amount, exact_reference))
+            if not v.voucher_date or not txn.transaction_date:
+                continue
+            delta = abs((v.voucher_date - txn.transaction_date).days)
+            txn_ref = (txn.reference or "").strip().casefold()
+            voucher_refs = [v.voucher_number, v.bill_ref, v.tally_voucher_id]
+            voucher_refs.extend(str(e.get("bill_ref") or "") for e in (v.approved_entries or v.ledger_entries or []))
+            exact_reference = bool(txn_ref and any(txn_ref == str(ref or "").strip().casefold() for ref in voucher_refs))
+            if exact_reference or delta <= _MATCH_TOLERANCE_DAYS:
+                candidates.append((v, delta, v_amount, exact_reference))
         # Never silently choose between two plausible vouchers, and never reuse a voucher.
         exact_candidates = [candidate for candidate in candidates if candidate[3]]
         best_candidates = exact_candidates if exact_candidates else candidates
         if len(best_candidates) == 1:
             v, delta, v_amount, _ = best_candidates[0]
             txn.suggested_voucher_id = str(v.id)
-            txn.suggested_voucher_ref = str(v.voucher_number or v.id)
+            txn.suggested_voucher_ref = str(v.voucher_number or v.bill_ref or v.tally_voucher_id or "Verified Tally voucher")
             already_used.add(str(v.id))
-            party=str(v.party_name or "").strip().casefold()
-            party_confirmed=not party or party in str(getattr(txn,"description","")).casefold()
-            if best_candidates[0][3] and party_confirmed and abs(v_amount - txn_amount) < _MATCH_AMOUNT_DIFF and delta <= 2:
+            if (best_candidates[0][3] or delta == 0) and abs(v_amount - txn_amount) <= _MATCH_AMOUNT_DIFF:
                 txn.is_matched = True
                 txn.tally_ref = str(v.voucher_number or v.id)
 
@@ -230,7 +258,7 @@ async def _resolve_counterpart(db, tenant_id: str, description: str, is_credit: 
     return _infer_party_from_description(text, is_credit), None
 
 
-async def _auto_create_vouchers(
+async def _create_exact_supplier_settlement_drafts(
     txns: list[BankTransaction],
     client_id: str,
     tenant_id: str,
@@ -239,92 +267,79 @@ async def _auto_create_vouchers(
     actor: str | None = None,
 ):
     """
-    For unmatched transactions that have no suggestion, auto-create draft
-    Receipt (credit) or Payment (debit) vouchers so the accountant can review.
-
-    bank_ledger_name: the actual Tally ledger name for the bank account
-                      (extracted from the statement header, e.g. "Emirates NBD Current Account")
+    Create a review-only payment draft when a debit line identifies exactly one
+    posted supplier bill by its exact reference and equals its full outstanding
+    balance. This clears the payable through an Agst Ref allocation; it never
+    records the expense a second time and is never posted automatically.
     """
     if not actor:
         raise ValueError("An authenticated preparer is required for bank-created drafts")
+    from app.services.accounting import verified_posting_filters
+    from app.services.bill_ledger import bill_rows
+    from app.models.client import Client
+    client = (await db.execute(select(Client).where(Client.id == client_id, Client.tenant_id == tenant_id))).scalar_one()
+    invoices = (await db.execute(select(Voucher).where(Voucher.client_id == client_id,
+        Voucher.tenant_id == tenant_id, *verified_posting_filters()))).scalars().all()
+    try:
+        bills = await bill_rows(db, client, max((t.transaction_date for t in txns), default=date.today()))
+    except Exception:
+        # Duplicate or inconsistent bill identities must never trigger a guessed settlement.
+        bills = []
     created = 0
-    # The uploading endpoint already resolved this exact account from this company.
-    from app.services.accounting import bank_leg
-    existing_events = (await db.execute(select(Voucher).where(Voucher.client_id == client_id,
-        Voucher.tenant_id == tenant_id, Voucher.status.notin_(["rejected","cancelled","voided"])))) .scalars().all()
     for txn in txns:
-        if txn.is_matched or txn.suggested_voucher_id:
-            continue  # already handled
-
-        expected = Decimal(str(txn.credit or 0))-Decimal(str(txn.debit or 0))
-        candidates = [v for v in existing_events if v.voucher_date and txn.transaction_date
-            and abs((v.voucher_date-txn.transaction_date).days)<=_MATCH_TOLERANCE_DAYS
-            and abs(bank_leg(v,bank_ledger_name)-expected)<=Decimal("0.01")]
-        if candidates:
-            if len(candidates)==1:
-                txn.suggested_voucher_id=candidates[0].id
-                txn.suggested_voucher_ref=candidates[0].voucher_number or candidates[0].id
-            continue  # Supporting bank evidence is not another financial event.
-        debit  = float(txn.debit  or 0)
-        credit = float(txn.credit or 0)
-        if debit == 0 and credit == 0:
+        if txn.is_matched or txn.suggested_voucher_id or not Decimal(str(txn.debit or 0)) or Decimal(str(txn.credit or 0)):
             continue
-
-        voucher_type = "Receipt" if credit > 0 else "Payment"
-        amount       = credit if credit > 0 else debit
-
-        # Try to extract a counterpart name from the description
-        counterpart, counterpart_cc = await _resolve_counterpart(db, tenant_id, txn.description or "", credit > 0)
-
-        # Ledger entries: bank account + counterpart
-        if credit > 0:
-            # Receipt: Dr Bank, Cr Counterpart (debtor / customer)
-            entries = [
-                {"ledger_name": bank_ledger_name, "is_debit": True,  "amount": round(amount, 2), "notes": txn.description or ""},
-                {"ledger_name": counterpart,       "is_debit": False, "amount": round(amount, 2), "notes": "Receipt from party", "cost_centre": counterpart_cc},
-            ]
-        else:
-            # Payment: Dr Counterpart (creditor / supplier), Cr Bank
-            entries = [
-                {"ledger_name": counterpart,       "is_debit": True,  "amount": round(amount, 2), "notes": "Payment to party", "cost_centre": counterpart_cc},
-                {"ledger_name": bank_ledger_name,  "is_debit": False, "amount": round(amount, 2), "notes": txn.description or ""},
-            ]
-
-        if credit == 0 and any(word in (txn.description or "").lower() for word in BANK_CHARGE_WORDS):
-            charge_total = Decimal(str(amount))
-            has_vat = bool(re.search(r"\bvat\b", txn.description or "", re.I))
-            if has_vat:
-                vat = (charge_total * Decimal("5") / Decimal("105")).quantize(Decimal("0.01"))
-                base = charge_total - vat
-                entries = [
-                    {"ledger_name": BANK_CHARGE_LEDGER, "is_debit": True, "amount": float(base), "notes": "Bank charge excluding VAT"},
-                    {"ledger_name": "Input VAT 5%", "is_debit": True, "amount": float(vat), "notes": "Input VAT on bank charge"},
-                    {"ledger_name": bank_ledger_name, "is_debit": False, "amount": float(charge_total), "notes": txn.description or ""},
-                ]
-
+        text_to_match = " ".join([txn.reference or "", txn.description or ""]).casefold()
+        matching_bills = [b for b in bills if b["side"] == "ap" and b["outstanding"] > Decimal("0.005")
+            and b["reference"].strip() and re.search(rf"(?<![a-z0-9]){re.escape(b['reference'].casefold())}(?![a-z0-9])", text_to_match)]
+        if len(matching_bills) != 1:
+            continue
+        bill = matching_bills[0]
+        amount = Decimal(str(txn.debit)).quantize(Decimal("0.01"))
+        if abs(bill["outstanding"] - amount) > Decimal("0.01"):
+            continue
+        invoice = next((v for v in invoices if v.id == bill["voucher_id"]), None)
+        if invoice is None:
+            continue
+        party = bill["party"]
+        existing_settlement = (await db.execute(select(Voucher.id).where(
+            Voucher.client_id == client_id, Voucher.tenant_id == tenant_id,
+            Voucher.voucher_type == "Payment", Voucher.bill_ref == bill["reference"],
+            Voucher.party_name == party, Voucher.status.notin_(["cancelled", "voided", "rejected"])
+        ).limit(1))).scalar_one_or_none()
+        if existing_settlement:
+            continue
+        amount_f = float(amount)
+        entries = [
+            {"ledger_name": party, "is_debit": True, "amount": amount_f, "bill_ref": bill["reference"], "notes": "Settlement of supplier invoice"},
+            {"ledger_name": bank_ledger_name, "is_debit": False, "amount": amount_f, "notes": txn.description or ""},
+        ]
         new_voucher = Voucher(
             id=str(uuid.uuid4()),
             tenant_id=tenant_id,
             client_id=client_id,
-            voucher_type=voucher_type,
+            voucher_type="Payment",
             voucher_date=txn.transaction_date,
             narration=txn.description or "",
-            amount=Decimal(str(amount)),
+            amount=amount,
             status="draft",
             created_by=actor,
             currency="AED",
             ledger_entries=entries,
-            party_name=counterpart,
-            declared_side=(
-                "bank_charges_voucher" if credit == 0 and any(word in (txn.description or "").lower() for word in BANK_CHARGE_WORDS)
-                else "bank_interest_received_voucher" if credit > 0 and re.search(r"\binterest\b", txn.description or "", re.I)
-                else "our_receipt_voucher" if credit > 0
-                else "our_payment_voucher"
-            ),
+            line_items=[{"ledger": party, "type": "debit", "amount": amount_f, "is_party": True},
+                {"ledger": bank_ledger_name, "type": "credit", "amount": amount_f, "is_party": False}],
+            party_name=party,
+            bill_party=party,
+            bill_ref=bill["reference"],
+            declared_side="supplier_bill_settlement",
         )
         db.add(new_voucher)
-        txn.suggested_voucher_id  = new_voucher.id
-        txn.suggested_voucher_ref = f"{voucher_type}/{txn.transaction_date}"
+        txn.suggested_voucher_id = new_voucher.id
+        txn.suggested_voucher_ref = f"Draft payment for {party} · bill {bill['reference']}"
+        await audit_log(db, "bank_transaction", txn.id, "supplier_bill_settlement_draft_created",
+            client_id=client_id, tenant_id=tenant_id, actor=actor,
+            details={"voucher_id": new_voucher.id, "bill_reference": bill["reference"],
+                "party": party, "amount": amount_f, "automatic_posting": False})
         created += 1
 
     return created
@@ -562,8 +577,9 @@ async def upload_bank_statement(
     # Auto-match against existing vouchers
     await _auto_match_and_suggest(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name)
 
-    # Auto-create draft vouchers for truly unmatched transactions
-    await _auto_create_vouchers(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name, actor=current_user.email)
+    # Only exact, unique supplier-bill references may produce a settlement draft.
+    # Other unmatched lines stay in the reconciliation queue for reviewer action.
+    await _create_exact_supplier_settlement_drafts(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name, actor=current_user.email)
 
     # Balance proof: opening balance + net movement must equal the statement's closing balance
     net = sum((t.amount for t in txn_objects), Decimal("0"))
@@ -783,6 +799,8 @@ async def manual_match(
     voucher = vresult.scalar_one_or_none()
     if not voucher:
         raise HTTPException(404, "Choose a Clearbook voucher that matches this statement line.")
+    if voucher.status not in ("synced_to_tally", "posted_to_tally") or not voucher.tally_verified_at:
+        raise HTTPException(409, "Only a posted and verified Tally voucher can be matched. Review and post the draft first.")
     reused = await db.execute(select(BankTransaction).join(BankReconciliation, BankReconciliation.id == BankTransaction.reconciliation_id).where(
         BankTransaction.suggested_voucher_id == voucher.id,
         BankReconciliation.bank_account == rec.bank_account,
