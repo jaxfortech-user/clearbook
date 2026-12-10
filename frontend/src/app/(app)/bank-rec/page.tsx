@@ -4,8 +4,8 @@ import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
-import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, deleteReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
-import { Upload, CheckCircle, AlertCircle, ChevronDown, Link2, Unlink, Trash2 } from "lucide-react";
+import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, deleteReconciliation, refreshReconciliationMatches, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
+import { Upload, CheckCircle, AlertCircle, Link2, Trash2, RefreshCw } from "lucide-react";
 
 function fmt(n: number) {
   return n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -65,7 +65,6 @@ export default function BankRecPage() {
 
   useEffect(() => {
     let active = true;
-    setRec(null); setHistory([]); setUploadError(null);setBankAccounts([]);setBankLedger("");
     if(clientId) api.get<{accounts:string[]}>(`/api/v1/clients/${clientId}/tally-setup/bank-accounts`).then(data=>{if(active)setBankAccounts(data.accounts);}).catch(e=>{if(active)setUploadError(e.message);});
     if (clientId) getReconciliationsByClient(clientId).then(rows => { if (active) setHistory(rows.filter(row => row.status !== "archived")); }).catch(e => { if (active) setUploadError(e.message); });
     return () => { active = false; };
@@ -102,6 +101,15 @@ export default function BankRecPage() {
     } catch (e) { setMatchError(e instanceof Error ? e.message : "Match could not be saved"); }
   };
 
+  const handleRefreshMatches = async () => {
+    if (!rec) return;
+    setUploading(true);
+    setUploadError(null);
+    try { setRec(await refreshReconciliationMatches(rec.id)); }
+    catch (error) { setUploadError(error instanceof Error ? error.message : "Could not refresh matches"); }
+    finally { setUploading(false); }
+  };
+
   const matched = rec?.transactions.filter(t => t.matched) ?? [];
   const unmatched = rec?.transactions.filter(t => !t.matched) ?? [];
 
@@ -115,7 +123,7 @@ export default function BankRecPage() {
       </div>
       {clientId && <label style={{margin:"12px 28px",display:"block"}}>Statement bank account <select value={bankLedger} onChange={e=>setBankLedger(e.target.value)}><option value="">Match the account printed on the statement</option>{bankAccounts.map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
       {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
-      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
+      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#4f46e5",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
 
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
 
@@ -124,7 +132,7 @@ export default function BankRecPage() {
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
               <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
-              <select disabled={uploading} value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
+              <select disabled={uploading} value={clientId} onChange={e => { setRec(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }} style={{ ...inputStyle, minWidth: "200px" }}>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
@@ -155,6 +163,9 @@ export default function BankRecPage() {
               try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
             }} style={inputStyle}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
             {rec && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <Button type="button" size="sm" disabled={uploading || rec.status !== "in_progress"} onClick={handleRefreshMatches}>
+                <RefreshCw size={14} /> Refresh matches
+              </Button>
               <Button type="button" variant="danger" size="sm" disabled={uploading || !canDeleteRec} onClick={handleDeleteReconciliation} aria-label={`Delete unfinished statement ${rec.filename}`}>
                 <Trash2 size={14} /> Delete this statement
               </Button>

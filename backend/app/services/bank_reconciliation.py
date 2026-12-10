@@ -64,14 +64,16 @@ async def reconciliation_bridge(db, rec, review=None):
         if approval.get("source_document_id"):
             evidence = (await db.execute(select(Document.id).where(
                 Document.id == approval["source_document_id"], Document.client_id == rec.client_id,
-                Document.tenant_id == rec.tenant_id))).scalar_one_or_none()
-        reviewed = bool(evidence and str(approval.get("reason") or "").strip())
+                Document.tenant_id == rec.tenant_id, Document.status != "archived"))).scalar_one_or_none()
+        reviewed = bool(evidence and str(approval.get("reason") or "").strip()
+            and approval.get("evidence_relevance_confirmed") is True)
         amounts.append(movement)
         outstanding.append({"voucher_id": voucher.id, "reference": voucher.voucher_number or voucher.bill_ref,
             "date": str(voucher.voucher_date), "movement": float(movement),
             "kind": "deposit_in_transit" if movement > 0 else "unpresented_payment",
             "reviewed": reviewed, "source_document_id": approval.get("source_document_id"),
-            "reason": approval.get("reason", "")})
+            "reason": approval.get("reason", ""),
+            "evidence_relevance_confirmed": approval.get("evidence_relevance_confirmed") is True})
     actual_ids = {r["voucher_id"] for r in outstanding}
     obsolete = set(approvals) - actual_ids
     result = bridge_amounts(book, Decimal(str(rec.statement_balance or 0)), amounts)

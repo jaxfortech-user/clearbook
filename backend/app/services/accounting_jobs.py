@@ -103,6 +103,18 @@ async def execute_job(job):
         user=(await db.execute(select(User).where(User.id==job.actor_id))).scalar_one_or_none()
         if not user or not user.is_active or user.tenant_id!=job.tenant_id:
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
+        if job.action=='bank_match':
+            from app.models.bank_reconciliation import BankReconciliation
+            rec=(await db.execute(select(BankReconciliation).where(
+                BankReconciliation.id==job.target_id,
+                BankReconciliation.tenant_id==job.tenant_id,
+                BankReconciliation.client_id==job.client_id))).scalar_one_or_none()
+            if not rec or rec.status in ('completed','archived'):
+                return {'state':'done','message':'Statement is closed or no longer available'}
+            from app.api.v1.bank_reconciliation import refresh_reconciliation_matches
+            refreshed=await refresh_reconciliation_matches(db,rec.id,job.tenant_id,user.email)
+            return {'state':'done','matched':refreshed.get('summary',{}).get('matched',0),
+                    'unmatched':refreshed.get('summary',{}).get('unmatched',0)}
         if job.action in ('extract','prepare'):
             doc=(await db.execute(select(Document).where(Document.id==job.target_id,
                 Document.tenant_id==job.tenant_id))).scalar_one_or_none()

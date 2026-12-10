@@ -1,7 +1,7 @@
 """
 Bank reconciliation: upload bank statement → AI parse → auto-match vouchers → auto-create drafts.
 """
-import csv, io, os, re, uuid, tempfile
+import asyncio, csv, io, os, re, uuid, tempfile
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Optional
@@ -17,6 +17,7 @@ from app.core.deps import get_current_user
 from app.models.client import Client
 from app.models.bank_reconciliation import BankReconciliation, BankTransaction
 from app.models.voucher import Voucher
+from app.models.document import Document
 from app.services.ai_extraction_service import extract_bank_statement
 from app.services.audit_service import log as audit_log
 from app.services.bank_statements import transaction_key
@@ -118,6 +119,7 @@ async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
         "client_name": client_name,
         "bank_name": getattr(rec, "bank_name", None) or "",
         "filename": getattr(rec, "filename", None) or rec.bank_account or "",
+        "source_document_id": getattr(rec, "source_document_id", None),
         "uploaded_at": rec.created_at.isoformat() if rec.created_at else "",
         "status": rec.status,
         "transactions": out_txns,
@@ -141,6 +143,7 @@ async def _auto_match_and_suggest(
     tenant_id: str,
     db: AsyncSession,
     bank_account: str | None = None,
+    actor: str | None = None,
 ):
     """
     For each transaction, look for an existing voucher with matching amount+date.
@@ -156,7 +159,7 @@ async def _auto_match_and_suggest(
             Voucher.tenant_id == tenant_id,
             Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
             Voucher.tally_verified_at.is_not(None),
-        )
+        ).with_for_update()
     )
     vouchers = result.scalars().all()
     already_used = {
@@ -193,8 +196,19 @@ async def _auto_match_and_suggest(
             delta = abs((v.voucher_date - txn.transaction_date).days)
             txn_ref = (txn.reference or "").strip().casefold()
             voucher_refs = [v.voucher_number, v.bill_ref, v.tally_voucher_id]
+            voucher_refs.extend(re.findall(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,}\b", v.narration or "", re.I))
             voucher_refs.extend(str(e.get("bill_ref") or "") for e in (v.approved_entries or v.ledger_entries or []))
-            exact_reference = bool(txn_ref and any(txn_ref == str(ref or "").strip().casefold() for ref in voucher_refs))
+            # Statements often put the bank's payment/deposit reference in the
+            # description while the voucher stores the supplier/customer bill
+            # reference separately. Treat a complete reference token in either
+            # statement field as exact; never use a partial substring.
+            statement_text = " ".join((txn.reference or "", txn.description or "")).casefold()
+            exact_reference = any(
+                str(ref or "").strip()
+                and (txn_ref == str(ref).strip().casefold()
+                     or re.search(rf"(?<![a-z0-9]){re.escape(str(ref).strip().casefold())}(?![a-z0-9])", statement_text))
+                for ref in voucher_refs
+            )
             if exact_reference or delta <= _MATCH_TOLERANCE_DAYS:
                 candidates.append((v, delta, v_amount, exact_reference))
         # Never silently choose between two plausible vouchers, and never reuse a voucher.
@@ -205,9 +219,44 @@ async def _auto_match_and_suggest(
             txn.suggested_voucher_id = str(v.id)
             txn.suggested_voucher_ref = str(v.voucher_number or v.bill_ref or v.tally_voucher_id or "Verified Tally voucher")
             already_used.add(str(v.id))
-            if (best_candidates[0][3] or delta == 0) and abs(v_amount - txn_amount) <= _MATCH_AMOUNT_DIFF:
+            # Only auto-match when there is exactly one plausible voucher in
+            # the full date/reference window. An exact reference must not hide
+            # a second same-amount candidate that still needs review.
+            if len(candidates) == 1 and (best_candidates[0][3] or delta == 0) and abs(v_amount - txn_amount) <= _MATCH_AMOUNT_DIFF:
                 txn.is_matched = True
                 txn.tally_ref = str(v.voucher_number or v.id)
+                await audit_log(db, "bank_transaction", txn.id, "bank_line_auto_matched",
+                    client_id=client_id, tenant_id=tenant_id, actor=actor,
+                    details={"voucher_id": v.id, "voucher_reference": v.voucher_number or v.bill_ref or v.tally_voucher_id,
+                        "amount": txn_amount, "match_basis": "exact_reference" if best_candidates[0][3] else "same_date",
+                        "scope": "clearbook_only"})
+
+
+async def refresh_reconciliation_matches(db: AsyncSession, rec_id: str, tenant_id: str, actor: str):
+    """Idempotently refresh matches and invoice drafts for one open statement."""
+    rec = (await db.execute(select(BankReconciliation).where(
+        BankReconciliation.id == rec_id, BankReconciliation.tenant_id == tenant_id,
+    ).with_for_update())).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(404, "Reconciliation not found")
+    if rec.status in ("completed", "archived"):
+        raise HTTPException(409, "Completed and archived statements cannot be refreshed")
+    owner = (await db.execute(select(Client).where(
+        Client.id == rec.client_id, Client.tenant_id == tenant_id,
+    ))).scalar_one_or_none()
+    if not owner:
+        raise HTTPException(404, "Client not found")
+    if owner.period_locked_until and rec.period_start <= owner.period_locked_until:
+        raise HTTPException(409, "This bank period is signed and locked. Reconciliation refresh is blocked")
+    pending = (await db.execute(select(BankTransaction).where(
+        BankTransaction.reconciliation_id == rec.id, BankTransaction.is_matched.is_(False),
+    ).with_for_update())).scalars().all()
+    if pending:
+        await _auto_match_and_suggest(pending, rec.client_id, rec.tenant_id, db, rec.bank_account, actor=actor)
+        await _create_exact_supplier_settlement_drafts(pending, rec.client_id, rec.tenant_id, db,
+            rec.bank_account, actor=actor)
+    await db.commit()
+    return await _rec_out(rec, db)
 
 
 BANK_CHARGE_WORDS = ("bank charge", "bank fee")
@@ -388,6 +437,7 @@ class OutstandingReview(BaseModel):
     voucher_id: str = Field(min_length=1, max_length=36)
     source_document_id: str = Field(min_length=1, max_length=36)
     reason: str = Field(min_length=5, max_length=1000)
+    evidence_relevance_confirmed: bool = False
 
 class ReconciliationPatch(BaseModel):
     reconciling_items: list[OutstandingReview] | None = Field(default=None, max_length=500)
@@ -425,7 +475,10 @@ async def upload_bank_statement(
     if ext not in {".csv", ".xlsx", ".xls", ".pdf"}:
         raise HTTPException(400, "Only CSV, XLSX, XLS or PDF files are accepted")
 
-    content = await file.read()
+    content = await file.read(25 * 1024 * 1024 + 1)
+    if not content or len(content) > 25 * 1024 * 1024:
+        raise HTTPException(413, "Choose a non-empty statement file up to 25 MB")
+    content_hash = hashlib.sha256(content).hexdigest()
 
     # Save to temp file for AI extraction
     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
@@ -493,6 +546,8 @@ async def upload_bank_statement(
         raise HTTPException(422, "Review the statement header period dates")
     if period_start > period_end or any(d < period_start or d > period_end for d in dates):
         raise HTTPException(422, "Statement movements fall outside its header period")
+    if client.period_locked_until and period_start <= client.period_locked_until:
+        raise HTTPException(409, "This bank period is signed and locked. Upload the statement as read-only evidence or use a controlled correction period")
 
     normalized_bank = bank_ledger_name.strip().lower()
     lock_key = int.from_bytes(hashlib.sha256(f"{current_user.tenant_id}:{client_id}:{normalized_bank}".encode()).digest()[:8], "big", signed=True)
@@ -523,6 +578,35 @@ async def upload_bank_statement(
         if set(incoming).intersection(signatures):
             raise HTTPException(409, f"This statement overlaps reconciliation {previous.id}. Review the existing upload before importing a replacement")
 
+    # Preserve the original statement in the evidence store. Reuse an identical
+    # active document for duplicate uploads rather than creating duplicate blobs.
+    document_lock_key = int.from_bytes(hashlib.sha256(
+        f"{current_user.tenant_id}:{client_id}:{content_hash}".encode()).digest()[:8], "big", signed=True)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": document_lock_key})
+    source_document = (await db.execute(select(Document).where(
+        Document.tenant_id == current_user.tenant_id, Document.client_id == client_id,
+        Document.content_hash == content_hash, Document.status != "archived",
+    ))).scalar_one_or_none()
+    if source_document is None:
+        source_document_id = str(uuid.uuid4())
+        s3_key = f"documents/{current_user.tenant_id}/{client_id}/{source_document_id}{ext}"
+        content_types = {".pdf": "application/pdf", ".csv": "text/csv",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".xls": "application/vnd.ms-excel"}
+        try:
+            from app.api.v1.documents import _upload_to_s3
+            await asyncio.to_thread(_upload_to_s3, content, s3_key, content_types.get(ext, "application/octet-stream"))
+        except Exception as exc:
+            raise HTTPException(503, f"Could not retain the original bank statement in document storage: {exc}")
+        source_document = Document(id=source_document_id, tenant_id=current_user.tenant_id,
+            client_id=client_id, file_name=file.filename or "bank-statement" , file_type=ext.lstrip("."),
+            s3_key=s3_key, content_hash=content_hash, status="uploaded", document_type="bank_statement",
+            uploaded_by=current_user.email)
+        db.add(source_document)
+        await audit_log(db, "document", source_document.id, "bank_statement_source_retained",
+            client_id=client_id, tenant_id=current_user.tenant_id, actor=current_user.email,
+            details={"file_name": source_document.file_name, "content_hash": content_hash})
+
     rec = BankReconciliation(
         id=str(uuid.uuid4()),
         tenant_id=current_user.tenant_id,
@@ -532,6 +616,7 @@ async def upload_bank_statement(
         bank_account=bank_ledger_name,
         bank_name=bank_name,
         filename=file.filename,
+        source_document_id=source_document.id,
         opening_balance=Decimal(str(opening_balance)) if opening_balance is not None else None,
         statement_balance=Decimal(str(closing_balance)) if closing_balance is not None else Decimal("0"),
         status="in_progress",
@@ -575,7 +660,7 @@ async def upload_bank_statement(
     await db.flush()
 
     # Auto-match against existing vouchers
-    await _auto_match_and_suggest(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name)
+    await _auto_match_and_suggest(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name, actor=current_user.email)
 
     # Only exact, unique supplier-bill references may produce a settlement draft.
     # Other unmatched lines stay in the reconciliation queue for reviewer action.
@@ -667,6 +752,15 @@ async def get_reconciliation(
     if not rec:
         raise HTTPException(404, "Reconciliation not found")
     return await _rec_out(rec, db)
+
+
+@router.post("/{rec_id}/refresh-matches")
+async def refresh_matches(
+    rec_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return await refresh_reconciliation_matches(db, rec_id, current_user.tenant_id, current_user.email)
 
 
 @router.patch("/{rec_id}")

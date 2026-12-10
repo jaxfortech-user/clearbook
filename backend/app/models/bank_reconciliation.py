@@ -17,6 +17,7 @@ class BankReconciliation(Base):
     bank_account: Mapped[str] = mapped_column(String(255), nullable=False)
     bank_name: Mapped[str] = mapped_column(String(255), nullable=True)
     filename: Mapped[str] = mapped_column(String(500), nullable=True)
+    source_document_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
     opening_balance: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=True)
     statement_balance: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=0)
     closing_balance: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=0)

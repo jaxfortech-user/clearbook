@@ -511,7 +511,20 @@ export interface ReconciliationSummary {
   unmatched: number;
   total_credits: number;
   total_debits: number;
+  opening_balance: number | null;
   closing_balance: number;
+}
+
+export interface OutstandingBankItem {
+  voucher_id: string;
+  reference?: string | null;
+  date: string;
+  movement: number;
+  kind: string;
+  reviewed: boolean;
+  source_document_id?: string | null;
+  reason?: string;
+  evidence_relevance_confirmed?: boolean;
 }
 
 export interface Reconciliation {
@@ -519,11 +532,12 @@ export interface Reconciliation {
   client_id: string;
   client_name: string;
   filename: string;
+  source_document_id?: string | null;
   uploaded_at: string;
   status: string;
   transactions: BankTransaction[];
   summary: ReconciliationSummary;
-  book_reconciliation?: { available: boolean; balanced: boolean; book_balance?: number; statement_balance?: number; adjusted_book_balance?: number; variance?: number; all_reviewed?: boolean; error?: string };
+  book_reconciliation?: { available: boolean; balanced: boolean; book_balance?: number; statement_balance?: number; adjusted_book_balance?: number; variance?: number; all_reviewed?: boolean; error?: string; outstanding?: OutstandingBankItem[] };
   statement_balance_check?: { opening: number; net_movement: number; expected_closing: number; statement_closing: number; difference: number; balanced: boolean } | null;
 }
 
@@ -543,6 +557,10 @@ export async function uploadBankStatement(clientId: string, file: File, bankLedg
 
 export function getReconciliation(id: string) {
   return api.get<Reconciliation>(`/api/v1/bank-reconciliation/${id}`);
+}
+
+export function refreshReconciliationMatches(id: string) {
+  return api.post<Reconciliation>(`/api/v1/bank-reconciliation/${id}/refresh-matches`, {});
 }
 
 export function getReconciliationsByClient(clientId: string) {

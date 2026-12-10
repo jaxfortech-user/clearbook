@@ -15,6 +15,7 @@ tenant has exactly one; with several, the client must be assigned explicitly.
 """
 import asyncio
 import logging
+import re
 
 import httpx
 from sqlalchemy import select
@@ -28,12 +29,13 @@ from app.models.tally_connector import TallyConnector
 logger = logging.getLogger(__name__)
 
 TUNNEL_WAIT_SECONDS = 20
+TALLY_READ_TIMEOUT_SECONDS = 60
 
 
-async def _direct_http(host: str, port: int, xml_payload: str) -> str:
+async def _direct_http(host: str, port: int, xml_payload: str, timeout: float = 30.0) -> str:
     """Send XML directly to Tally over HTTP (development / direct mode)."""
     url = f"http://{host}:{port}"
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             response = await client.post(
                 url,
@@ -41,7 +43,7 @@ async def _direct_http(host: str, port: int, xml_payload: str) -> str:
                 headers={"Content-Type": "text/xml;charset=utf-8"},
             )
         except httpx.TimeoutException as exc:
-            raise ConnectionError("Tally did not respond within 30 seconds. Check that Tally is responsive and the company is open, then retry. Any pending posting must be read back before another send.") from exc
+            raise ConnectionError(f"Tally did not respond within {timeout:g} seconds. Check that Tally is responsive and the company is open, then retry. Any pending posting must be read back before another send.") from exc
         response.raise_for_status()
         return response.text
 
@@ -74,18 +76,31 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
                 break
             await asyncio.sleep(1)
 
-    if connector is not None and tunnel_manager.is_connected(connector.id):
-        if not tunnel_manager.tally_alive(connector.id):
-            raise ConnectionError(
-                f"Tally is not open on the PC '{connector.name}'. Open Tally with "
-                f"the company for '{client.name}' and enable the Tally gateway."
-            )
-        logger.info("[TallyRoute] Via connector=%s client=%s", connector.id, client.id)
-        return await tunnel_manager.send_and_wait(connector.id, xml_payload)
+    # Exports are read-only and safe to retry after a timeout. Never retry an
+    # import/write here: a lost response may mean Tally already accepted it.
+    read_only = bool(re.search(r"<TALLYREQUEST>\s*EXPORT\s*</TALLYREQUEST>", xml_payload, re.I))
+    attempts = 2 if read_only else 1
+    timeout = TALLY_READ_TIMEOUT_SECONDS if read_only else 30.0
+    for attempt in range(attempts):
+        try:
+            if connector is not None and tunnel_manager.is_connected(connector.id):
+                if not tunnel_manager.tally_alive(connector.id):
+                    raise ConnectionError(
+                        f"Tally is not open on the PC '{connector.name}'. Open Tally with "
+                        f"the company for '{client.name}' and enable the Tally gateway."
+                    )
+                logger.info("[TallyRoute] Via connector=%s client=%s", connector.id, client.id)
+                return await tunnel_manager.send_and_wait(connector.id, xml_payload, timeout=timeout)
 
-    if direct:
-        logger.info("[TallyRoute] Via direct HTTP: %s:%s", client.tally_host, client.tally_port)
-        return await _direct_http(client.tally_host, client.tally_port, xml_payload)
+            if direct:
+                logger.info("[TallyRoute] Via direct HTTP: %s:%s", client.tally_host, client.tally_port)
+                return await _direct_http(client.tally_host, client.tally_port, xml_payload, timeout=timeout)
+            break
+        except (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.ConnectError) as exc:
+            if attempt + 1 >= attempts:
+                raise
+            logger.warning("Read-only Tally request timed out; retrying once client=%s error=%s", client.id, exc)
+            await asyncio.sleep(1)
 
     where = f"connector '{connector.name}'" if connector else "a Tally Connector"
     raise ConnectionError(

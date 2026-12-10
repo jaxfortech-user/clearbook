@@ -2,7 +2,7 @@
 import json
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -301,6 +301,41 @@ class WorkflowAccessTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_outstanding_item_requires_a_live_linked_document_and_relevance_attestation(self):
+        from app.services.bank_reconciliation import reconciliation_bridge
+        from unittest.mock import patch
+        import xml.etree.ElementTree as ET
+
+        client=NS(id='c',tenant_id='t',tally_company='Company',tally_setup={'company_guid':'guid'})
+        rec=NS(id='r',client_id='c',tenant_id='t',period_start=date(2026,6,1),
+            period_end=date(2026,6,30),bank_account='Main Bank',statement_balance=D('100.00'),
+            reconciling_items=[])
+        voucher=NS(id='v',declared_side='payment',voucher_number='PAY-1',bill_ref=None,
+            voucher_date=date(2026,6,30),approved_entries=[{'ledger_name':'Main Bank','amount':'100.00','is_debit':True}],
+            ledger_entries=[])
+        class Result:
+            def __init__(self,rows=None,value=None):self.rows=rows or [];self.value=value
+            def scalar_one(self):return self.value
+            def scalar_one_or_none(self):return self.value
+            def scalars(self):return self
+            def all(self):return self.rows
+        class Gateway:
+            def __init__(self,*args):pass
+            async def object(self,kind,*args):
+                root=ET.Element('OBJECT')
+                if kind=='Company':ET.SubElement(root,'GUID').text='guid'
+                else:ET.SubElement(root,'CLOSINGBALANCE').text='-100'
+                return root
+        for confirmed in (False,True):
+            db=NS(execute=AsyncMock(side_effect=[Result(value=client),Result(rows=[voucher]),
+                Result(rows=[]),Result(value='doc')]))
+            review=[{'voucher_id':'v','source_document_id':'doc','reason':'Awaiting bank clearance',
+                'evidence_relevance_confirmed':confirmed}]
+            with patch('app.services.bank_reconciliation.TallyGateway',Gateway):
+                bridge=await reconciliation_bridge(db,rec,review)
+            self.assertEqual(bridge['outstanding'][0]['reviewed'],confirmed)
+            self.assertEqual(bridge['all_reviewed'],confirmed)
+
     async def test_cutover_recovers_an_accepted_write_after_transport_loss(self):
         from app.services.opening_plan import execute
         plan=OpeningPlan.model_validate(OpeningTests().plan()).model_dump(mode='json')
@@ -364,3 +399,58 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await _auto_match_and_suggest([txn],'c','t',db,'Main Bank')
         self.assertFalse(txn.is_matched)
         self.assertIsNone(txn.suggested_voucher_id)
+
+    async def test_exact_reference_in_voucher_narration_auto_matches_late_clearance(self):
+        from app.api.v1.bank_reconciliation import _auto_match_and_suggest
+        voucher=NS(id='v',voucher_date=date(2026,5,31),approved_entries=[
+            {'ledger_name':'Main Bank','amount':'189.00','is_debit':False}],ledger_entries=[],
+            voucher_number='BL-2605-302',bill_ref='BL-2605-302',tally_voucher_id='native-v',
+            narration='Payment PAY-2605-010 to Bayline Logistics',status='posted_to_tally',tally_verified_at=datetime.now())
+        class Result:
+            def __init__(self,rows):self.rows=rows
+            def scalars(self):return self
+            def all(self):return self.rows
+        db=NS(execute=AsyncMock(side_effect=[Result([voucher]),Result([])]))
+        txn=NS(id='txn',debit=D('189.00'),credit=D(0),reference=None,
+            description='PAY-2605-010 Bayline',transaction_date=date(2026,6,2),
+            is_matched=False,suggested_voucher_id=None,suggested_voucher_ref=None,tally_ref=None)
+        with patch('app.api.v1.bank_reconciliation.audit_log',AsyncMock()):
+            await _auto_match_and_suggest([txn],'c','t',db,'Main Bank',actor='reviewer')
+        self.assertTrue(txn.is_matched)
+        self.assertEqual(txn.suggested_voucher_id,'v')
+
+    async def test_exact_reference_does_not_hide_another_plausible_voucher(self):
+        from app.api.v1.bank_reconciliation import _auto_match_and_suggest
+        def voucher(identity,narration,day):
+            return NS(id=identity,voucher_date=date(2026,6,2)+timedelta(days=day),
+                approved_entries=[{'ledger_name':'Main Bank','amount':'100.00','is_debit':False}],
+                ledger_entries=[],voucher_number=identity,bill_ref='',tally_voucher_id=None,
+                narration=narration)
+        class Result:
+            def __init__(self,rows):self.rows=rows
+            def scalars(self):return self
+            def all(self):return self.rows
+        db=NS(execute=AsyncMock(side_effect=[Result([
+            voucher('v1','Receipt REF-100',0),voucher('v2','Other receipt',1)]),Result([])]))
+        txn=NS(id='txn',debit=D(0),credit=D('100.00'),reference=None,description='REF-100',
+            transaction_date=date(2026,6,2),is_matched=False,suggested_voucher_id=None,
+            suggested_voucher_ref=None,tally_ref=None)
+        with patch('app.api.v1.bank_reconciliation.audit_log',AsyncMock()):
+            await _auto_match_and_suggest([txn],'c','t',db,'Main Bank')
+        self.assertFalse(txn.is_matched)
+
+    async def test_tally_export_retries_once_but_import_is_never_retried(self):
+        from app.core.tally_routing import route_tally_xml
+        client=NS(id='client',name='Test Client',tenant_id='tenant',tally_host='localhost',
+            tally_port=9000,tally_direct_mode=True)
+        export='<ENVELOPE><HEADER><TALLYREQUEST>Export</TALLYREQUEST></HEADER></ENVELOPE>'
+        write='<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER></ENVELOPE>'
+        with patch('app.core.tally_routing._connector_for_client',AsyncMock(return_value=None)), \
+             patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=[TimeoutError('slow'),'<ENVELOPE/>'])) as send:
+            self.assertEqual(await route_tally_xml(client,export),'<ENVELOPE/>')
+            self.assertEqual(send.await_count,2)
+        with patch('app.core.tally_routing._connector_for_client',AsyncMock(return_value=None)), \
+             patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=TimeoutError('ambiguous'))) as send:
+            with self.assertRaises(TimeoutError):
+                await route_tally_xml(client,write)
+            self.assertEqual(send.await_count,1)

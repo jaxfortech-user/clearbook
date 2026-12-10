@@ -903,9 +903,9 @@ async def post_voucher_to_tally(
     tally_host: str = Query("localhost"),
     tally_port: int = Query(9000),
     repost: bool = Query(False),
-    retry_as_new: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    retry_as_new: bool = False,
 ):
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
@@ -1082,6 +1082,29 @@ async def post_voucher_to_tally(
         await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
                         client_id=v.client_id,
                         details={"tally_voucher_id": tally_result.get("tally_voucher_id"), "verified": verified})
+        if verified:
+            # Queue statement refreshes in the same transaction as the
+            # verified posting. The durable worker performs Clearbook-only
+            # matching; it never changes Tally bank dates or creates posted
+            # accounting entries.
+            try:
+                from app.models.bank_reconciliation import BankReconciliation
+                from app.services.accounting import bank_leg
+                from app.services.accounting_jobs import enqueue
+                open_recs = (await db.execute(select(BankReconciliation).where(
+                    BankReconciliation.client_id == v.client_id,
+                    BankReconciliation.tenant_id == v.tenant_id,
+                    BankReconciliation.status == "in_progress",
+                ))).scalars().all()
+                async with db.begin_nested():
+                    for rec in open_recs:
+                        if not bank_leg(v, rec.bank_account):
+                            continue
+                        await enqueue(db, tenant_id=v.tenant_id, client_id=v.client_id,
+                            actor_id=current_user.id, action="bank_match", target_id=rec.id,
+                            request_key=f"bank-match:{v.id}:{rec.id}:{v.tally_verified_at.strftime('%Y%m%d%H%M%S%f')}")
+            except Exception:
+                logger.exception("Could not queue reconciliation refresh after verified posting voucher=%s", v.id)
         await db.commit()
     elif tally_result.get("ambiguous"):
         v.status = "verification_failed"
