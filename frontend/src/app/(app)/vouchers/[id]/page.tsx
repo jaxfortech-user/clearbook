@@ -590,6 +590,18 @@ function VoucherDetailPage() {
               </div>
             </div>
 
+            {isVerificationFailed && voucher.tally_verification && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "7px", padding: "12px 16px", background: "#fff7ed", border: "1px solid #fdba74", borderRadius: "8px" }}>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#9a3412" }}>Tally read-back details</span>
+                {voucher.tally_verification.reason && <span style={{ fontSize: "13px", color: "#9a3412" }}>{voucher.tally_verification.reason}</span>}
+                {voucher.tally_verification.checks && (() => {
+                  const failed = Object.entries(voucher.tally_verification.checks).filter(([, passed]) => !passed).map(([name]) => name.replace(/_/g, " "));
+                  return <span style={{ fontSize: "13px", color: "#9a3412" }}>{failed.length ? `Failed checks: ${failed.join(", ")}` : "The saved read-back result has no failed-check details."}</span>;
+                })()}
+                {voucher.tally_voucher_id && <span style={{ fontSize: "12px", color: "#7c2d12" }}>Saved Tally voucher ID: {voucher.tally_voucher_id}</span>}
+              </div>
+            )}
+
             {reviewFlags.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "12px 16px", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "8px" }}>
                 <span style={{ fontSize: "13px", fontWeight: 600, color: "#92400e" }}>Review before posting ({reviewFlags.length})</span>
