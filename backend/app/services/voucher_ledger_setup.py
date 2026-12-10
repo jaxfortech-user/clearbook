@@ -31,11 +31,16 @@ async def ledger_proposals(db, client, voucher):
         ('credit note',inventory_key('Sales Return')):('Sales Return','Sales Accounts'),
         ('debit note',inventory_key('Purchase Return')):('Purchase Return','Purchase Accounts'),
     }
-    # These two canonical contra ledgers have known groups. The extraction-time
-    # tenant chart can contain an older guessed group, so don't infer their
-    # Tally group from that record.
-    canonical={key:{'name':name,'group':group} for (kind,key),(name,group) in return_groups.items()
-        if kind==voucher_kind and key in names}
+    canonical = {key: {'name': name, 'group': group}
+                 for (kind, key), (name, group) in return_groups.items()
+                 if kind == voucher_kind and key in names}
+    # Bank fees have a known expense group and may be created only as part of
+    # the explicitly approved invoice posting workflow.
+    bank_charges_key = inventory_key('Bank Charges')
+    if voucher_kind == 'purchase' and bank_charges_key in names:
+        canonical[bank_charges_key] = {'name': 'Bank Charges', 'group': 'Indirect Expenses'}
+    # These canonical ledgers have known groups. The extraction-time tenant
+    # chart can contain an older guessed group, so don't infer from that record.
     from app.services.expense_selection import SERVICE_ACCOUNTS
     def permitted(row):
         if expected_group and row.group == expected_group:
