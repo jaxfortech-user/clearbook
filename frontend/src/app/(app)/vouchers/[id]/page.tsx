@@ -279,8 +279,9 @@ function VoucherDetailPage() {
     finally { setReplacementCreating(false); }
   }
 
-  async function handlePostToTally(repost: boolean = false) {
+  async function handlePostToTally(repost: boolean = false, retryAsNew: boolean = false) {
     if (!voucher) return;
+    if (retryAsNew && !window.confirm(`Before continuing, confirm you checked Tally company "${voucher.tally_company || clients.find((c: any) => c.id === voucher.client_id)?.tally_company || "the saved company"}" in Day Book for ${voucher.date || voucher.voucher_date}, and no voucher with reference ${voucher.reference_number || "shown on this voucher"} exists. Clearbook will run its own duplicate checks; if either check finds a possible match, it will stop. Continue with a new posting only if the Day Book search was empty.`)) return;
     if (repost && !window.confirm(voucher.logistics_mode === "linked_notes" ? "Recovery checks the existing notes and invoice, then continues missing steps. Keep the same invoice; review any stock or mapping mismatch before retrying. Continue?" : "Re-post will update the voucher already in Tally. Continue?")) return;
 
     // Use the client's saved Tally config (from the client record)
@@ -305,7 +306,8 @@ function VoucherDetailPage() {
         tally_company: tallyConfig.company,
         tally_host: tallyConfig.host,
         tally_port: String(tallyConfig.port),
-...(repost ? { repost: "true" } : {}),
+        ...(repost ? { repost: "true" } : {}),
+        ...(retryAsNew ? { retry_as_new: "true" } : {}),
       });
       const res = await fetch(
         `${API}/api/v1/vouchers/${voucher.id}/post-to-tally?${qp}`,
@@ -561,6 +563,13 @@ function VoucherDetailPage() {
                     style={{ height: "36px", padding: "0 16px", background: "#fff", color: "#b91c1c", border: "1px solid #b91c1c", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}>
                     {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <RefreshCw size={13} />}
                     {posting ? "Retrying…" : voucher.logistics_mode === "linked_notes" ? "Recover linked notes & invoice" : isPostingToTally ? "Recover interrupted Tally post" : "Re-verify / update existing voucher"}
+                  </button>
+                )}
+                {isVerificationFailed && (
+                  <button onClick={() => handlePostToTally(false, true)} disabled={posting}
+                    title="Use only after confirming the voucher is absent from the correct Tally company and date in Day Book"
+                    style={{ height: "36px", padding: "0 16px", background: "#fff", color: "#5266eb", border: "1px solid #5266eb", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}>
+                    {posting ? "Checking…" : "Retry as new after Tally check"}
                   </button>
                 )}
                 {isPostingToTally && !canRecoverStalledPost && (

@@ -903,6 +903,7 @@ async def post_voucher_to_tally(
     tally_host: str = Query("localhost"),
     tally_port: int = Query(9000),
     repost: bool = Query(False),
+    retry_as_new: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -926,6 +927,50 @@ async def post_voucher_to_tally(
     previous_status = v.status
     approved_revision=getattr(v,'updated_at',None)
     recovering_interrupted_attempt = False
+    if retry_as_new:
+        if previous_status != "verification_failed" or repost:
+            raise HTTPException(409, "A new posting retry is available only for an unverified voucher. Refresh and review its current status.")
+        if getattr(v, "tally_linked_posting", None):
+            raise HTTPException(409, "Linked stock postings require their dedicated recovery flow.")
+        # A new write is permitted only after both the saved Clearbook identity
+        # and the exact business reference have been checked against live Tally.
+        entries = _normalize_entries(v.approved_entries or v.ledger_entries or [])
+        if not entries:
+            raise HTTPException(422, "The approved voucher has no ledger entries to post.")
+        verification = await _verify_tally_voucher(
+            client_lock, client_lock.tally_company, str(v.id), v.voucher_date,
+            entries=entries, narration=v.narration or "", bill_ref=v.bill_ref,
+            reference_invoice=v.reference_invoice, stock_items=v.stock_items,
+            invoice_subtype=v.invoice_subtype, voucher_type=v.voucher_type,
+            tally_master_id=v.tally_voucher_id,
+            delivery_notes=None if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
+            receipt_notes=getattr(v, "receipt_notes", None) or
+                (v.delivery_notes if (v.voucher_type or "").lower() == "purchase" else []),
+        )
+        if verification.get("verified"):
+            raise HTTPException(409, "The existing Tally voucher was found and verified. Refresh this page; do not create another.")
+        if verification.get("reason") != "No exported Tally voucher with the Clearbook remote ID":
+            raise HTTPException(409, "Could not prove the earlier posting is absent from Tally. No new entry was sent; reconcile the existing voucher first.")
+        from app.services.native_duplicates import find_native_duplicates
+        from app.services.accounting_pipeline import verify_company_identity
+        company_node = await verify_company_identity(client_lock, v.voucher_date)
+        matches = await find_native_duplicates(client_lock, v, company_node, for_recovery=True)
+        if matches:
+            raise HTTPException(409, "Tally contains a voucher with this reference. Review and reconcile it before retrying.")
+        v.status = "approved"
+        v.tally_voucher_id = None
+        v.tally_sync_at = None
+        v.tally_verified_at = None
+        v.tally_verification = None
+        v.tally_post_started_at = None
+        v.tally_post_attempt_id = None
+        v.updated_at = datetime.utcnow()
+        await audit_log(db, "voucher", v.id, "tally_retry_as_new_authorized",
+                        client_id=v.client_id, actor=current_user.email, tenant_id=v.tenant_id,
+                        details={"reason": "No existing Clearbook identity or exact Tally reference found"})
+        await db.commit()
+        previous_status = "approved"
+        approved_revision = v.updated_at
     if previous_status == "posting_to_tally":
         stale_before = datetime.utcnow() - POSTING_STALE_AFTER
         if not repost or not v.tally_post_started_at or v.tally_post_started_at > stale_before:
