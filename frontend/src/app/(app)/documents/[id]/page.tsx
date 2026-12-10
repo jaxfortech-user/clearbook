@@ -201,6 +201,7 @@ function DocumentDetailPage() {
   const [savingLedger, setSavingLedger] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [ledgerSaved, setLedgerSaved] = useState(false);
+  const [confirmBankCharges, setConfirmBankCharges] = useState(false);
   const [linkedVouchers, setLinkedVouchers] = useState<any[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
   const [logisticsInvoiceId, setLogisticsInvoiceId] = useState("");
@@ -456,6 +457,30 @@ function DocumentDetailPage() {
     }
   };
 
+  const handleCheckBankChargesLedger = async (confirmed = false) => {
+    if (!doc?.id) return;
+    setSavingLedger(true);
+    setLedgerError(null);
+    try {
+      const result = await fetchJson<{ expense_ledger?: string; requires_confirmation?: boolean }>(
+        `${API}/api/v1/documents/${doc.id}/create-bank-charges-ledger`,
+        { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmed }) },
+      );
+      if (result.requires_confirmation) {
+        setConfirmBankCharges(true);
+      } else {
+        setExpenseLedger(result.expense_ledger || "Bank Charges");
+        setLedgerSaved(true);
+        setConfirmBankCharges(false);
+      }
+    } catch (e: unknown) {
+      setLedgerError(e instanceof Error ? e.message : "Could not create or verify the ledger");
+    } finally {
+      setSavingLedger(false);
+    }
+  };
+
   const handleSaveSide = async () => {
     if (!doc || !declaredSide) return;
     setSavingSide(true);
@@ -661,6 +686,24 @@ function DocumentDetailPage() {
                   {savingLedger ? "Saving…" : ledgerSaved ? "Saved" : "Save ledger"}
                 </Button>
                 {ledgerError && <span style={{ fontSize: "12px", color: "#ef4444" }}>{ledgerError}</span>}
+                {expenseLedger.trim().toLowerCase() === "bank charges" && !ledgerSaved && !confirmBankCharges && (
+                  <Button size="sm" variant="outline" disabled={savingLedger}
+                    onClick={() => handleCheckBankChargesLedger(false)}>
+                    {savingLedger ? "Checking Tally…" : "Check Bank Charges in Tally"}
+                  </Button>
+                )}
+                {confirmBankCharges && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", width: "100%" }}>
+                    <span style={{ fontSize: "12px", color: "#92400e" }}>
+                      Confirm: create <strong>Bank Charges</strong> under <strong>Indirect Expenses</strong> in the connected Tally company and save it for this supplier?
+                    </span>
+                    <Button size="sm" disabled={savingLedger} onClick={() => handleCheckBankChargesLedger(true)}>
+                      {savingLedger ? "Checking Tally…" : "Confirm and create"}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={savingLedger}
+                      onClick={() => setConfirmBankCharges(false)}>Cancel</Button>
+                  </div>
+                )}
               </div>
             )}
             {voucher && (

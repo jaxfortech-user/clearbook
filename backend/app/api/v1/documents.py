@@ -1237,6 +1237,115 @@ class VendorDefaultIn(BaseModel):
     cost_centre: str | None = None
 
 
+class CreateBankChargesLedgerIn(BaseModel):
+    confirmed: bool
+
+
+@router.post("/{doc_id}/create-bank-charges-ledger")
+async def create_bank_charges_ledger_for_supplier(
+    doc_id: str,
+    body: CreateBankChargesLedgerIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """After explicit confirmation, ensure Bank Charges exists in Tally and save it for this supplier."""
+    if user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "Only a CA admin can create company ledgers")
+    if not body.confirmed:
+        raise HTTPException(422, "Confirm creation of the Bank Charges ledger")
+
+    tid = tenant_filter(user)
+    query = select(Document).where(Document.id == doc_id)
+    if tid:
+        query = query.where(Document.tenant_id == tid)
+    doc = (await db.execute(query)).scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    if doc.declared_side != "supplier_invoice" or doc.status == "voucher_created":
+        raise HTTPException(409, "An active supplier invoice is required")
+    data = doc.extracted_data or {}
+    supplier_name = str(data.get("vendor_name") or "").strip()
+    supplier_trn = str(data.get("vendor_trn") or "").strip() or None
+    if not supplier_name:
+        raise HTTPException(422, "The document needs a supplier name before saving its expense ledger")
+
+    client = (await db.execute(select(Client).where(
+        Client.id == doc.client_id, Client.tenant_id == doc.tenant_id
+    ))).scalar_one_or_none()
+    if not client or not client.tally_company:
+        raise HTTPException(409, "Configure the saved Tally company first")
+    saved_guid = (client.tally_setup or {}).get("company_guid")
+    if not saved_guid:
+        raise HTTPException(409, "Refresh and verify the connected Tally company before creating a ledger")
+
+    from app.services.linked_tally import TallyGateway, txt, inventory_key, xml_root, company_post_lock
+    from app.core.tally_routing import route_tally_xml
+    from app.api.v1.tally import _create_ledger_xml
+    from app.services.audit_service import log as audit_log
+
+    name, group = "Bank Charges", "Indirect Expenses"
+    gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
+    async with company_post_lock(client, client.tally_company):
+        company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+        if txt(company, "GUID") != saved_guid:
+            raise HTTPException(409, "The connected Tally company changed; no ledger was created")
+
+        async def find_ledger():
+            found = []
+            for node in await gateway.collection("SupplierExpenseLedger", "Ledger", ["Name", "Parent"]):
+                node_name = txt(node, "NAME") or node.get("NAME", "")
+                if inventory_key(node_name) == inventory_key(name):
+                    found.append(node)
+            if len(found) > 1:
+                raise HTTPException(409, "Tally returned duplicate Bank Charges ledgers; resolve them before continuing")
+            return found[0] if found else None
+
+        node = await find_ledger()
+        if node is not None and inventory_key(txt(node, "PARENT")) != inventory_key(group):
+            raise HTTPException(409, "Bank Charges already exists under a different Tally group; review it before continuing")
+        if node is not None:
+            already_exists = True
+        else:
+            already_exists = False
+            if not body.confirmed:
+                return {"verified": False, "exists": False, "requires_confirmation": True,
+                        "ledger": name, "group": group}
+        if node is None:
+            await audit_log(db, "document", doc.id, "supplier_expense_ledger_creation_approved",
+                            client_id=client.id, tenant_id=doc.tenant_id,
+                            actor=user.email, details={"ledger": name, "group": group,
+                                                       "company_guid": saved_guid})
+            await db.commit()
+            try:
+                response = await route_tally_xml(client, _create_ledger_xml(client.tally_company, name, group))
+                xml_root(response)
+            except Exception as exc:
+                raise HTTPException(409, "Tally did not confirm ledger creation; refresh and check before retrying") from exc
+            node = await find_ledger()
+            if node is None or inventory_key(txt(node, "PARENT")) != inventory_key(group):
+                raise HTTPException(409, "Tally did not verify Bank Charges under Indirect Expenses")
+            await audit_log(db, "document", doc.id, "supplier_expense_ledger_creation_verified",
+                            client_id=client.id, tenant_id=doc.tenant_id,
+                            actor=user.email, details={"ledger": name, "group": group,
+                                                       "company_guid": saved_guid})
+
+    key = vendor_key(supplier_name, supplier_trn)
+    default = (await db.execute(select(VendorDefault).where(
+        VendorDefault.tenant_id == doc.tenant_id,
+        VendorDefault.client_id == client.id,
+        VendorDefault.vendor_key == key,
+    ))).scalar_one_or_none()
+    if default is None:
+        db.add(VendorDefault(tenant_id=doc.tenant_id, client_id=client.id, vendor_key=key,
+                             vendor_name=supplier_name, expense_ledger=name))
+    else:
+        default.vendor_name = supplier_name
+        default.expense_ledger = name
+    await db.commit()
+    return {"verified": True, "exists": already_exists, "ledger": name,
+            "group": group, "expense_ledger": name}
+
+
 @router.get("/documents/vendor-defaults/{client_id}")
 async def list_vendor_defaults(client_id: str, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     tid = tenant_filter(user) or "system"
