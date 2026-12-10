@@ -2,6 +2,7 @@ import re
 import base64
 import io
 import json
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from openai import OpenAI
 from app.core.config import settings
@@ -113,6 +114,7 @@ RULES:
 - On a delivery_note or receipt_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
 - On a delivery_note or receipt_note, extract related_invoice_number only when explicitly printed. For each goods line, extract its godown and batch when explicitly printed; use the document-level godown/batch only when clearly applying to all goods lines. Never infer quantities, godowns or batches
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
+- For invoice line items, "amount" means the net line amount before VAT. If the document shows net, VAT and gross totals, do not put the gross invoice total into the line amount.
 - vat_rate: extract the actual percentage shown (e.g. 5 for UAE VAT, not 0.05)
 - vendor_name: the COUNTERPARTY supplying goods/services or being paid Ã¢â‚¬â€ NOT the company that issued the document. For a payment voucher, this is the PAYEE (the party receiving payment). For a purchase invoice, this is the SUPPLIER. Never put the buying/paying company's own name here. For a CREDIT NOTE, vendor_name is the company that ISSUED the document (the letterhead or header at the top of the page), and buyer_name is the party it is addressed to (under Party, Bill to or Customer).
 - buyer_name: the COUNTERPARTY who is the customer Ã¢â‚¬â€ for a receipt voucher, this is the CUSTOMER who made the payment.
@@ -197,10 +199,67 @@ def extract_document(file_path: str) -> dict:
     while _trn_problems(result) and attempts < TRN_MAX_ATTEMPTS:
         result = _extract_once(file_path)
         attempts += 1
+    result = _normalize_gross_invoice_lines(result)
     problems = _trn_problems(result)
     if problems:
         result["trn_review"] = problems
     return result
+
+
+def _normalize_gross_invoice_lines(data: dict) -> dict:
+    """Convert line amounts from gross to net only when invoice totals prove that interpretation."""
+    if not isinstance(data, dict) or data.get("document_type") not in (
+        "purchase_invoice", "sales_invoice", "credit_note", "debit_note"
+    ):
+        return data
+
+    def money(value):
+        if value in (None, ""):
+            return None
+        try:
+            amount = Decimal(str(value).replace(",", "").strip())
+            return amount if amount.is_finite() else None
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+
+    subtotal, vat, total = (money(data.get(key)) for key in ("subtotal", "vat_amount", "total_amount"))
+    lines = data.get("line_items")
+    if subtotal is None or vat is None or total is None or vat <= 0 or not isinstance(lines, list) or not lines:
+        return data
+    cent = Decimal("0.01")
+    if abs((subtotal + vat - total).quantize(cent, rounding=ROUND_HALF_UP)) > cent:
+        return data
+
+    amounts, rates = [], []
+    for line in lines:
+        if not isinstance(line, dict):
+            return data
+        amount, rate = money(line.get("amount")), money(line.get("vat_rate"))
+        if amount is None or rate is None or amount < 0 or rate < 0 or rate > 100:
+            return data
+        amounts.append(amount)
+        rates.append(rate)
+
+    gross_total = sum(amounts, Decimal("0"))
+    if abs(gross_total - total) > cent:
+        return data
+    net_amounts = [
+        (amount / (Decimal("1") + rate / Decimal("100"))).quantize(cent, rounding=ROUND_HALF_UP)
+        for amount, rate in zip(amounts, rates)
+    ]
+    net_total = sum(net_amounts, Decimal("0"))
+    if abs(net_total - subtotal) > cent or abs((gross_total - net_total) - vat) > cent:
+        return data
+
+    normalized = dict(data)
+    normalized["line_items"] = [
+        {**line, "amount": float(net_amount)} for line, net_amount in zip(lines, net_amounts)
+    ]
+    note = "Line amounts normalized to net of VAT because their extracted sum matched the invoice total."
+    existing_note = str(normalized.get("extraction_notes") or "").strip()
+    if note not in existing_note:
+        normalized["extraction_notes"] = f"{existing_note} {note}".strip()
+    return normalized
 
 
 def _extract_once(file_path: str) -> dict:
