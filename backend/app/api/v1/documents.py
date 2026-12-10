@@ -1346,7 +1346,7 @@ async def create_bank_charges_ledger_for_supplier(
             "group": group, "expense_ledger": name}
 
 
-@router.get("/documents/vendor-defaults/{client_id}")
+@router.get("/vendor-defaults/{client_id}")
 async def list_vendor_defaults(client_id: str, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     tid = tenant_filter(user) or "system"
     rows = (await db.execute(
@@ -1360,7 +1360,7 @@ async def list_vendor_defaults(client_id: str, db: AsyncSession = Depends(get_db
     ]
 
 
-@router.put("/documents/vendor-defaults/{client_id}")
+@router.put("/vendor-defaults/{client_id}")
 async def save_vendor_default(client_id: str, body: VendorDefaultIn, db: AsyncSession = Depends(get_db),
                               user=Depends(get_current_user)):
     """Reviewer chooses the expense ledger once for a supplier; later invoices from that supplier use it."""
