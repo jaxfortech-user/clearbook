@@ -411,6 +411,9 @@ function DocumentDetailPage() {
   const hasBankFeeLine = (doc?.extracted_data?.line_items || []).some(item =>
     /\b(bank service fee|bank fees?|bank charges?)\b/i.test(String(item.description || item.item_name || ""))
   );
+  const bankFeeDescription = doc?.extracted_data?.line_items?.find(item =>
+    /\b(bank service fee|bank fees?|bank charges?)\b/i.test(String(item.description || item.item_name || ""))
+  )?.description;
 
   useEffect(() => {
     if (!doc?.client_id) return;
@@ -680,7 +683,7 @@ function DocumentDetailPage() {
                   title={hasBankFeeLine ? "Suggested from the bank service fee line. Confirm it exists in Tally before creating the voucher." : "Tally expense ledger used for this supplier's invoices. Saved once, reused next time."}
                   style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", width: "240px", background: "#ffffff" }}
                 />
-                {hasBankFeeLine && <span style={{ fontSize: "12px", color: "#64748b" }}>Suggested from “{String(doc?.extracted_data?.line_items?.find(item => /\b(bank service fee|bank fees?|bank charges?)\b/i.test(String(item.description || item.item_name || "")))?.description || "Bank Service Fee"}”.</span>}
+                {hasBankFeeLine && <span style={{ fontSize: "12px", color: "#64748b" }}>Suggested from “{bankFeeDescription || "Bank Service Fee"}”.</span>}
                 <Button
                   size="sm"
                   variant="outline"
