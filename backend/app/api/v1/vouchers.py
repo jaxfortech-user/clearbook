@@ -1560,8 +1560,11 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                     actual_refs.add(ref.casefold())
         checks["ledger_amounts"] = actual.keys() == expected.keys() and all(abs(actual.get(name, -1) - amount) <= 0.01 for name, amount in expected.items())
         checks["debit_credit_direction"] = all(abs(actual_signed.get(name, 0) - amount) <= 0.01 for name, amount in expected_signed.items())
-        expected_refs = {str(entry.get("bill_ref")).strip().casefold() for entry in entries or [] if entry.get("bill_ref")}
-        expected_bill = reference_invoice or bill_ref
+        bill_allocation_types = {"sales", "purchase", "credit note", "debit note", "payment", "receipt"}
+        expects_bill_allocations = (voucher_type or "").casefold() in bill_allocation_types
+        expected_refs = ({str(entry.get("bill_ref")).strip().casefold() for entry in entries or [] if entry.get("bill_ref")}
+                         if expects_bill_allocations else set())
+        expected_bill = (reference_invoice or bill_ref) if expects_bill_allocations else None
         if expected_bill:
             expected_refs.add(str(expected_bill).strip().casefold())
         checks["bill_references"] = expected_refs.issubset(actual_refs)
