@@ -4,8 +4,8 @@ import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
-import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
-import { Upload, CheckCircle, AlertCircle, ChevronDown, Link2, Unlink } from "lucide-react";
+import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, deleteReconciliation, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
+import { Upload, CheckCircle, AlertCircle, ChevronDown, Link2, Unlink, Trash2 } from "lucide-react";
 
 function fmt(n: number) {
   return n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -39,6 +39,29 @@ export default function BankRecPage() {
   const [bankAccounts,setBankAccounts]=useState<string[]>([]);
   const [bankLedger,setBankLedger]=useState("");
   const [history, setHistory] = useState<Array<{ id: string; period_start: string; period_end: string; bank_account: string; status: string }>>([]);
+
+  const canDeleteRec = !!rec && !["completed", "archived"].includes(rec.status) && rec.transactions.every(transaction => !transaction.matched);
+
+  const handleDeleteReconciliation = async () => {
+    if (!rec || !canDeleteRec) return;
+    const period = history.find(row => row.id === rec.id);
+    const confirmed = window.confirm(
+      `Delete the unfinished statement "${rec.filename}"${period ? ` for ${period.period_start} to ${period.period_end}` : ""}? This permanently removes its imported statement lines and matches from Clearbook. It does not change Tally vouchers or the source PDF.`
+    );
+    if (!confirmed) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      await deleteReconciliation(rec.id);
+      setRec(null);
+      setUploadError(null);
+      getReconciliationsByClient(clientId).then(rows => setHistory(rows.filter(row => row.status !== "archived"))).catch(() => {});
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : "Could not delete this reconciliation");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -124,12 +147,20 @@ export default function BankRecPage() {
             </div>
           </div>
           <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Accepts PDF, CSV, XLSX — AI suggests matches to voucher bank movements. Completion requires verified postings and a balanced reconciliation.</p>
-          <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
-            const selected = e.target.value;
-            if (!selected) { setRec(null); return; }
-            setUploading(true); setUploadError(null);
-            try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
-          }} style={inputStyle}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
+          <div style={{ display: "flex", alignItems: "end", gap: "10px", flexWrap: "wrap" }}>
+            <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
+              const selected = e.target.value;
+              if (!selected) { setRec(null); return; }
+              setUploading(true); setUploadError(null);
+              try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
+            }} style={inputStyle}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
+            {rec && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <Button type="button" variant="danger" size="sm" disabled={uploading || !canDeleteRec} onClick={handleDeleteReconciliation} aria-label={`Delete unfinished statement ${rec.filename}`}>
+                <Trash2 size={14} /> Delete this statement
+              </Button>
+              {!canDeleteRec && <span style={{ color: "#737373", fontSize: 12 }}>Deletion is available only before completion and before any lines are matched.</span>}
+            </div>}
+          </div>
 
           {uploadError && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px", fontSize: "12.5px", color: "#dc2626" }}>
