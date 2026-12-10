@@ -33,6 +33,7 @@ export default function BankRecPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [matchingId, setMatchingId] = useState<string | null>(null);
   const [matchReason,setMatchReason]=useState<Record<string,string>>({});
+  const [matchError, setMatchError] = useState<string | null>(null);
   const [matchInput, setMatchInput] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
   const [bankAccounts,setBankAccounts]=useState<string[]>([]);
@@ -68,13 +69,14 @@ export default function BankRecPage() {
 
   const handleMatch = async (txn: BankTransaction) => {
     if (!rec) return;
-    const ref = matchInput[txn.id] || txn.suggested || "";
+    const ref = matchInput[txn.id] ?? txn.suggested_voucher_id ?? "";
     if (!ref.trim()) return;
+    setMatchError(null);
     try {
       const updated = await matchTransaction(rec.id, txn.id, ref.trim(),matchReason[txn.id]);
       setRec(updated);
       setMatchingId(null);
-    } catch (e) { setUploadError(e instanceof Error ? e.message : "Match could not be saved"); }
+    } catch (e) { setMatchError(e instanceof Error ? e.message : "Match could not be saved"); }
   };
 
   const matched = rec?.transactions.filter(t => t.matched) ?? [];
@@ -218,9 +220,10 @@ export default function BankRecPage() {
                               <input aria-label="Reason for delayed bank clearance" placeholder="Reason for late clearance, if needed" value={matchReason[txn.id]||""} onChange={e=>setMatchReason(old=>({...old,[txn.id]:e.target.value}))} />
                               <button onClick={() => handleMatch(txn)} style={{ height: "28px", padding: "0 10px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Save</button>
                               <button onClick={() => setMatchingId(null)} style={{ height: "28px", padding: "0 10px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Cancel</button>
+                              {matchError ? <span role="alert" style={{ flexBasis: "100%", color: "#dc2626", fontSize: 12, whiteSpace: "normal" }}>{matchError}</span> : null}
                             </div>
                           ) : (
-                            <button onClick={() => setMatchingId(txn.id)}
+                            <button onClick={() => { setMatchError(null); setMatchingId(txn.id); }}
                               style={{ display: "flex", alignItems: "center", gap: "5px", height: "28px", padding: "0 10px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
                               onMouseEnter={e => (e.currentTarget.style.background = "#ebebeb")}
                               onMouseLeave={e => (e.currentTarget.style.background = "#f5f5f5")}
