@@ -244,6 +244,8 @@ function DocumentDetailPage() {
     bank_statement: "bank_charges_voucher",
     bank_charges: "bank_charges_voucher",
     bank_interest: "bank_interest_received_voucher",
+    contra_voucher: "contra_voucher",
+    contra: "contra_voucher",
     journal: "journal_voucher",
     journal_voucher: "journal_voucher",
     opening_balance: "journal_voucher",
@@ -616,6 +618,7 @@ function DocumentDetailPage() {
                   <option value="grn">Goods received note (memo only)</option>
                   <option value="bank_charges_voucher">Bank charges from statement</option>
                   <option value="bank_interest_received_voucher">Bank interest received</option>
+                  <option value="contra_voucher">Contra voucher (bank/cash transfer)</option>
                   <option value="journal_voucher">Journal voucher (opening balance / VAT settlement / depreciation / stock)</option>
                 </select>
                 <Button

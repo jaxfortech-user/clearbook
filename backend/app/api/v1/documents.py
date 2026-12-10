@@ -546,6 +546,7 @@ DECLARED_SIDES = {
     "bank_charges_voucher": ("bank_charges_voucher", "buyer"),
     # Bank interest credited to the account (no VAT)
     "bank_interest_received_voucher": ("bank_interest_received_voucher", "issuer"),
+    "contra_voucher": ("contra_voucher", "issuer"),
     # Manual journal: opening balances, VAT payable settlement, depreciation, stock adjustments
     "journal_voucher": ("journal_voucher", "issuer"),
 }
@@ -570,7 +571,11 @@ def _apply_declared_side(doc, client_row) -> dict:
 
     # Receipts, payments, cash payments, bank transactions and journal vouchers carry no TRNs
     if side in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
-                "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher"):
+                "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher", "contra_voucher"):
+        if side == "contra_voucher":
+            data["vendor_name"] = own_name
+            data["buyer_name"] = own_name
+            return data
         if side in ("our_receipt_voucher", "bank_interest_received_voucher"):
             # We receive payment from a customer or interest from the bank: counterparty is the payer
             counterparty = (data.get("buyer_name") or data.get("vendor_name") or "").strip()
@@ -897,7 +902,7 @@ async def create_voucher_from_document(
     doc.extracted_data = normalize_credit_reference(_with_corrections(doc.extracted_data, doc.corrections))
     # Receipts, payments, bank transactions and journal vouchers don't carry TRNs
     if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
-                                 "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher"):
+                                 "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher", "contra_voucher"):
         trn_flags = doc.extracted_data.get("trn_review") or []
         if trn_flags:
             details = "; ".join(f"{t['field']} '{t['value']}' has {t['digits']} digits (must be 15)" for t in trn_flags)
@@ -918,7 +923,7 @@ async def create_voucher_from_document(
     kind={'supplier_invoice':'Purchase','our_sales_invoice':'Sales','supplier_credit_note':'Debit Note',
         'our_credit_note':'Credit Note','our_payment_voucher':'Payment','cash_payment_voucher':'Payment',
         'our_receipt_voucher':'Receipt','bank_charges_voucher':'Payment','bank_interest_received_voucher':'Receipt',
-        'journal_voucher':'Journal'}.get(doc.declared_side)
+        'journal_voucher':'Journal','contra_voucher':'Contra'}.get(doc.declared_side)
     party_name=doc.extracted_data.get('buyer_name' if doc.declared_side in ('our_sales_invoice','our_credit_note','our_receipt_voucher') else 'vendor_name')
     duplicate_id = await check_duplicate_invoice(db, doc.client_id, invoice_number or "",party_name=party_name,
         voucher_type=kind,tenant_id=doc.tenant_id)

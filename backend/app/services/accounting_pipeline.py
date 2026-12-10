@@ -299,13 +299,13 @@ async def prepare_document(db,doc,user):
             return await set_review(db,doc,'supporting_document',[{'message':'Retained as supporting evidence; it does not post a separate financial voucher.'}])
         if kind=='bank_statement':
             return await set_review(db,doc,'needs_attention',[{'message':'Open Bank Reconciliation to review and match this statement.'}])
-        if kind in ('journal_voucher','contra_voucher'):
+        if kind == 'journal_voucher':
             raise HTTPException(422,'Review and create this internal voucher with explicit ledger and debit/credit choices before batch approval')
         side=data.get('verified_declared_side')
         if not side:
             side={'receipt':'our_receipt_voucher','payment_voucher':'our_payment_voucher',
                   'bank_charges_voucher':'bank_charges_voucher','bank_interest_received_voucher':'bank_interest_received_voucher',
-                  'journal_voucher':'journal_voucher'}.get(kind)
+                  'journal_voucher':'journal_voucher','contra_voucher':'contra_voucher'}.get(kind)
         if not doc.declared_side and side: doc.declared_side=side
         if not doc.declared_side: raise HTTPException(422,'The document type or company role needs review')
         if not (data.get('document_date') or data.get('invoice_date')):

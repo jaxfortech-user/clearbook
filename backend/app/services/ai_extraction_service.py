@@ -417,7 +417,19 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     _ba = str(extracted_data.get("bank_account") or "").strip()
     if _BANK_REF_RE.fullmatch(_ba):  # a transaction reference, not a bank ledger
         _ba = ""
-    bank_account = "Cash" if _is_cash else (_ba or "Sample National Bank (TEST)")
+    if doc_type == "contra_voucher":
+        # Contra vouchers must use the bank ledger named on the source. Never
+        # silently route a transfer to a generic test bank or the Cash ledger.
+        from_cash = re.search(r"\bfrom\s+cash\s+to\s+(.+?)(?:[.,;\n]|$)", _src, re.I)
+        to_cash = re.search(r"\bfrom\s+(.+?)\s+to\s+cash\b", _src, re.I)
+        match = from_cash or to_cash
+        if match:
+            # The source spelling is authoritative (including account suffixes
+            # that OCR may omit from the structured bank_account field).
+            _ba = match.group(1).strip().rstrip(" .,")
+        bank_account = _ba
+    else:
+        bank_account = "Cash" if _is_cash else (_ba or "Sample National Bank (TEST)")
     settles = str(extracted_data.get("settles_invoice_number") or "").strip()
     if not settles and doc_type in ("receipt", "payment_voucher"):
         # Fallback: the model sometimes misses the settled bill. Read it from the document text.
@@ -511,9 +523,20 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     if doc_type == "contra_voucher":
         # Cash Ã¢â€ â€ Bank transfer within same entity
         # Typically: Dr Cash, Cr Bank (withdrawal) or Dr Bank, Cr Cash (deposit)
-        payment_method = (extracted_data.get("payment_method") or "").lower()
         notes_lower = (extracted_data.get("notes") or "").lower()
-        is_deposit = any(w in notes_lower for w in ("deposit", "cash deposited"))
+        source_lower = _src.lower()
+        if not bank_account:
+            return {"needs_review": True,
+                    "review_reason": "Could not identify the bank ledger in this transfer source. Confirm the account before creating the contra voucher.",
+                    "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+        is_deposit = any(w in f"{notes_lower} {source_lower}" for w in ("deposit", "cash deposited")) or bool(
+            re.search(r"\bfrom\s+cash\s+to\s+.+", _src, re.I))
+        is_withdrawal = any(w in f"{notes_lower} {source_lower}" for w in ("withdrawal", "withdrawn", "cash withdrawal")) or bool(
+            re.search(r"\bfrom\s+.+?\s+to\s+cash\b", _src, re.I))
+        if is_deposit == is_withdrawal:
+            return {"needs_review": True,
+                    "review_reason": "Could not determine whether cash was deposited to or withdrawn from the bank. Confirm the transfer direction before creating the contra voucher.",
+                    "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
         entries = (
             [
                 {"ledger_name": bank_account, "is_debit": True, "amount": round(total, 2), "notes": "Cash deposited"},
