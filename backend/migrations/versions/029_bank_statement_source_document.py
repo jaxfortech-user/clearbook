@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "029_bank_statement_source_document"
+revision = "029_bank_stmt_source_doc"
 down_revision = "028_saved_review_status"
 branch_labels = None
 depends_on = None
