@@ -391,6 +391,7 @@ class TallyGateway:
     async def batch_masters(self, stock_names):
         names = set(stock_names)
         result = {name: set() for name in names}
+        requested_names = {inventory_key(name): name for name in names}
         if names:
             try:
                 # StockItem Object exports with batch allocations can stall
@@ -398,12 +399,13 @@ class TallyGateway:
                 nodes = await self.collection('ItemOpeningBatches', 'StockItem', ['Name', 'BatchAllocations.BatchName'])
                 for node in nodes:
                     name = txt(node, 'NAME') or node.get('NAME', '')
-                    if name not in names:
+                    target_name = requested_names.get(inventory_key(name))
+                    if not target_name:
                         continue
                     for batch in node.findall('.//BATCHALLOCATIONS.LIST'):
                         value = txt(batch, 'BATCHNAME') or txt(batch, 'NAME')
                         if value:
-                            result[name].add(value)
+                            result[target_name].add(value)
             except LinkedPostingError:
                 pass
         if names:
@@ -415,10 +417,11 @@ class TallyGateway:
                 lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
                 for line in lines:
                     name = txt(line, "STOCKITEMNAME")
-                    if name not in names: continue
+                    target_name = requested_names.get(inventory_key(name))
+                    if not target_name: continue
                     for batch in line.findall("BATCHALLOCATIONS.LIST"):
                         value = txt(batch, "BATCHNAME")
-                        if value: result[name].add(value)
+                        if value: result[target_name].add(value)
         return {name: sorted(values, key=str.casefold) for name, values in result.items()}
 
     async def readiness(self, plan, catalog=None, availability=False):
@@ -447,7 +450,9 @@ class TallyGateway:
                 if precision is not None and item.get("quantity") is not None and num(item["quantity"]).quantize(Decimal(1).scaleb(-precision)) != num(item["quantity"]):
                     issue("unit_precision", f"{name}: quantity exceeds the {precision} decimal places supported by its Tally unit", note["number"], name)
                 if master["batchwise"]:
-                    known = {inventory_key(batch) for batch in catalog["batches"].get(name, [])}
+                    item_batches = next((batches for item_name, batches in catalog.get("batches", {}).items()
+                                         if inventory_key(item_name) == inventory_key(name)), [])
+                    known = {inventory_key(batch) for batch in item_batches}
                     if not item.get("batch") or (note["voucher_type"] != "Receipt Note" and inventory_key(item["batch"]) not in known):
                         issue("batch_review", f"Choose a verified batch for {name}", note["number"], name)
         if availability and not issues and any(n["voucher_type"] == "Delivery Note" for n in plan):

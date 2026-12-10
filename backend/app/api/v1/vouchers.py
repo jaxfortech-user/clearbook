@@ -1272,7 +1272,13 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
         if stock_items:
             from app.services.linked_tally import TallyGateway, inventory_key
             gateway = TallyGateway(_effective_client, company, voucher_date, voucher_date)
-            catalog = await gateway.inventory_masters()
+            # Return-note posting must validate against the Tally batch masters
+            # for these exact stock items. Calling inventory_masters() without
+            # names leaves its batch catalog empty, even when Tally has the batch.
+            catalog = await gateway.inventory_masters({
+                str(item.get("name") or "").strip() for item in stock_items
+                if str(item.get("name") or "").strip()
+            })
             masters = {inventory_key(row["name"]): row for row in catalog["stock_items"]}
             errors = []
             for item in stock_items:
@@ -1287,9 +1293,12 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
                     if inventory_key(item.get('godown')) not in {inventory_key(g) for g in catalog['godowns']}:
                         raise ValueError('Choose a verified warehouse for every return item')
                     master = masters[inventory_key(item['name'])]
-                    if not item.get('batch') or (master['batchwise'] and inventory_key(item['batch']) not in
-                            {inventory_key(b) for b in catalog['batches'].get(item['name'],[])}):
-                        raise ValueError('Choose a verified batch for every return item')
+                    item_batches = next((batches for item_name, batches in catalog.get('batches', {}).items()
+                                         if inventory_key(item_name) == inventory_key(item['name'])), [])
+                    if not item.get('batch'):
+                        raise ValueError(f"Choose a Tally batch for return item {item['name']}")
+                    if master['batchwise'] and inventory_key(item['batch']) not in {inventory_key(b) for b in item_batches}:
+                        raise ValueError(f"Tally did not return batch '{item['batch']}' for {item['name']}; refresh inventory and check the item's batch setup")
                 if (v.voucher_type or '').lower() == 'debit note':
                     issues = await gateway.availability_issues([{'number':v.bill_ref or str(v.id),
                         'voucher_type':'Delivery Note','details':{'date':v.voucher_date.isoformat()},'items':stock_items}])
