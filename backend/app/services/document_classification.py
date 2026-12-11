@@ -22,9 +22,9 @@ _SUPPORTING_FILENAME_RULES = (
 def classify_named_supporting_document(file_name: str, extracted: dict | None) -> dict:
     """Classify unmistakable schedules/workpapers as evidence, never as postings.
 
-    Filename cues only override an uncertain generic label or a bank-statement
-    false positive. They do not replace a confidently extracted transaction
-    document type.
+    These explicit schedule/workpaper/count/register cues take precedence over
+    an extracted transaction label: the named files are evidence records, not
+    financial events. Ordinary transaction filenames have no such cue.
     """
     data = dict(extracted or {})
     stem = re.sub(r"[^a-z0-9]+", "_", str(file_name or "").rsplit(".", 1)[0].casefold()).strip("_")
@@ -34,9 +34,6 @@ def classify_named_supporting_document(file_name: str, extracted: dict | None) -
         return data
 
     current = str(data.get("document_type") or "").casefold().replace(" ", "_")
-    if current not in {"", "other", "bank_statement", "supporting_file"}:
-        return data
-
     _, category = cue
     if current != "supporting_file":
         data["filename_classification_original_type"] = current or None
