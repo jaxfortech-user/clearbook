@@ -28,6 +28,7 @@ from app.services.ai_extraction_service import extract_document, suggest_voucher
 from app.services.party_resolution import extract_text, resolve_side, classify_invoice_direction
 from app.services.logistics_extraction import normalize_logistics_locations
 from app.services.credit_note_reference import normalize_credit_reference
+from app.services.document_classification import classify_named_supporting_document
 from app.models.vendor_default import VendorDefault, vendor_key
 from app.services.audit_service import log as audit_log
 from pydantic import BaseModel
@@ -170,6 +171,7 @@ async def _run_extraction(doc_id: str):
             result_data = classify_invoice_direction(result_data, _client.trn if _client else None,
                 (_client.tally_company or _client.name) if _client else '')
             result_data = normalize_credit_reference(result_data)
+            result_data = classify_named_supporting_document(doc.file_name, result_data)
 
             confidence = float(result_data.get("overall_confidence") or 0)
             is_handwritten = bool(result_data.get("is_handwritten", False))

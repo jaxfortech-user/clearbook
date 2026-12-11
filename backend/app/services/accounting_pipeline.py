@@ -12,6 +12,7 @@ from app.models.accounting_work import AccountingReview
 from app.services.party_resolution import classify_invoice_direction
 from app.services.credit_note_reference import normalize_credit_reference
 from app.services.trading_details import validate_note_direction
+from app.services.document_classification import classify_named_supporting_document
 
 SUPPORTING={'delivery_note','receipt_note','grn','purchase_order','supplier_return_note','customer_return_note','supporting_file'}
 POSTED={'posted_to_tally','synced_to_tally'}
@@ -285,6 +286,7 @@ async def prepare_document(db,doc,user):
     if not v:
         data=normalize_credit_reference(classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name))
         data=normalize_logistics_locations(data)
+        data=classify_named_supporting_document(doc.file_name,data)
         data=_with_corrections(data,doc.corrections)
         if not data.get('document_date') and data.get('invoice_date'):
             data={**data,'document_date':data['invoice_date']}
