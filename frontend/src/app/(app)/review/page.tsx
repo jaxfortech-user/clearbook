@@ -109,10 +109,11 @@ export default function AccountingReviewPage(){
   }catch(e){setError(e instanceof Error?e.message:"Could not rebuild the draft");}finally{setBusy(false);}}
   const visible=queue.items;
   const monthGroups=Object.entries(visible.reduce<Record<string,Item[]>>((groups,row)=>{
-    const month=row.filing_month||row.voucher?.date?.slice(0,7)||"undated";
+    const month=row.state==="supporting_document"&&(!row.filing_month||row.filing_month==="undated")
+      ?"supporting-evidence":row.filing_month||row.voucher?.date?.slice(0,7)||"undated";
     (groups[month]??=[]).push(row);return groups;
   },{})).sort(([a],[b])=>b.localeCompare(a));
-  function monthLabel(month:string){if(month==="undated")return "Date to confirm";const date=new Date(`${month}-01T12:00:00`);return Number.isNaN(date.valueOf())?month:date.toLocaleDateString(undefined,{month:"long",year:"numeric"});}
+  function monthLabel(month:string){if(month==="undated")return "Date to confirm";if(month==="supporting-evidence")return "Supporting evidence";const date=new Date(`${month}-01T12:00:00`);return Number.isNaN(date.valueOf())?month:date.toLocaleDateString(undefined,{month:"long",year:"numeric"});}
   return <div style={{background:"#f8fafc",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
     <main style={{padding:"24px clamp(12px,3vw,32px)",maxWidth:1800,margin:"auto"}}>
       <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center",marginBottom:20}}>
