@@ -20,8 +20,8 @@ interface LineItem {
   date?: string;
   description?: string;
   amount?: number | string;
-  debit?: number | string;
-  credit?: number | string;
+  debit?: number | string | null;
+  credit?: number | string | null;
   balance?: number | string;
   reference?: string;
   [key: string]: unknown;
