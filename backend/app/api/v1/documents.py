@@ -599,7 +599,7 @@ def _apply_declared_side(doc, client_row) -> dict:
                 counterparty = "Sample National Bank (TEST)"
             data["vendor_name"], data["buyer_name"] = counterparty, own_name
         elif side == "journal_voucher":
-            # Internal journal: no counterparty; entries are built from line items by the AI service
+            # Internal journal: no counterparty; explicit debit/credit rows are extracted separately.
             data["vendor_name"] = own_name
             data["buyer_name"] = own_name
         else:
@@ -682,6 +682,7 @@ def _write_back_resolution(doc, client_row) -> bool:
 
 CORRECTABLE_FIELDS = {"vendor_name", "vendor_trn", "buyer_name", "buyer_trn", "invoice_number",
                       "invoice_date", "due_date", "subtotal", "vat_amount", "total_amount","line_items",
+                      "journal_entries",
                       'reference_invoice_number','related_invoice_number','delivery_notes','receipt_notes','currency','vat_rate'}
 AMOUNT_FIELDS = {"subtotal", "vat_amount", "total_amount"}
 DATE_FIELDS = {"invoice_date", "due_date"}
@@ -778,6 +779,28 @@ async def correct_document_fields(
                         if len(value)>2000: raise HTTPException(422,'A source line field is too long')
                     normalized[key]=value
                 if not normalized.get('description'): raise HTTPException(422,'Every source line needs a description')
+                rows.append(normalized)
+            clean[field]=rows
+            continue
+        if field=='journal_entries':
+            import math
+            if not isinstance(raw,list) or len(raw)>500: raise HTTPException(422,'Review at most 500 journal entries')
+            allowed={'ledger_name','debit','credit','notes'}
+            rows=[]
+            for row in raw:
+                if not isinstance(row,dict) or set(row)-allowed: raise HTTPException(422,'A journal entry contains unsupported fields')
+                normalized={}
+                ledger=str(row.get('ledger_name') or '').strip()
+                if len(ledger)>2000: raise HTTPException(422,'A journal ledger name is too long')
+                normalized['ledger_name']=ledger
+                for key in ('debit','credit'):
+                    try: value=None if row.get(key) in ('',None) else float(str(row.get(key)).replace(',',''))
+                    except (ValueError,TypeError): raise HTTPException(422,'Journal debit and credit amounts must be numbers')
+                    if value is not None and (not math.isfinite(value) or value<0):
+                        raise HTTPException(422,'Journal debit and credit amounts must be finite and non-negative')
+                    normalized[key]=value
+                note=row.get('notes')
+                normalized['notes']=str(note).strip()[:2000] if note is not None else None
                 rows.append(normalized)
             clean[field]=rows
             continue

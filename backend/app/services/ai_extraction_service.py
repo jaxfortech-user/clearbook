@@ -2,6 +2,7 @@ import re
 import base64
 import io
 import json
+import math
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from openai import OpenAI
@@ -74,6 +75,14 @@ Extract structured data from this document. Return a JSON object with ALL of the
             "cost_centre": "cost centre / cost center / department name if shown on the line item, or null"
         }
     ],
+    "journal_entries": [
+        {
+            "ledger_name": "account/ledger exactly as printed, or null",
+            "debit": "numeric debit amount or null",
+            "credit": "numeric credit amount or null",
+            "notes": "line narration/reference if printed, or null"
+        }
+    ],
     "godown": "stock godown/warehouse named for the delivered goods, exactly as printed, or null",
     "batch": "stock batch/lot named for the delivered goods, exactly as printed, or null",
     "cost_centre": "default cost centre for the whole invoice if shown, or null",
@@ -111,6 +120,8 @@ RULES:
 - overall_confidence: weighted average 0.0-1.0 (be honest - penalise blurry, handwritten, partial docs)
 - For Arabic handwriting, overall_confidence should rarely exceed 0.75
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
+- For journal_voucher documents, extract every row from the proposed ledger / debit / credit table into journal_entries. Preserve ledger names and debit and credit columns exactly; do not infer a missing side, amount, or ledger. Keep the unused side null (or 0 only if the document explicitly prints 0). Set total_amount to the debit total only when the debit and credit totals agree; otherwise leave total_amount null and explain the mismatch in extraction_notes.
+- Never treat journal_entries as invoice line_items. If a journal has no explicit ledger table, return journal_entries as [] and flag that manual review is required.
 - On a delivery_note or receipt_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
 - On a delivery_note or receipt_note, extract related_invoice_number only when explicitly printed. For each goods line, extract its godown and batch when explicitly printed; use the document-level godown/batch only when clearly applying to all goods lines. Never infer quantities, godowns or batches
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
@@ -616,51 +627,61 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         }
 
     if doc_type == "journal_voucher":
-        # Internal journal -- detect common types from narration, then fall back to line items
+        # Internal journals must use explicit ledger rows and explicit debit/credit sides.
+        # Never alternate sides or invent a balancing entry from generic invoice lines.
         narration_lower = narration.lower()
         entries = []
+        explicit_rows = extracted_data.get("journal_entries") or []
+        if not explicit_rows and line_items:
+            # Compatibility for older extractions that put the journal table in line_items.
+            if all(isinstance(row, dict) and ("debit" in row or "credit" in row) for row in line_items):
+                explicit_rows = line_items
 
-        if any(k in narration_lower for k in ("vat payable", "vat payment", "fta payment", "tax payable")):
-            entries = [
-                {"ledger_name": "VAT Payable", "is_debit": True, "amount": round(total, 2), "notes": "VAT payable settled"},
-                {"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Payment to FTA"},
-            ]
-        elif any(k in narration_lower for k in ("closing stock", "stock adjustment", "inventory adjustment")):
-            entries = [
-                {"ledger_name": "Closing Stock", "is_debit": True, "amount": round(total, 2), "notes": "Closing stock value"},
-                {"ledger_name": "Trading Account", "is_debit": False, "amount": round(total, 2), "notes": "Closing stock credit"},
-            ]
-        elif any(k in narration_lower for k in ("depreciation", "amortisation", "amortization")):
-            entries = [
-                {"ledger_name": "Depreciation", "is_debit": True, "amount": round(total, 2), "notes": "Depreciation expense"},
-                {"ledger_name": "Accumulated Depreciation", "is_debit": False, "amount": round(total, 2), "notes": "Accumulated depreciation"},
-            ]
-        elif any(k in narration_lower for k in ("opening balance", "opening entry", "trial balance")):
-            if line_items:
-                for li in line_items:
-                    desc = li.get("description") or "Account"
-                    amt = float(li.get("amount") or 0)
-                    if amt == 0:
-                        continue
-                    entries.append({"ledger_name": desc, "is_debit": amt >= 0, "amount": round(abs(amt), 2)})
-
-        if not entries and line_items:
-            for i, li in enumerate(line_items):
-                desc = li.get("description") or "Account"
-                amt = float(li.get("amount") or 0)
-                if amt == 0:
-                    continue
-                entries.append({"ledger_name": desc, "is_debit": i % 2 == 0, "amount": round(abs(amt), 2)})
-
-        if not entries:
-            entries = [
-                {"ledger_name": "Journal Debit Account", "is_debit": True, "amount": round(total, 2), "notes": "Edit ledger name"},
-                {"ledger_name": "Journal Credit Account", "is_debit": False, "amount": round(total, 2), "notes": "Edit ledger name"},
-            ]
+        if explicit_rows:
+            if not isinstance(explicit_rows, list):
+                return {"needs_review": True,
+                        "review_reason": "Journal rows could not be read as a table. Re-extract or correct the journal lines before creating the voucher.",
+                        "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+            debit_total = 0.0
+            credit_total = 0.0
+            for row in explicit_rows:
+                if not isinstance(row, dict):
+                    return {"needs_review": True,
+                            "review_reason": "A journal row could not be read. Re-extract or correct the journal lines before creating the voucher.",
+                            "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+                ledger = str(row.get("ledger_name") or row.get("description") or "").strip()
+                try:
+                    debit = round(float(row.get("debit") or 0), 2)
+                    credit = round(float(row.get("credit") or 0), 2)
+                except (TypeError, ValueError):
+                    debit = credit = -1
+                if (not ledger or not math.isfinite(debit) or not math.isfinite(credit) or debit < 0 or credit < 0 or
+                        (debit > 0 and credit > 0) or (debit == 0 and credit == 0)):
+                    return {"needs_review": True,
+                            "review_reason": "A journal row is missing its ledger or has an invalid debit/credit amount. Review the extracted journal table before creating the voucher.",
+                            "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+                is_debit = debit > 0
+                amount = debit if is_debit else credit
+                debit_total += debit
+                credit_total += credit
+                entries.append({"ledger_name": ledger, "is_debit": is_debit, "amount": amount,
+                                "notes": row.get("notes") or "Journal entry"})
+            if len(entries) < 2 or debit_total <= 0 or round(debit_total, 2) != round(credit_total, 2):
+                return {"needs_review": True,
+                        "review_reason": f"Journal debits AED {debit_total:.2f} and credits AED {credit_total:.2f} do not balance. Review the source table before creating the voucher.",
+                        "voucher_type": None, "entries": [], "stock_items": [], "total_amount": round(debit_total, 2)}
+            total = round(debit_total, 2)
+        else:
+            return {"needs_review": True,
+                    "review_reason": "No explicit journal ledger and debit/credit rows were extracted. Re-extract or correct the journal lines before creating this voucher.",
+                    "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
         return {
             "voucher_type": "Journal",
             "invoice_subtype": "accounting_invoice",
-            "narration": narration,
+            "narration": " - ".join(part for part in (
+                str(extracted_data.get("document_number") or extracted_data.get("invoice_number") or "").strip(),
+                str(extracted_data.get("notes") or narration).strip(),
+            ) if part),
             "currency": currency,
             "total_amount": total,
             "stock_items": [],

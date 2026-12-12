@@ -27,6 +27,13 @@ interface LineItem {
   [key: string]: unknown;
 }
 
+interface JournalEntry {
+  ledger_name?: string;
+  debit?: number | string | null;
+  credit?: number | string | null;
+  notes?: string | null;
+}
+
 interface ExtractedData {
   verified_declared_side?: string;
   invoice_direction_review?: string;
@@ -49,6 +56,7 @@ interface ExtractedData {
   period_start?: string;
   period_end?: string;
   line_items?: LineItem[];
+  journal_entries?: JournalEntry[];
   transactions?: LineItem[];
   notes?: string;
   raw_text?: string;
@@ -187,6 +195,7 @@ function DocumentDetailPage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [draftLines,setDraftLines]=useState<LineItem[]>([]);
+  const [draftJournalEntries,setDraftJournalEntries]=useState<JournalEntry[]>([]);
   const [draftNoteRefs,setDraftNoteRefs]=useState({delivery_notes:'',receipt_notes:''});
   const [savingFields, setSavingFields] = useState(false);
   const [fieldsError, setFieldsError] = useState<string | null>(null);
@@ -400,6 +409,16 @@ function DocumentDetailPage() {
     if (!["receipt_note", "grn", "delivery_note"].includes(String(extracted?.document_type || doc?.document_type || "").toLowerCase().replace(/[\s-]+/g, "_"))) return item;
     return { ...item, godown: item.godown || extracted?.godown, batch: item.batch || extracted?.batch };
   });
+  const isJournalDocument = (extracted?.document_type || doc?.document_type || '').toLowerCase().replace(/[\s-]+/g, '_') === 'journal_voucher' || declaredSide === 'journal_voucher' || doc?.declared_side === 'journal_voucher';
+  const journalRows = extracted?.journal_entries || [];
+  const journalAmount = (value: number | string | null | undefined) => value == null || String(value).trim() === '' ? 0 : Number(String(value).replace(/,/g, ''));
+  const journalDebitTotal = journalRows.reduce((sum, row) => sum + journalAmount(row.debit), 0);
+  const journalCreditTotal = journalRows.reduce((sum, row) => sum + journalAmount(row.credit), 0);
+  const journalEntriesReady = journalRows.length >= 2 && journalRows.every(row => {
+    const debit = journalAmount(row.debit);
+    const credit = journalAmount(row.credit);
+    return Boolean(row.ledger_name?.trim()) && Number.isFinite(debit) && Number.isFinite(credit) && debit >= 0 && credit >= 0 && ((debit > 0) !== (credit > 0));
+  }) && Number.isFinite(journalDebitTotal) && Number.isFinite(journalCreditTotal) && journalDebitTotal > 0 && Math.round(journalDebitTotal * 100) === Math.round(journalCreditTotal * 100);
 
   // Supplier key used by the backend: TRN digits when known, otherwise the normalised name.
   const supplierKey = (name: string, trn: string) => {
@@ -531,6 +550,7 @@ function DocumentDetailPage() {
     }
     setDraft(d);
     setDraftLines(((doc?.extracted_data?.line_items)||[]).map(line=>({...line})));
+    setDraftJournalEntries(((doc?.extracted_data?.journal_entries)||[]).map(line=>({...line})));
     const refs=(key:string)=>(Array.isArray(current[key])?current[key] as Record<string,unknown>[]:[]).map(note=>String(note.delivery_note_no||note.receipt_note_no||note.number||'')).filter(Boolean).join('\n');
     setDraftNoteRefs({delivery_notes:refs('delivery_notes'),receipt_notes:refs('receipt_notes')});
     setFieldsError(null);
@@ -549,7 +569,7 @@ function DocumentDetailPage() {
       await fetchJson(`${API}/api/v1/documents/${doc.id}/corrections`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fields: {...draft,line_items:draftLines,delivery_notes:notes('delivery_notes'),receipt_notes:notes('receipt_notes')},expected_updated_at:doc.updated_at }),
+        body: JSON.stringify({ fields: {...draft,line_items:draftLines,...(isJournalDocument?{journal_entries:draftJournalEntries}:{}),delivery_notes:notes('delivery_notes'),receipt_notes:notes('receipt_notes')},expected_updated_at:doc.updated_at }),
       });
       const updated = await fetchJson<DocumentDetail>(`${API}/api/v1/documents/${doc.id}`);
       setDoc(updated);
@@ -664,15 +684,18 @@ function DocumentDetailPage() {
               </div>
             )}
             {canCreateVoucher && !logisticsSide && (
-              <Button
-                size="sm"
-                disabled={creating || !doc?.declared_side || Boolean(declaredSide && declaredSide !== doc.declared_side)}
-                onClick={handleCreateVoucher}
-                style={{ display: "flex", gap: "5px", alignItems: "center", flexShrink: 0 }}
-              >
-                {creating ? <Loader2 size={12} style={{ animation: "spin 0.7s linear infinite" }} /> : <FilePlus size={12} />}
-                {creating ? "Creating…" : "Create Voucher"}
-              </Button>
+              <>
+                {isJournalDocument && !journalEntriesReady && <span role="alert" style={{ maxWidth: 320, fontSize: 12, color: "#b45309" }}>Journal debit and credit rows must be extracted and balanced before creating this voucher.</span>}
+                <Button
+                  size="sm"
+                  disabled={creating || !doc?.declared_side || Boolean(declaredSide && declaredSide !== doc.declared_side) || (isJournalDocument && !journalEntriesReady)}
+                  onClick={handleCreateVoucher}
+                  style={{ display: "flex", gap: "5px", alignItems: "center", flexShrink: 0 }}
+                >
+                  {creating ? <Loader2 size={12} style={{ animation: "spin 0.7s linear infinite" }} /> : <FilePlus size={12} />}
+                  {creating ? "Creating…" : "Create Voucher"}
+                </Button>
+              </>
             )}
             {canCreateVoucher && doc?.declared_side === "supplier_invoice" && supplierName && (
               <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px", alignItems: "center" }}>
@@ -837,6 +860,18 @@ function DocumentDetailPage() {
                     <Button size="sm" variant="outline" onClick={()=>setDraftLines(old=>old.filter((_,i)=>i!==index))}>Remove</Button>
                   </div>)}
                   <Button size="sm" variant="outline" onClick={()=>setDraftLines(old=>[...old,{description:''}])}>Add source line</Button>
+                  {((doc?.extracted_data?.document_type || doc?.document_type)==='journal_voucher' || doc?.declared_side==='journal_voucher') && (
+                    <div style={{marginTop:16,borderTop:'1px solid #e5e5e5',paddingTop:12}}>
+                      <p style={{fontSize:12,color:'#525252'}}>Journal ledger rows — preserve the debit and credit amounts shown in the source.</p>
+                      {draftJournalEntries.map((entry,index)=><div key={index} style={{display:'flex',gap:6,marginBottom:8,minWidth:700}}>
+                        <label style={{flex:3,minWidth:180}}>Ledger<input aria-label={`Journal entry ${index+1} ledger`} style={{display:'block',width:'100%',padding:6,border:'1px solid #ddd',borderRadius:6}} value={String(entry.ledger_name??'')} onChange={e=>setDraftJournalEntries(old=>old.map((item,i)=>i===index?{...item,ledger_name:e.target.value}:item))}/></label>
+                        <label style={{flex:1,minWidth:100}}>Debit<input aria-label={`Journal entry ${index+1} debit`} style={{display:'block',width:'100%',padding:6,border:'1px solid #ddd',borderRadius:6}} value={String(entry.debit??'')} onChange={e=>setDraftJournalEntries(old=>old.map((item,i)=>i===index?{...item,debit:e.target.value}:item))}/></label>
+                        <label style={{flex:1,minWidth:100}}>Credit<input aria-label={`Journal entry ${index+1} credit`} style={{display:'block',width:'100%',padding:6,border:'1px solid #ddd',borderRadius:6}} value={String(entry.credit??'')} onChange={e=>setDraftJournalEntries(old=>old.map((item,i)=>i===index?{...item,credit:e.target.value}:item))}/></label>
+                        <Button size="sm" variant="outline" onClick={()=>setDraftJournalEntries(old=>old.filter((_,i)=>i!==index))}>Remove</Button>
+                      </div>)}
+                      <Button size="sm" variant="outline" onClick={()=>setDraftJournalEntries(old=>[...old,{ledger_name:'',debit:null,credit:null}])}>Add journal row</Button>
+                    </div>
+                  )}
                 </div>
                 <div style={{ flexWrap: "wrap", minWidth: 0,  gridColumn: "1 / -1", display: "flex", gap: "8px", alignItems: "center" }}>
                   <Button size="sm" disabled={savingFields} onClick={handleSaveFields}>
@@ -876,6 +911,7 @@ function DocumentDetailPage() {
             {(extracted.vat_amount != null) && <FieldRow label="VAT Amount" value={`${extracted.currency ?? "AED"} ${fmt(extracted.vat_amount)}`} />}
             {(extracted.total_amount != null) && <FieldRow label="Total Amount" value={`${extracted.currency ?? "AED"} ${fmt(extracted.total_amount)}`} />}
             {extracted.notes && <FieldRow label="Notes" value={extracted.notes} />}
+            {extracted.journal_entries?.length ? <div style={{padding:'10px 0'}}><strong style={{fontSize:12}}>Journal entries</strong><LineItemsTable items={extracted.journal_entries.map(entry=>({ledger_name:entry.ledger_name,debit:entry.debit,credit:entry.credit,notes:entry.notes}))} /><p style={{fontSize:12,color:journalEntriesReady?'#059669':'#b45309'}}>Debit AED {fmt(journalDebitTotal)} · Credit AED {fmt(journalCreditTotal)} · {journalEntriesReady?'Balanced':'Review required'}</p></div> : null}
             {extracted.godown != null && <FieldRow label="Document Godown" value={extracted.godown} />}
             {extracted.batch != null && <FieldRow label="Document Batch" value={extracted.batch} />}
           </Section>
