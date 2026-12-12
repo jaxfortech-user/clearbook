@@ -1,0 +1,147 @@
+"""Read report transactions directly from the configured Tally company.
+
+Clearbook stores review and workflow state, but report transaction facts must be
+read back from Tally. These helpers deliberately fail closed when the selected
+company cannot be verified or Tally does not return the requested collection.
+"""
+from datetime import date, datetime
+from decimal import Decimal
+
+from app.services.linked_tally import TallyGateway, active, txt, num
+
+
+REPORT_VOUCHER_FIELDS = (
+    "*,AllLedgerEntries.*,LedgerEntries.*,AllInventoryEntries.*"
+    ",AllInventoryEntries.AccountingAllocations.*,AllInventoryEntries.BatchAllocations.*"
+)
+
+
+def _ledger_nodes(voucher):
+    """Return one accounting view, avoiding Tally's duplicate projection rows."""
+    direct = voucher.findall("LEDGERENTRIES.LIST")
+    projection = voucher.findall("ALLLEDGERENTRIES.LIST")
+    populated = lambda row: bool(txt(row, "LEDGERNAME") or txt(row, "AMOUNT"))
+    if any(populated(row) for row in direct):
+        rows = list(direct) + list(voucher.findall("ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST"))
+    else:
+        rows = [row for row in projection if populated(row)]
+        projected_names = {txt(row, "LEDGERNAME").casefold() for row in rows}
+        for allocation in voucher.findall("ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST"):
+            name = txt(allocation, "LEDGERNAME").casefold()
+            if populated(allocation) and name not in projected_names:
+                rows.append(allocation)
+                projected_names.add(name)
+    result = []
+    for row in rows:
+        name, raw = txt(row, "LEDGERNAME"), txt(row, "AMOUNT")
+        if not name and not raw:
+            continue
+        if not name or not raw:
+            raise ValueError("Tally returned an incomplete ledger row; this report cannot be calculated safely")
+        tally_amount = num(raw)
+        result.append({
+            "ledger_name": name,
+            "amount": abs(tally_amount),
+            # Tally exports debit balances as negative amounts.
+            "is_debit": tally_amount < 0,
+            "signed": abs(tally_amount) if tally_amount < 0 else -abs(tally_amount),
+            "bill_allocations": [
+                    {"reference": txt(bill, "NAME"), "type": txt(bill, "BILLTYPE"),
+                 "amount": num(txt(bill, "AMOUNT")),
+                 "signed": abs(num(txt(bill, "AMOUNT"))) if num(txt(bill, "AMOUNT")) < 0 else -abs(num(txt(bill, "AMOUNT")))}
+                for bill in row.findall("BILLALLOCATIONS.LIST")
+                if txt(bill, "NAME") and txt(bill, "AMOUNT")
+            ],
+        })
+    return result
+
+
+def _voucher_row(node):
+    raw_date = txt(node, "DATE")
+    try:
+        voucher_date = datetime.strptime(raw_date, "%Y%m%d").date()
+    except ValueError as exc:
+        raise ValueError("Tally returned a voucher with an invalid date") from exc
+    entries = _ledger_nodes(node)
+    debit_total = sum((entry["amount"] for entry in entries if entry["is_debit"]), Decimal(0))
+    credit_total = sum((entry["amount"] for entry in entries if not entry["is_debit"]), Decimal(0))
+    if abs(debit_total-credit_total) > Decimal("0.01"):
+        raise ValueError("Tally returned an unbalanced voucher; reports cannot use its partial ledger rows")
+    party_amount = sum((entry["signed"] for entry in entries
+                        if entry["ledger_name"].strip().casefold()==txt(node,"PARTYLEDGERNAME").strip().casefold()), Decimal(0))
+    voucher_type=txt(node,"VOUCHERTYPENAME").casefold()
+    if voucher_type in {"sales", "sales invoice", "purchase", "purchase invoice", "credit note", "debit note"} and not party_amount:
+        raise ValueError("Tally did not return the party ledger amount for an invoice voucher")
+    return {
+        "id": txt(node, "GUID") or txt(node, "MASTERID") or txt(node, "VOUCHERNUMBER"),
+        "date": voucher_date,
+        "type": txt(node, "VOUCHERTYPENAME"),
+        "number": txt(node, "VOUCHERNUMBER"),
+        "reference": txt(node, "REFERENCE"),
+        "party": txt(node, "PARTYLEDGERNAME"),
+        "narration": txt(node, "NARRATION"),
+        "entries": entries,
+        "debit_total": debit_total,
+        "credit_total": credit_total,
+        "amount_signed": party_amount,
+        "amount": abs(party_amount) if party_amount else max(debit_total, credit_total),
+        "tax_amount": sum((entry["amount"] for entry in entries
+                           if "vat" in entry["ledger_name"].casefold()), Decimal(0)),
+    }
+
+
+async def tally_report_vouchers(client, start: date, end: date) -> list[dict]:
+    """Export active voucher rows from Tally for the selected period."""
+    if not client.tally_company:
+        raise ValueError("Configure this company's Tally connection before loading reports")
+    gateway = TallyGateway(client, client.tally_company, start, end)
+    company = await gateway.object("Company", client.tally_company, ["Name", "GUID", "BooksFrom", "StartingFrom"])
+    guid = txt(company, "GUID")
+    configured_guid = (client.tally_setup or {}).get("company_guid")
+    if not guid or guid != configured_guid:
+        raise ValueError("The selected Tally company identity is not verified")
+    query_start = start
+    if start.year <= 1900:
+        raw_begin = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
+        try:
+            query_start = max(start, datetime.strptime(raw_begin, "%Y%m%d").date())
+        except ValueError:
+            pass
+    gateway.first = query_start
+    nodes = await gateway._vouchers(query_start, end, REPORT_VOUCHER_FIELDS)
+    rows = [_voucher_row(node) for node in nodes if active(node)]
+    return sorted(rows, key=lambda row: (row["date"], row["number"], row["id"]))
+
+
+def tally_bill_rows(vouchers, as_of: date) -> list[dict]:
+    """Reconstruct open bills from Tally's invoice and bill-allocation rows."""
+    bills = {}
+    for voucher in vouchers:
+        kind = voucher["type"].casefold()
+        if kind in ("sales", "sales invoice", "sales_invoice", "purchase", "purchase invoice", "purchase_invoice"):
+            side = "ar" if kind.startswith("sales") else "ap"
+            for entry in voucher["entries"]:
+                if entry["ledger_name"].strip().casefold() != voucher["party"].strip().casefold():
+                    continue
+                for allocation in entry["bill_allocations"]:
+                    if allocation["type"].casefold() not in ("new ref", "new reference"):
+                        continue
+                    key = (voucher["party"].strip().casefold(), allocation["reference"].upper())
+                    if key in bills:
+                        raise ValueError(f"Tally returned duplicate bill reference {allocation['reference']}")
+                    signed = allocation["signed"]
+                    outstanding = signed if side == "ar" else -signed
+                    bills[key] = {"party": voucher["party"], "reference": allocation["reference"],
+                        "invoice_date": voucher["date"], "outstanding": outstanding,
+                        "side": side, "source": "tally"}
+        else:
+            for entry in voucher["entries"]:
+                party = entry["ledger_name"].strip().casefold()
+                for allocation in entry["bill_allocations"]:
+                    key = (party, allocation["reference"].upper())
+                    bill = bills.get(key)
+                    if not bill or allocation["type"].casefold() not in ("agst ref", "against ref"):
+                        continue
+                    signed = allocation["signed"]
+                    bill["outstanding"] += signed if bill["side"] == "ar" else -signed
+    return [bill for bill in bills.values() if bill["invoice_date"] <= as_of]

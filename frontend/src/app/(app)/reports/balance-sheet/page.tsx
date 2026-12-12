@@ -78,7 +78,7 @@ export default function BalanceSheetPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: COLORS.bg }}>
-      <Topbar title="Balance Sheet" subtitle="Assets · Liabilities · Equity"
+      <Topbar title="Balance Sheet" subtitle="Live Tally data · Assets · Liabilities · Equity"
         actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 16 }}>
         {/* Controls */}
@@ -120,7 +120,7 @@ export default function BalanceSheetPage() {
           </div>
 
           <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: 11, color: COLORS.muted }}>As of {report.as_of_date} · Source: Clearbook vouchers</span>
+            <span style={{ fontSize: 11, color: COLORS.muted }}>As of {report.as_of_date} · Source: live Tally balances</span>
             <span style={{ fontSize: 13, color: COLORS.muted }}>Assets = Liabilities + Equity: <b style={{ color: report.balanced ? COLORS.green : COLORS.red }}>{fmt(report.total_assets)} = {fmt(report.total_liabilities_and_equity)}</b></span>
           </div>
         </>)}

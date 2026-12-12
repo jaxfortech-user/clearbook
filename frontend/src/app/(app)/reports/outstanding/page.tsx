@@ -50,7 +50,7 @@ export default function OutstandingPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: COLORS.bg }}>
-      <Topbar title="Outstanding Invoices" subtitle="Unpaid sales invoices with ageing"
+      <Topbar title="Outstanding Invoices" subtitle="Live Tally bill allocations · Unpaid sales invoices"
         actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>

@@ -100,7 +100,7 @@ export default function Vat201Page() {
     <div style={{ minHeight: "100vh", background: "#fafafa" }}>
       <Topbar
         title="VAT Form 201"
-        subtitle="UAE FTA Return — mapped boxes"
+        subtitle="Live Tally values · Clearbook stores reviewed box classifications"
         actions={
           <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
             <RefreshCw size={12} /> Refresh

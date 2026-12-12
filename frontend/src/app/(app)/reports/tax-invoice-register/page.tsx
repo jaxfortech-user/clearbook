@@ -44,7 +44,7 @@ export default function TaxInvoiceRegisterPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: COLORS.bg }}>
-      <Topbar title="Tax Invoice Register" subtitle="Output VAT · Sales Invoices"
+      <Topbar title="Tax Invoice Register" subtitle="Live Tally data · Output VAT · Sales Invoices"
         actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 16 }}>
         {/* Controls */}

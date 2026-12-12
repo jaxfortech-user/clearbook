@@ -161,7 +161,7 @@ export default function AgeingPage() {
     <div style={{ minHeight: "100vh", background: "#fafafa" }}>
       <Topbar
         title="AR / AP Ageing"
-        subtitle="Outstanding balances by age"
+        subtitle="Live Tally bill allocations · Outstanding balances by age"
         actions={
           <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
             <RefreshCw size={12} /> Refresh

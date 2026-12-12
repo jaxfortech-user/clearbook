@@ -17,7 +17,6 @@ export default function VoucherRegisterPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [filterStatus, setFilterStatus] = useState("");
 
   useEffect(() => {
     const d = new Date();
@@ -37,8 +36,7 @@ export default function VoucherRegisterPage() {
   useEffect(() => { if (clientId && fromDate) load(); }, [clientId]);
 
   const rows = (report?.rows ?? []).filter(r =>
-    (!search || r.party.toLowerCase().includes(search.toLowerCase()) || r.ref.toLowerCase().includes(search.toLowerCase()) || r.type.toLowerCase().includes(search.toLowerCase())) &&
-    (!filterStatus || r.status === filterStatus)
+    !search || r.party.toLowerCase().includes(search.toLowerCase()) || r.ref.toLowerCase().includes(search.toLowerCase()) || r.type.toLowerCase().includes(search.toLowerCase())
   );
 
   const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
@@ -46,7 +44,7 @@ export default function VoucherRegisterPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: COLORS.bg }}>
-      <Topbar title="Voucher Register" subtitle="Full audit trail of all vouchers"
+      <Topbar title="Voucher Register" subtitle="Live Tally vouchers · Clearbook approval status is not included"
         actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
@@ -63,13 +61,7 @@ export default function VoucherRegisterPage() {
             </div>
           ))}
           <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
-          <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ ...inp, marginLeft: "auto" }}>
-            <option value="">All Statuses</option>
-            <option value="approved">Approved</option>
-            <option value="synced_to_tally">Synced to Tally</option>
-            <option value="pending_approval">Pending Approval</option>
-            <option value="draft">Draft</option>
-          </select>
+          <span style={{ marginLeft: "auto", padding: "7px 10px", borderRadius: 7, background: "#eef2ff", color: COLORS.primary, fontSize: 12, fontWeight: 600 }}>Live Tally data</span>
           <input placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)} style={{ ...inp, width: 180 }} />
         </div>
 
