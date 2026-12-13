@@ -32,7 +32,11 @@ export default function AccountingReviewPage(){
   const initialPreparation=useRef(new Set<string>());
   const [canApprove,setCanApprove]=useState(false);
   const [collapsedMonths,setCollapsedMonths]=useState<Record<string,boolean>>({});
-  useEffect(()=>{getClients().then(setClients).catch(e=>setError(String(e)));setCanApprove(["ca_admin","super_admin"].includes(getAuthUser()?.role||""));},[]);
+  useEffect(()=>{getClients().then(rows=>{
+    setClients(rows);
+    const requested=new URLSearchParams(window.location.search).get("client_id");
+    if(requested&&rows.some(row=>row.id===requested))setClient(requested);
+  }).catch(e=>setError(String(e)));setCanApprove(["ca_admin","super_admin"].includes(getAuthUser()?.role||""));},[]);
   useEffect(()=>{
     setSelected({});setAttested(false);setActive(null);setPreview(null);
     setQueue({items:[],total:0,company:''});setLoading(!!client);

@@ -424,11 +424,91 @@ export interface ChatMessage {
 }
 
 export interface ChatResponse {
+  conversation_id: string;
   reply: string;
+  sources: ChatEvidence[];
+  actions: ChatAction[];
 }
 
-export function sendChatMessage(messages: ChatMessage[]) {
-  return api.post<ChatResponse>("/api/v1/chat", { messages });
+export interface ChatEvidence {
+  id: string;
+  citation: string;
+  type: string;
+  label: string;
+  date?: string | null;
+  detail?: string;
+  href?: string;
+}
+
+export interface ChatAction {
+  id: string;
+  label: string;
+  kind: "navigate" | "copy_text" | "prepare_review";
+  href?: string;
+  content?: string;
+  client_id?: string;
+}
+
+export type AssistantScreen = "auto" | "tally_gateway" | "tally_ledger_create" | "tally_ledger_report" | "tally_voucher" | "tally_connector";
+
+export interface AssistantMessage extends ChatMessage {
+  id: string;
+  sources: ChatEvidence[];
+  actions: ChatAction[];
+  created_at: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  client_id?: string | null;
+  period_id?: string | null;
+  title: string;
+  route_context?: string | null;
+  screen_context?: AssistantScreen | null;
+  next_steps?: ChatNextStep[];
+  created_at: string;
+  updated_at: string;
+  messages?: AssistantMessage[];
+}
+
+export interface ChatNextStep {
+  id: string;
+  text: string;
+  completed: boolean;
+  created_at: string;
+}
+
+export function listChatConversations(clientId?: string) {
+  const query = clientId ? `?client_id=${encodeURIComponent(clientId)}` : "";
+  return api.get<ChatConversation[]>(`/api/v1/chat/conversations${query}`);
+}
+
+export function createChatConversation(payload: { client_id?: string; period_id?: string; route_context?: string; screen_context?: AssistantScreen }) {
+  return api.post<ChatConversation>("/api/v1/chat/conversations", payload);
+}
+
+export function getChatConversation(id: string) {
+  return api.get<ChatConversation>(`/api/v1/chat/conversations/${encodeURIComponent(id)}`);
+}
+
+export function archiveChatConversation(id: string) {
+  return api.delete<{ ok: boolean }>(`/api/v1/chat/conversations/${encodeURIComponent(id)}`);
+}
+
+export function addChatNextStep(id: string, text: string) {
+  return api.post<ChatNextStep>(`/api/v1/chat/conversations/${encodeURIComponent(id)}/next-steps`, { text });
+}
+
+export function updateChatNextStep(id: string, stepId: string, completed: boolean) {
+  return api.patch<ChatNextStep>(`/api/v1/chat/conversations/${encodeURIComponent(id)}/next-steps/${encodeURIComponent(stepId)}`, { completed });
+}
+
+export function deleteChatNextStep(id: string, stepId: string) {
+  return api.delete<{ ok: boolean }>(`/api/v1/chat/conversations/${encodeURIComponent(id)}/next-steps/${encodeURIComponent(stepId)}`);
+}
+
+export function postChatMessage(id: string, content: string, context?: { route_context?: string; screen_context?: AssistantScreen }) {
+  return api.post<ChatResponse>(`/api/v1/chat/conversations/${encodeURIComponent(id)}/messages`, { content, ...context });
 }
 
 // ── Financial Reports ──────────────────────────────────────────────────────────

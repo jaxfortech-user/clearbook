@@ -20,9 +20,15 @@ export default function VoucherRegisterPage() {
 
   useEffect(() => {
     const d = new Date();
-    setFromDate(`${d.getFullYear()}-04-01`);
-    setToDate(d.toISOString().slice(0, 10));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    const params = new URLSearchParams(window.location.search);
+    setFromDate(params.get("from_date") || `${d.getFullYear()}-04-01`);
+    setToDate(params.get("to_date") || d.toISOString().slice(0, 10));
+    getClients().then(c => {
+      setClients(c);
+      const requested = params.get("client_id");
+      if (requested && c.some(client => client.id === requested)) setClientId(requested);
+      else if (c.length) setClientId(c[0].id);
+    }).catch(() => {});
   }, []);
 
   const load = async () => {

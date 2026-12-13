@@ -15,3 +15,4 @@ from app.models.tally_stock_note import TallyStockNote
 
 from app.models.tally_setup_job import TallySetupJob
 from app.models.accounting_work import AccountingJob, AccountingReview
+from app.models.chat import ChatConversation, ChatMessage

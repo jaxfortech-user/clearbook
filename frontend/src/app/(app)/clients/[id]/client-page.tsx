@@ -150,11 +150,17 @@ function ClientDetailInner() {
     setPeriodsLoading(true);
     setWorkflowError("");
     getPeriods(id)
-      .then(rows => { if (active) setPeriods(rows); })
+      .then(rows => {
+        if (active) {
+          setPeriods(rows);
+          const requestedPeriod = searchParams.get("period_id");
+          if (requestedPeriod && rows.some(row => row.id === requestedPeriod)) setExpandedPeriod(requestedPeriod);
+        }
+      })
       .catch(e => { if (active) setWorkflowError(e instanceof Error ? e.message : "Could not load accounting periods."); })
       .finally(() => { if (active) setPeriodsLoading(false); });
     return () => { active = false; };
-  }, [id, tab]);
+  }, [id, tab, searchParams]);
 
   async function handleDeleteClient() {
     setDeleting(true);

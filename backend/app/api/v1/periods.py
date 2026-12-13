@@ -778,11 +778,21 @@ async def analyze_vat_from_tally(
             if not name:
                 continue
             key = name.casefold()
-            stat = ledger_stats.setdefault(key, {"ledger_name": name, "entries": 0, "voucher_types": set(), "party_ledger": False})
+            stat = ledger_stats.setdefault(key, {"ledger_name": name, "entries": 0, "voucher_types": set(), "party_ledger": False, "evidence": []})
             stat["entries"] += 1
             stat["voucher_types"].add(str(voucher.get("type") or ""))
             if key == party_key:
                 stat["party_ledger"] = True
+            if len(stat["evidence"]) < 8:
+                stat["evidence"].append({
+                    "voucher_id": str(voucher.get("id") or ""),
+                    "voucher_type": str(voucher.get("type") or ""),
+                    "voucher_date": str(voucher.get("date") or ""),
+                    "reference": str(voucher.get("number") or voucher.get("reference") or ""),
+                    "party": str(voucher.get("party") or ""),
+                    "narration": str(voucher.get("narration") or "")[:180],
+                    "ledger_amount": float(entry.get("signed", entry.get("amount", 0))),
+                })
 
     input_ledger, output_ledger = saved.get("input_ledger"), saved.get("output_ledger")
     recommendations = []
@@ -889,22 +899,23 @@ async def analyze_vat_from_tally(
         auto_classifications.append({"ledger_name": ledger_stats[key]["ledger_name"],
             "box": 1 if category == "income" else 9, "field": "amount",
             "reason": "Every period voucher for this ledger pairs it with the matching VAT control ledger.",
-            "requires_emirate": category == "income"})
+            "requires_emirate": category == "income", "evidence": ledger_stats[key]["evidence"][:8]})
     cash_bank_names = {row["name"].strip().casefold() for row in chart
         if row.get("parent", "").strip().casefold() in {"cash-in-hand", "bank accounts", "bank od a/c", "bank occ a/c"}}
     for key, stat in ledger_stats.items():
         if key in cash_bank_names and key not in saved_by_name:
             auto_classifications.append({"ledger_name": stat["ledger_name"], "box": 0, "field": "amount",
-                "reason": "Cash or bank settlement ledger; excluded from VAT boxes automatically."})
+                "reason": "Cash or bank settlement ledger; excluded from VAT boxes automatically.", "evidence": stat["evidence"][:8]})
     for name, box in ((input_ledger, 9), (output_ledger, 1)):
         if name and str(name).strip().casefold() not in saved_by_name and str(name).strip().casefold() not in mixed_control_names:
             auto_classifications.append({"ledger_name": name, "box": box, "field": "vat",
                 "reason": "Matched to the company’s configured input/output VAT control ledger.",
-                "requires_emirate": box == 1})
+                "requires_emirate": box == 1, "evidence": ledger_stats.get(str(name).strip().casefold(), {}).get("evidence", [])[:8]})
     auto_names = {row["ledger_name"].strip().casefold() for row in auto_classifications}
 
     for row in recommendations:
         key = row["ledger_name"].strip().casefold()
+        row["evidence"] = ledger_stats.get(key, {}).get("evidence", [])[:8]
         if key in mixed_control_names or key in mixed_candidate_names:
             row["reason"] = "Appears with both input and output VAT on a voucher; review as a possible reverse-charge or source-specific treatment."
             row["requires_source_review"] = True
