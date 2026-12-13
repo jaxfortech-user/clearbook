@@ -899,14 +899,13 @@ async def get_expense_analysis(
     _from = date.fromisoformat(from_date or f"{today.year}-04-01")
     _to = date.fromisoformat(to_date or today.isoformat())
 
-    from app.services.financial_reports import snapshot
+    from app.services.financial_reports import expense_ledger_names
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
     try:
-        chart=await snapshot(client,_to)
+        expense_ledgers=await expense_ledger_names(client)
         vouchers=await tally_report_vouchers(client,_from,_to)
     except Exception as exc:
         raise HTTPException(409,f"Live Tally expense data unavailable: {exc}")
-    expense_ledgers={row["name"].casefold() for row in chart["ledgers"] if row["category"]=="expenses"}
 
     by_category: dict[str, float] = {}
     by_month: dict[str, float] = {}

@@ -44,6 +44,37 @@ def category(parent, groups):
     return ROOTS[parent]
 
 
+async def expense_ledger_names(client):
+    """Read only Tally ledger/group masters needed to classify expenses.
+
+    Expense analysis does not need dated balances or inventory valuation; a
+    full financial snapshot is much heavier and can stall Tally unnecessarily.
+    """
+    if not client.tally_company:
+        raise ValueError("Configure this company's Tally connection before loading expense analysis")
+    gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), date.today())
+    company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+    guid = txt(company, "GUID")
+    if not guid or guid != (client.tally_setup or {}).get("company_guid"):
+        raise ValueError("The selected Tally company identity is not verified")
+    group_nodes = await gateway.collection("ExpenseAnalysisGroups", "Group", ["Name", "Parent"])
+    groups = {n.get("NAME") or txt(n, "NAME"): txt(n, "PARENT") for n in group_nodes}
+    ledger_nodes = await gateway.collection("ExpenseAnalysisLedgers", "Ledger", ["Name", "Parent"])
+
+    def is_expense(parent):
+        seen = set()
+        while parent and parent not in ROOTS and parent not in seen:
+            seen.add(parent)
+            parent = groups.get(parent)
+        return ROOTS.get(parent) == "expenses"
+
+    return {
+        (node.get("NAME") or txt(node, "NAME")).strip().casefold()
+        for node in ledger_nodes
+        if (node.get("NAME") or txt(node, "NAME")).strip() and is_expense(txt(node, "PARENT"))
+    }
+
+
 async def snapshot(client, as_of):
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection first")
