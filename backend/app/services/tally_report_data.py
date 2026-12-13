@@ -109,7 +109,15 @@ async def tally_report_vouchers(client, start: date, end: date) -> list[dict]:
             pass
     gateway.first = query_start
     nodes = await gateway._vouchers(query_start, end, REPORT_VOUCHER_FIELDS)
-    rows = [_voucher_row(node) for node in nodes if active(node)]
+    # Tally's collection FILTER is an optimization, not the final authority for
+    # the requested period. Some Tally exports include rows outside the static
+    # date variables; enforce the user-selected interval against each voucher
+    # date before any report consumes the data.
+    rows = [
+        row for node in nodes if active(node)
+        for row in [_voucher_row(node)]
+        if start <= row["date"] <= end
+    ]
     return sorted(rows, key=lambda row: (row["date"], row["number"], row["id"]))
 
 
