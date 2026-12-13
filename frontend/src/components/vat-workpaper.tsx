@@ -101,7 +101,7 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
         {analysis.recommendations?.length>0&&<details><summary>Suggested matches to review ({analysis.recommendations.length})</summary>
           <ul>{analysis.recommendations.map((row:any)=><li key={`${row.ledger_name}-${row.field}`}>
             {row.ledger_name} → Box {" "}<select aria-label={`VAT box for ${row.ledger_name}`} value={recommendationBoxes[row.ledger_name]??row.box} onChange={e=>setRecommendationBoxes(current=>({...current,[row.ledger_name]:Number(e.target.value)}))}>
-              {(row.field==="vat"?[1,2,3,6,7,9,10]:[1,2,3,4,5,6,7,9,10]).map(box=><option key={box} value={box}>{box}</option>)}
+              {(row.field==="vat"?[1,2,3,6,7,9,10]:[0,1,2,3,4,5,6,7,9,10]).map(box=><option key={box} value={box}>{box===0?"0 — Exclude":box}</option>)}
             </select> {row.field}. {row.reason} {" "}
             <Button type="button" disabled={row.requires_source_review||rules.some((rule:any)=>rule.ledger_name===row.ledger_name&&rule.field===row.field)} onClick={()=>{
               const box=recommendationBoxes[row.ledger_name]??row.box;
