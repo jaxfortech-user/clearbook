@@ -18,7 +18,8 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   const root=`/api/v1/periods/${periodId}`;
   function apiMappings(rows:any[]){
     const unique=new Map<string,any>();
-    for(const {ledger_name,box,field,voucher_id,normal_balance,emirate}:any of rows){
+    for(const row of rows){
+      const {ledger_name,box,field,voucher_id,normal_balance,emirate}=row;
       const key=`${ledger_name.trim().toLowerCase()}|${voucher_id||""}|${box}|${field}`;
       const existing=unique.get(key);
       unique.set(key,{
