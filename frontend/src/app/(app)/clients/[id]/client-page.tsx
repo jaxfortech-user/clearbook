@@ -144,6 +144,18 @@ function ClientDetailInner() {
       .finally(() => setLoading(false));
   }, [id]);
 
+  useEffect(() => {
+    if (tab !== "periods") return;
+    let active = true;
+    setPeriodsLoading(true);
+    setWorkflowError("");
+    getPeriods(id)
+      .then(rows => { if (active) setPeriods(rows); })
+      .catch(e => { if (active) setWorkflowError(e instanceof Error ? e.message : "Could not load accounting periods."); })
+      .finally(() => { if (active) setPeriodsLoading(false); });
+    return () => { active = false; };
+  }, [id, tab]);
+
   async function handleDeleteClient() {
     setDeleting(true);
     try {
