@@ -908,7 +908,9 @@ async def get_expense_analysis(
         raise HTTPException(409,f"Live Tally expense data unavailable: {exc}")
 
     by_category: dict[str, float] = {}
+    category_vouchers: dict[str, set[str]] = {}
     by_month: dict[str, float] = {}
+    expense_voucher_ids: set[str] = set()
     total = 0.0
 
     for v in vouchers:
@@ -919,6 +921,8 @@ async def get_expense_analysis(
             if not e["is_debit"] or not name or amt <= 0 or name.casefold() not in expense_ledgers:
                 continue
             by_category[name] = round(by_category.get(name, 0) + amt, 2)
+            category_vouchers.setdefault(name, set()).add(v["id"])
+            expense_voucher_ids.add(v["id"])
             by_month[month_key] = round(by_month.get(month_key, 0) + amt, 2)
             total += amt
 
@@ -927,8 +931,10 @@ async def get_expense_analysis(
         "from_date": str(_from),
         "to_date": str(_to),
         "total_expenses": round(total, 2),
-        "by_category": sorted([{"category": k, "amount": v} for k, v in by_category.items()], key=lambda x: -x["amount"]),
+        "by_category": sorted([{"category": k, "amount": v, "count": len(category_vouchers[k])}
+                               for k, v in by_category.items()], key=lambda x: -x["amount"]),
         "by_month": [{"month": k, "amount": v} for k, v in by_month.items()],
+        "transaction_count": len(expense_voucher_ids),
         "source": "tally_live",
     }
 

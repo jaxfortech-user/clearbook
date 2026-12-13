@@ -6,7 +6,7 @@ import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
 
 interface ExpRow { category: string; amount: number; count: number; }
-interface ExpReport { from_date: string; to_date: string; total_expenses: number; rows: ExpRow[]; }
+interface ExpReport { from_date: string; to_date: string; total_expenses: number; by_category: ExpRow[]; by_month: { month: string; amount: number }[]; transaction_count: number; }
 
 function Bar({ value, max, color }: { value: number; max: number; color: string }) {
   const pct = max > 0 ? (value / max) * 100 : 0;
@@ -41,7 +41,7 @@ export default function ExpenseAnalysisPage() {
 
   useEffect(() => { if (clientId && fromDate) load(); }, [clientId]);
 
-  const rows = report?.rows ?? [];
+  const rows = report?.by_category ?? [];
   const maxVal = Math.max(...rows.map(r => r.amount), 1);
   const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
 
@@ -83,7 +83,7 @@ export default function ExpenseAnalysisPage() {
             </div>
             <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Transactions</div>
-              <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.text }}>{rows.reduce((s, r) => s + r.count, 0)}</div>
+              <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.text }}>{report.transaction_count}</div>
             </div>
           </div>
         )}
