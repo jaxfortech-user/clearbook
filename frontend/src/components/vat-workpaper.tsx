@@ -17,9 +17,18 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   const [manualFields,setManualFields]=useState<Record<string,"amount"|"vat">>({});
   const root=`/api/v1/periods/${periodId}`;
   function apiMappings(rows:any[]){
-    return rows.map(({ledger_name,box,field,voucher_id,normal_balance,emirate}:any)=>({
-      ledger_name,box,field,...(voucher_id?{voucher_id}:{}),...(normal_balance?{normal_balance}:{}),...(emirate?{emirate}:{})
-    }));
+    const unique=new Map<string,any>();
+    for(const {ledger_name,box,field,voucher_id,normal_balance,emirate}:any of rows){
+      const key=`${ledger_name.trim().toLowerCase()}|${voucher_id||""}|${box}|${field}`;
+      const existing=unique.get(key);
+      unique.set(key,{
+        ledger_name:existing?.ledger_name||ledger_name.trim(),box,field,
+        ...(voucher_id?{voucher_id}:{}),
+        ...(normal_balance||existing?.normal_balance?{normal_balance:normal_balance||existing.normal_balance}:{}),
+        ...(emirate||existing?.emirate?{emirate:emirate||existing.emirate}:{})
+      });
+    }
+    return [...unique.values()];
   }
   useEffect(()=>{ let active=true; api.get<any>(root+"/vat").then(async d=>{
     if(!active)return; setData(d); const c=d.evidence?.configuration;
