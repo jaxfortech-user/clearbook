@@ -16,6 +16,11 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   const [manualBoxes,setManualBoxes]=useState<Record<string,string>>({});
   const [manualFields,setManualFields]=useState<Record<string,"amount"|"vat">>({});
   const root=`/api/v1/periods/${periodId}`;
+  function apiMappings(rows:any[]){
+    return rows.map(({ledger_name,box,field,voucher_id,normal_balance,emirate}:any)=>({
+      ledger_name,box,field,...(voucher_id?{voucher_id}:{}),...(normal_balance?{normal_balance}:{}),...(emirate?{emirate}:{})
+    }));
+  }
   useEffect(()=>{ let active=true; api.get<any>(root+"/vat").then(async d=>{
     if(!active)return; setData(d); const c=d.evidence?.configuration;
     if(c){setFrom(c.return_start);setTo(c.return_end);setInput(c.input_ledger);setOutput(c.output_ledger);setNote(c.review_note);setRules(c.mappings);}
@@ -27,7 +32,7 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   }).catch(e=>{if(active)setError(e.message);}); return()=>{active=false;}; },[root,clientId]);
   async function act(work:()=>Promise<void>){setBusy(true);setError("");try{await work();onChange?.();}catch(e){setError(e instanceof Error?e.message:"VAT workpaper failed");}finally{setBusy(false);}}
   async function prepareFromTally(mappedRules:any[], start=from, finish=to, inputLedger=input, outputLedger=output, preparationNote=note){
-    const result=await api.patch<any>(root+"/vat",{configuration:{return_start:start,return_end:finish,input_ledger:inputLedger,output_ledger:outputLedger,mappings:mappedRules,review_note:preparationNote||"Prepared automatically from verified Tally vouchers; CA approval remains separate."}});
+    const result=await api.patch<any>(root+"/vat",{configuration:{return_start:start,return_end:finish,input_ledger:inputLedger,output_ledger:outputLedger,mappings:apiMappings(mappedRules),review_note:preparationNote||"Prepared automatically from verified Tally vouchers; CA approval remains separate."}});
     setData(result);
   }
   function prepareIfReviewed(result:any, mappedRules:any[]){
@@ -123,7 +128,7 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
       <p>Clearbook applies approved mappings and matches transactions when the VAT evidence is clear. It pauses for uncertain treatments; the draft prepares automatically after required reviews and the Box 1 emirate are resolved. CA approval stays separate. Use the CSV for voucher-specific exceptions or reverse-charge overrides.</p>
       {rules.length>0&&<details><summary>Review {rules.length} ledger classifications</summary><div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table><thead><tr><th>Ledger</th><th>Box</th><th>Field</th><th>Emirate</th></tr></thead><tbody>{rules.map((r,i)=><tr key={i}><td>{r.ledger_name}</td><td>{r.box}</td><td>{r.field}</td><td>{r.emirate||"—"}</td></tr>)}</tbody></table></div></details>}
       <label>CA preparation note <textarea value={note} onChange={e=>setNote(e.target.value)}/></label>
-      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare draft from Tally and reconcile totals</Button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:apiMappings(rules),review_note:note}})))}>Prepare draft from Tally and reconcile totals</Button>
       <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve reviewed VAT workpaper</Button>
     </fieldset>
     {data?.boxes&&<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{width:"100%",marginTop:12}}><thead><tr><th>VAT box</th><th>Amount AED</th><th>VAT AED</th></tr></thead><tbody>{[1,2,3,4,5,6,7,9,10,11,12].map(n=><tr key={n}><td>Box {n}{n===11?" — total inputs":n===12?" — total due tax":""}</td><td>{data.boxes[`box${n}`]?.amount?.toFixed(2)}</td><td>{data.boxes[`box${n}`]?.vat?.toFixed(2)}</td></tr>)}</tbody></table></div>}
