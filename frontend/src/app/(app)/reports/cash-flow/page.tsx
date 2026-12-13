@@ -9,6 +9,61 @@ interface CFRow { date: string; ref: string; description: string; amount: number
 interface CFSection { inflows: CFRow[]; outflows: CFRow[]; total_inflows: number; total_outflows: number; net: number; }
 interface CashFlowReport { from_date: string; to_date: string; operating: CFSection; investing: CFSection; financing: CFSection; net_change: number; note: string; }
 
+function CashFlowChart({ report }: { report: CashFlowReport }) {
+  const activities = [
+    { label: "Operating activities", section: report.operating },
+    { label: "Investing activities", section: report.investing },
+    { label: "Financing activities", section: report.financing },
+  ];
+  const maxMovement = Math.max(
+    ...activities.flatMap(({ section }) => [section.total_inflows, section.total_outflows]),
+    1,
+  );
+  const bars = [
+    { label: "Inflow", amount: (section: CFSection) => section.total_inflows, color: COLORS.green },
+    { label: "Outflow", amount: (section: CFSection) => section.total_outflows, color: COLORS.red },
+  ];
+
+  return (
+    <section aria-label="Cash flow by activity" style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
+      <div style={{ padding: "14px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.text }}>Cash Flow by Activity</div>
+          <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 3 }}>Inflows and outflows for the selected period</div>
+        </div>
+        <div style={{ fontSize: 11, color: COLORS.muted }}>Shared scale · AED</div>
+      </div>
+      <div style={{ padding: "4px 20px 8px" }}>
+        {activities.map(({ label, section }) => (
+          <div key={label} className="cash-flow-chart-row" style={{ display: "grid", gridTemplateColumns: "minmax(130px, 0.8fr) minmax(220px, 2fr) minmax(110px, 0.7fr)", gap: 18, alignItems: "center", padding: "15px 0", borderBottom: `1px solid ${COLORS.subtle}` }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: COLORS.text }}>{label}</div>
+            <div className="cash-flow-chart-bars" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {bars.map(({ label: barLabel, amount, color }) => {
+                const value = amount(section);
+                return (
+                  <div key={barLabel} style={{ display: "grid", gridTemplateColumns: "48px minmax(60px, 1fr) 92px", gap: 10, alignItems: "center" }}>
+                    <span style={{ fontSize: 10.5, color: COLORS.muted }}>{barLabel}</span>
+                    <div role="meter" aria-label={`${label} ${barLabel.toLowerCase()}`} aria-valuemin={0} aria-valuemax={maxMovement} aria-valuenow={value} style={{ height: 8, borderRadius: 5, overflow: "hidden", background: `${color}20` }}>
+                      <div style={{ width: `${Math.min(100, (value / maxMovement) * 100)}%`, height: "100%", borderRadius: 5, background: color, transition: "width 0.4s ease" }} />
+                    </div>
+                    <span style={{ fontSize: 11.5, textAlign: "right", fontFamily: "monospace", fontWeight: 600, color }}>{fmt(value)}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 10, color: COLORS.muted, marginBottom: 3 }}>Net activity</div>
+              <div style={{ fontSize: 13, fontFamily: "monospace", fontWeight: 700, color: section.net >= 0 ? COLORS.green : COLORS.red }}>
+                {section.net < 0 ? "−" : "+"}{fmt(Math.abs(section.net))}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function CFBlock({ title, section, inColor, outColor }: { title: string; section: CFSection; inColor: string; outColor: string }) {
   const [open, setOpen] = useState(true);
   return (
@@ -121,13 +176,19 @@ export default function CashFlowPage() {
         {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && (<>
+          <CashFlowChart report={report} />
           <CFBlock title="Operating Activities" section={report.operating} inColor={COLORS.green} outColor={COLORS.red} />
           <CFBlock title="Investing Activities" section={report.investing} inColor={COLORS.green} outColor={COLORS.red} />
           <CFBlock title="Financing Activities" section={report.financing} inColor={COLORS.green} outColor={COLORS.red} />
           {report.note && <div style={{ padding: "10px 16px", background: "#fef9ec", border: "1px solid #fde68a", borderRadius: 8, fontSize: 12, color: COLORS.amber }}>{report.note}</div>}
         </>)}
       </div>
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }
+        @media (max-width: 700px) {
+          .cash-flow-chart-row { grid-template-columns: minmax(0, 1fr) auto !important; gap: 10px 12px !important; }
+          .cash-flow-chart-bars { grid-column: 1 / -1; grid-row: 2; }
+        }
+      `}</style>
     </div>
   );
 }
