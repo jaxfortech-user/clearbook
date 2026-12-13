@@ -75,6 +75,55 @@ async def expense_ledger_names(client):
     }
 
 
+async def cash_flow_ledger_chart(client):
+    """Read only ledger/group masters needed to classify cash-flow movements."""
+    if not client.tally_company:
+        raise ValueError("Configure this company's Tally connection before loading cash flow")
+    gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), date.today())
+    company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+    guid = txt(company, "GUID")
+    if not guid or guid != (client.tally_setup or {}).get("company_guid"):
+        raise ValueError("The selected Tally company identity is not verified")
+
+    group_nodes = await gateway.collection("CashFlowGroups", "Group", ["Name", "Parent"])
+    groups = {
+        (node.get("NAME") or txt(node, "NAME")): txt(node, "PARENT")
+        for node in group_nodes
+        if (node.get("NAME") or txt(node, "NAME"))
+    }
+    if not groups:
+        raise ValueError("Tally returned no account groups for cash-flow classification")
+
+    ledger_nodes = await gateway.collection("CashFlowLedgers", "Ledger", ["Name", "Parent"])
+    if not ledger_nodes:
+        raise ValueError("Tally returned no ledger masters for cash-flow classification")
+
+    ledgers = []
+    for node in ledger_nodes:
+        name = (node.get("NAME") or txt(node, "NAME")).strip()
+        if not name:
+            continue
+        parent = txt(node, "PARENT")
+        try:
+            resolved = category(parent, groups)
+        except ValueError:
+            # Match snapshot behavior: omit accounts whose group ancestry cannot
+            # be classified; a voucher using one will be reported as an exception.
+            continue
+        ancestry, current = set(), parent
+        while current and current not in ancestry:
+            ancestry.add(current)
+            current = groups.get(current)
+        ledgers.append({
+            "name": name,
+            "parent": parent,
+            "category": resolved,
+            "cash_account": bool(ancestry & {"Bank Accounts", "Cash-in-Hand", "Bank OD A/c", "Bank OCC A/c"}),
+            "investing_account": bool(ancestry & {"Fixed Assets", "Investments"}),
+        })
+    return ledgers
+
+
 async def snapshot(client, as_of):
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection first")

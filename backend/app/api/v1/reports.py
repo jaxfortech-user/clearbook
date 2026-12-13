@@ -852,13 +852,13 @@ async def get_cash_flow(
     _from = date.fromisoformat(from_date or f"{today.year}-04-01")
     _to = date.fromisoformat(to_date or today.isoformat())
 
-    from app.services.financial_reports import snapshot
+    from app.services.financial_reports import cash_flow_ledger_chart
     from decimal import Decimal
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
-    try: chart=await snapshot(client,_to)
-    except Exception as exc:raise HTTPException(409,f"Verify the live accounting chart before cash-flow reporting: {exc}")
-    cash={r["name"].casefold() for r in chart["ledgers"] if r.get("cash_account")}
-    accounts={r["name"].casefold():r for r in chart["ledgers"]}
+    try: ledgers=await cash_flow_ledger_chart(client)
+    except Exception as exc:raise HTTPException(409,f"Cash-flow report could not read the required Tally chart data: {exc}")
+    cash={r["name"].casefold() for r in ledgers if r.get("cash_account")}
+    accounts={r["name"].casefold():r for r in ledgers}
     try:
         vouchers=await tally_report_vouchers(client,_from,_to)
     except Exception as exc:

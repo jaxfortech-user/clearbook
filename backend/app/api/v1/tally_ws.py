@@ -109,7 +109,7 @@ async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
                 response_xml = f"<ERROR>{error}</ERROR>"
             elif not isinstance(response_xml, str) or not response_xml.strip():
                 logger.error("[WS] Connector returned an empty Tally response for request %s", request_id)
-                response_xml = "<ERRORMSG>Tally Connector returned an empty response</ERRORMSG>"
+                response_xml = "<ERRORMSG>Connector received an empty XML response from the local Tally Gateway</ERRORMSG>"
 
             if request_id:
                 tunnel_manager.resolve(connector_id, request_id, response_xml)

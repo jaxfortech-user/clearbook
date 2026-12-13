@@ -48,8 +48,8 @@ def utcnow():
 def xml_root(raw):
     if not isinstance(raw, str) or not raw.strip():
         raise LinkedPostingError(
-            "Tally Connector returned an empty response. Check that the correct Tally PC is assigned, "
-            "the connector API key is current, and Tally Gateway is available, then retry."
+            "Tally Connector returned an empty response from the Tally Gateway. Check that the correct "
+            "Tally PC is assigned and that Tally Gateway is responding, then retry."
         )
     if "<!DOCTYPE" in raw.upper():
         raise LinkedPostingError("Unexpected XML document type from Tally")
@@ -59,8 +59,10 @@ def xml_root(raw):
         return "" if value < 32 and value not in (9, 10, 13) else match[0]
     raw = re.sub(r"&#(x[0-9a-fA-F]+|[0-9]+);", enum_prefix, raw)
     root = ET.fromstring(raw)
-    if root.tag == "ERRORMSG" or root.find(".//LINEERROR") is not None or root.find(".//IMPORTERROR") is not None:
-        detail = (root.text if root.tag == "ERRORMSG" else None) or root.findtext(".//LINEERROR") or root.findtext(".//IMPORTERROR") or "No error detail returned"
+    if root.tag == "ERRORMSG":
+        raise LinkedPostingError((root.text or "Tally returned an error without details")[:400])
+    if root.find(".//LINEERROR") is not None or root.find(".//IMPORTERROR") is not None:
+        detail = root.findtext(".//LINEERROR") or root.findtext(".//IMPORTERROR") or "No error detail returned"
         raise LinkedPostingError("Tally rejected the request: " + detail[:400])
     return root
 
