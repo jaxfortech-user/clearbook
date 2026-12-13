@@ -784,6 +784,7 @@ async def analyze_vat_from_tally(
             if key == party_key:
                 stat["party_ledger"] = True
 
+    input_ledger, output_ledger = saved.get("input_ledger"), saved.get("output_ledger")
     recommendations = []
     chart = []
     chart_error = None
@@ -838,6 +839,76 @@ async def analyze_vat_from_tally(
     except Exception as exc:
         chart_error = str(exc)
 
+    tax_ledgers = [row["name"] for row in chart if row.get("category") == "tax"
+        and "vat" in row["name"].casefold()]
+    configured = (client.tally_setup or {}).get("vat_control_ledgers") or []
+    if not input_ledger:
+        matches = [name for name in configured if "input" in name.casefold() or "recoverable" in name.casefold()]
+        if not matches:
+            matches = [name for name in tax_ledgers if "input" in name.casefold() or "recoverable" in name.casefold()]
+        input_ledger = matches[0] if len(matches) == 1 else None
+    if not output_ledger:
+        matches = [name for name in configured if "output" in name.casefold() or "payable" in name.casefold()]
+        if not matches:
+            matches = [name for name in tax_ledgers if "output" in name.casefold() or "payable" in name.casefold()]
+        output_ledger = matches[0] if len(matches) == 1 else None
+
+    # Auto-classify only when every occurrence is paired with a single,
+    # matching VAT control line and a single candidate base ledger.
+    observed, supported = {}, {}
+    mixed_control_names, mixed_candidate_names = set(), set()
+    category_by_name = {row["name"].strip().casefold(): row["category"] for row in chart}
+    uncertain_terms = ("reverse charge", "reverse-charge", "import", "zero-rated", "zero rated", "exempt")
+    for voucher in live:
+        signed_by_name, candidates = {}, {}
+        for entry in voucher["entries"]:
+            key = str(entry.get("ledger_name") or "").strip().casefold()
+            if not key:
+                continue
+            signed_by_name[key] = signed_by_name.get(key, Decimal(0)) + Decimal(str(entry.get("signed", 0)))
+            category = category_by_name.get(key)
+            if category in ("income", "purchases", "expenses"):
+                candidates[key] = category
+        input_tax = signed_by_name.get(str(input_ledger or "").strip().casefold(), Decimal(0))
+        output_tax = signed_by_name.get(str(output_ledger or "").strip().casefold(), Decimal(0))
+        tax_role = "input" if input_tax and not output_tax else "output" if output_tax and not input_tax else None
+        if input_tax and output_tax:
+            mixed_control_names.update((str(input_ledger).strip().casefold(), str(output_ledger).strip().casefold()))
+            mixed_candidate_names.update(candidates)
+        for key, category in candidates.items():
+            role = "output" if category == "income" else "input"
+            observed[key] = observed.get(key, 0) + 1
+            if tax_role == role and len(candidates) == 1 and not any(term in key for term in uncertain_terms):
+                supported[key] = supported.get(key, 0) + 1
+
+    auto_classifications = []
+    for key, count in supported.items():
+        if count != observed.get(key) or key in saved_by_name or key in mixed_candidate_names:
+            continue
+        category = category_by_name.get(key)
+        auto_classifications.append({"ledger_name": ledger_stats[key]["ledger_name"],
+            "box": 1 if category == "income" else 9, "field": "amount",
+            "reason": "Every period voucher for this ledger pairs it with the matching VAT control ledger.",
+            "requires_emirate": category == "income"})
+    cash_bank_names = {row["name"].strip().casefold() for row in chart
+        if row.get("parent", "").strip().casefold() in {"cash-in-hand", "bank accounts", "bank od a/c", "bank occ a/c"}}
+    for key, stat in ledger_stats.items():
+        if key in cash_bank_names and key not in saved_by_name:
+            auto_classifications.append({"ledger_name": stat["ledger_name"], "box": 0, "field": "amount",
+                "reason": "Cash or bank settlement ledger; excluded from VAT boxes automatically."})
+    for name, box in ((input_ledger, 9), (output_ledger, 1)):
+        if name and str(name).strip().casefold() not in saved_by_name and str(name).strip().casefold() not in mixed_control_names:
+            auto_classifications.append({"ledger_name": name, "box": box, "field": "vat",
+                "reason": "Matched to the company’s configured input/output VAT control ledger.",
+                "requires_emirate": box == 1})
+    auto_names = {row["ledger_name"].strip().casefold() for row in auto_classifications}
+
+    for row in recommendations:
+        key = row["ledger_name"].strip().casefold()
+        if key in mixed_control_names or key in mixed_candidate_names:
+            row["reason"] = "Appears with both input and output VAT on a voucher; review as a possible reverse-charge or source-specific treatment."
+            row["requires_source_review"] = True
+    recommendations = [row for row in recommendations if row["ledger_name"].strip().casefold() not in auto_names]
     recommended_names = {row["ledger_name"].casefold() for row in recommendations}
     suggestions, unresolved = [], []
     for key, stat in sorted(ledger_stats.items(), key=lambda item: item[1]["ledger_name"].casefold()):
@@ -848,28 +919,14 @@ async def analyze_vat_from_tally(
         elif stat["party_ledger"]:
             suggestions.append({"ledger_name": stat["ledger_name"], "entries": stat["entries"],
                 "suggested_rules": [{"ledger_name": stat["ledger_name"], "box": 0, "field": "amount"}],
-                "reason": "Party ledger; proposed for exclusion from VAT boxes", "needs_review": True})
-        else:
+                "reason": "Voucher party ledger; excluded from VAT boxes automatically", "needs_review": False})
+        elif key not in auto_names:
             if key not in recommended_names:
                 unresolved.append({"ledger_name": stat["ledger_name"], "entries": stat["entries"],
                     "voucher_types": sorted(stat["voucher_types"])})
-    input_ledger, output_ledger = saved.get("input_ledger"), saved.get("output_ledger")
     controls = {"input_movement": None, "output_movement": None}
     control_error = chart_error
     try:
-        tax_ledgers = [row["name"] for row in chart if row.get("category") == "tax"
-            and "vat" in row["name"].casefold()]
-        configured = (client.tally_setup or {}).get("vat_control_ledgers") or []
-        if not input_ledger:
-            matches = [name for name in configured if "input" in name.casefold() or "recoverable" in name.casefold()]
-            if not matches:
-                matches = [name for name in tax_ledgers if "input" in name.casefold() or "recoverable" in name.casefold()]
-            input_ledger = matches[0] if len(matches) == 1 else None
-        if not output_ledger:
-            matches = [name for name in configured if "output" in name.casefold() or "payable" in name.casefold()]
-            if not matches:
-                matches = [name for name in tax_ledgers if "output" in name.casefold() or "payable" in name.casefold()]
-            output_ledger = matches[0] if len(matches) == 1 else None
         if input_ledger and output_ledger:
             movements = tally_control_movements(live, input_ledger, output_ledger)
             controls["input_movement"] = float(movements["input"])
@@ -880,7 +937,8 @@ async def analyze_vat_from_tally(
 
     return {"from": str(period.period_start), "to": str(period.period_end), "company_guid": guid,
         "voucher_count": len(live), "suggestions": suggestions, "unresolved": unresolved,
-        "recommendations": recommendations, "input_ledger": input_ledger, "output_ledger": output_ledger,
+        "recommendations": recommendations, "auto_classifications": auto_classifications,
+        "auto_classified_count": len(auto_classifications), "input_ledger": input_ledger, "output_ledger": output_ledger,
         "control_movements": controls, "control_ledgers": {"input": input_ledger, "output": output_ledger},
         "control_error": control_error, "classification_error": chart_error,
         "saved_configuration": bool(saved_rules),
