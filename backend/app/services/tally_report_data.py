@@ -87,6 +87,10 @@ def _voucher_row(node):
         "amount": abs(party_amount) if party_amount else max(debit_total, credit_total),
         "tax_amount": sum((entry["amount"] for entry in entries
                            if "vat" in entry["ledger_name"].casefold()), Decimal(0)),
+        # Signed VAT entry lets sales analysis remove output VAT from the
+        # customer control amount while preserving credit-note reversals.
+        "tax_signed": sum((entry["signed"] for entry in entries
+                           if "vat" in entry["ledger_name"].casefold()), Decimal(0)),
     }
 
 

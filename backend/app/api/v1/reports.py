@@ -751,7 +751,10 @@ async def get_sales_analysis(
     for v in vouchers:
         if v["type"].casefold() not in SALES_TYPES:
             continue
-        amt = float(v["amount_signed"])
+        # Revenue excludes output VAT. VAT control entries carry the opposite
+        # sign to the customer ledger, so adding signed VAT yields net sales;
+        # this also handles credit notes without special cases.
+        amt = float(v["amount_signed"] + v["tax_signed"])
         sales_count += 1
         month_key = v["date"].strftime("%b %Y")
         party = v["party"] or "Unknown"

@@ -50,7 +50,7 @@ export default function SalesAnalysisPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: COLORS.bg }}>
-      <Topbar title="Sales Analysis" subtitle="Live Tally data · Revenue by customer and period"
+      <Topbar title="Sales Analysis" subtitle="Live Tally data · Net revenue by customer and period (excluding VAT)"
         actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
       <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
@@ -76,9 +76,9 @@ export default function SalesAnalysisPage() {
         {report && (
           <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
             {[
-              { label: "Total Revenue", value: report.total_sales, color: COLORS.green },
-              { label: "Invoices Issued", value: report.invoice_count, color: COLORS.primary, isCount: true },
-              { label: "Avg. Invoice Value", value: report.invoice_count > 0 ? report.total_sales / report.invoice_count : 0, color: COLORS.amber },
+              { label: "Net Revenue", value: report.total_sales, color: COLORS.green },
+              { label: "Sales Documents", value: report.invoice_count, color: COLORS.primary, isCount: true },
+              { label: "Avg. Net per Document", value: report.invoice_count > 0 ? report.total_sales / report.invoice_count : 0, color: COLORS.amber },
               { label: "Top Customer", value: report.by_customer[0]?.amount ?? 0, label2: report.by_customer[0]?.customer, color: COLORS.primary },
             ].map(({ label, value, color, isCount, label2 }) => (
               <div key={label} style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
@@ -96,7 +96,7 @@ export default function SalesAnalysisPage() {
         {!loading && report && rows.length > 0 && (
           <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
             <div style={{ padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}` }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{view === "month" ? "Monthly Revenue Trend" : "Top Customers"}</span>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{view === "month" ? "Monthly Net Revenue Trend" : "Top Customers by Net Revenue"}</span>
             </div>
             <div style={{ padding: "12px 0" }}>
               {rows.map((r, i) => {
