@@ -3,13 +3,8 @@
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import { getClients, type Client } from "@/lib/api";
+import { fmt, reportFetch } from "@/lib/report-utils";
 import { AlertCircle, RefreshCw } from "lucide-react";
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-
-function fmt(n: number) {
-  return n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
 
 interface Vat201Report {
   client_id: string;
@@ -67,13 +62,7 @@ export default function Vat201Page() {
     setError(null);
     setReport(null);
     try {
-      const token = localStorage.getItem("clearbook_token");
-      const res = await fetch(
-        `${API}/reports/vat201?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (!res.ok) throw new Error(await res.text());
-      setReport(await res.json());
+      setReport(await reportFetch(`/api/v1/reports/vat201?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`));
     } catch (e: unknown) {
       setReport(null);
       setError(e instanceof Error ? e.message : "Failed to load report");
