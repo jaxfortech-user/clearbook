@@ -665,16 +665,30 @@ async def get_party_ledger(
 
     from datetime import timedelta
     from decimal import Decimal
-    from app.services.financial_reports import snapshot
+    from app.services.linked_tally import TallyGateway, num, txt
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
     try:
-        opening_data=await snapshot(client,_from-timedelta(days=1))
+        # Read only the selected party's ledger balance for the opening point.
+        # A full financial snapshot also exports every ledger and stock item,
+        # which is unnecessary here and can make Tally unresponsive.
+        if not client.tally_company:
+            raise ValueError("Configure this company's Tally connection before loading the party ledger")
+        opening_date = _from-timedelta(days=1)
+        gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), opening_date)
+        company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+        guid = txt(company, "GUID")
+        configured_guid = (client.tally_setup or {}).get("company_guid")
+        if not guid or guid != configured_guid:
+            raise ValueError("The selected Tally company identity is not verified")
+        ledger = await gateway.object("Ledger", party_name, ["Name", "Parent", "ClosingBalance"])
+        raw_opening = txt(ledger, "ClosingBalance")
+        if not raw_opening:
+            raise ValueError("Tally did not return this party's opening balance")
+        opening = -num(raw_opening)  # Tally negative is debit; internal positive is debit.
         vouchers=await tally_report_vouchers(client,_from,_to)
     except Exception as exc:
         raise HTTPException(409,f"Live Tally party ledger unavailable: {exc}")
-    running=sum((row["balance"] for row in opening_data["ledgers"]
-        if row["name"].strip().casefold()==party_name.strip().casefold()),Decimal(0))
-    opening=running
+    running=opening
     rows=[]
     for v in vouchers:
         debit=credit=Decimal(0)
