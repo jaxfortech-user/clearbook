@@ -46,6 +46,11 @@ def utcnow():
 
 
 def xml_root(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise LinkedPostingError(
+            "Tally Connector returned an empty response. Check that the correct Tally PC is assigned, "
+            "the connector API key is current, and Tally Gateway is available, then retry."
+        )
     if "<!DOCTYPE" in raw.upper():
         raise LinkedPostingError("Unexpected XML document type from Tally")
     # Tally uses control-character enum prefixes such as &#4; Primary Batch.
