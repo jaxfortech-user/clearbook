@@ -835,6 +835,10 @@ export function createPeriod(payload: CreatePeriodPayload) {
   return api.post<Period>("/api/v1/periods/", payload);
 }
 
+export function markPeriodAsVat(periodId: string) {
+  return api.patch<Period>(`/api/v1/periods/${periodId}/vat-period`, {});
+}
+
 export function tickChecklistItem(
   periodId: string,
   itemKey: string,

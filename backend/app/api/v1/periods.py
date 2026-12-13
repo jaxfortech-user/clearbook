@@ -554,6 +554,44 @@ async def get_period(
     return _serialize_period(period)
 
 
+@router.patch("/{period_id}/vat-period")
+async def mark_period_as_vat(
+    period_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Convert an existing open accounting period into a VAT filing period."""
+    period = await _get_period(period_id, current_user.tenant_id, db)
+    if current_user.role not in ("ca_admin", "ca_staff", "super_admin"):
+        raise HTTPException(status_code=403, detail="CA team access required to configure a VAT period.")
+    if period.status != PeriodStatus.OPEN:
+        raise HTTPException(status_code=409, detail="Only an open accounting period can be set up for VAT.")
+    if period.is_vat_period:
+        return _serialize_period(period)
+
+    period.is_vat_period = True
+    existing_keys = {item.item_key for item in period.checklist_items}
+    for template in PERIOD_CHECKLIST:
+        if template["key"] not in NON_VAT_STEPS or template["key"] in existing_keys:
+            continue
+        db.add(PeriodChecklistItem(
+            period_id=period.id,
+            tenant_id=period.tenant_id,
+            step_number=template["step"],
+            item_key=template["key"],
+            phase=template["phase"],
+            title=template["title"],
+            description=template["description"],
+            status=template["default_status"],
+        ))
+    await audit_log(db, "period", str(period.id), "period_marked_vat", client_id=str(period.client_id),
+                    actor=current_user.email, tenant_id=str(period.tenant_id),
+                    details={"period_start": str(period.period_start), "period_end": str(period.period_end)})
+    await db.commit()
+    period = await _get_period(period.id, current_user.tenant_id, db)
+    return _serialize_period(period)
+
+
 @router.put("/{period_id}/expected-figures")
 async def update_expected_figures(
     period_id: UUID,

@@ -19,7 +19,7 @@ import {
 import {
   getClientById, getClientDocuments, getClientVouchers,
   approveVoucher, updateTallyMapping, testTallyConnection,
-  getPeriods, createPeriod, tickChecklistItem, getVatReturn, updateVatReturn,
+  getPeriods, createPeriod, markPeriodAsVat, tickChecklistItem, getVatReturn, updateVatReturn,
   getLedgers, createLedger, updateLedger, deleteLedger, getOutstanding, settleVoucher,
   deleteClient, postOpeningBalances,
   type Client, type Document, type Voucher, type Period, type PeriodChecklistItem, type VATReturn, type Ledger, type OutstandingVoucher,
@@ -86,6 +86,7 @@ function ClientDetailInner() {
   const [newPeriodLabel, setNewPeriodLabel] = useState("");
   const [newPeriodVat, setNewPeriodVat] = useState(false);
   const [newPeriodSaving, setNewPeriodSaving] = useState(false);
+  const [vatPeriodSaving, setVatPeriodSaving] = useState<string | null>(null);
   const [vatReturns, setVatReturns] = useState<Record<string, VATReturn>>({});
   const [vatSaving, setVatSaving] = useState(false);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
@@ -291,8 +292,21 @@ function ClientDetailInner() {
       setPeriods((prev: any[]) => [p, ...prev]);
       setShowNewPeriod(false);
       setNewPeriodStart(""); setNewPeriodEnd(""); setNewPeriodLabel(""); setNewPeriodVat(false);
-    } catch { /* ignore */ }
+    } catch (e) { setWorkflowError(e instanceof Error ? e.message : "Could not create the period."); }
     finally { setNewPeriodSaving(false); }
+  }
+
+  async function handleMarkPeriodAsVat(periodId: string) {
+    setWorkflowError("");
+    setVatPeriodSaving(periodId);
+    try {
+      const updated = await markPeriodAsVat(periodId);
+      setPeriods((previous: Period[]) => previous.map(period => period.id === periodId ? updated : period));
+    } catch (e) {
+      setWorkflowError(e instanceof Error ? e.message : "Could not set up the VAT period.");
+    } finally {
+      setVatPeriodSaving(null);
+    }
   }
 
   async function loadLedgers() {
@@ -951,6 +965,17 @@ function ClientDetailInner() {
                   {/* Expanded checklist */}
                   {isOpen && (
                     <div style={{ borderTop: "1px solid #ebebeb" }}>
+                      {!period.is_vat_period && period.status === "OPEN" && (
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", padding: "12px 16px", background: "#f8faff", borderBottom: "1px solid #e4e9ff" }}>
+                          <div>
+                            <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#303b75" }}>Need a VAT return for this period?</div>
+                            <div style={{ fontSize: "11.5px", color: "#64708a", marginTop: "2px" }}>Set up VAT on this existing period. You don’t need to create a duplicate.</div>
+                          </div>
+                          <Button type="button" disabled={vatPeriodSaving === period.id} onClick={() => void handleMarkPeriodAsVat(period.id)}>
+                            {vatPeriodSaving === period.id ? "Setting up…" : "Set up VAT return"}
+                          </Button>
+                        </div>
+                      )}
                       {phases.map(phase => {
                         const items = period.checklist.filter(i => i.phase === phase);
                         if (items.length === 0) return null;
