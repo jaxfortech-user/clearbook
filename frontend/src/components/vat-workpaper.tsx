@@ -9,6 +9,11 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   const [from,setFrom]=useState(start), [to,setTo]=useState(end);
   const [input,setInput]=useState(""), [output,setOutput]=useState(""), [note,setNote]=useState("");
   const [rules,setRules]=useState<any[]>([]), [ack,setAck]=useState(""), [ackDoc,setAckDoc]=useState("");
+  const [analysis,setAnalysis]=useState<any>(null);
+  const [emirate,setEmirate]=useState("");
+  const [recommendationBoxes,setRecommendationBoxes]=useState<Record<string,number>>({});
+  const [manualBoxes,setManualBoxes]=useState<Record<string,string>>({});
+  const [manualFields,setManualFields]=useState<Record<string,"amount"|"vat">>({});
   const root=`/api/v1/periods/${periodId}`;
   useEffect(()=>{ let active=true; api.get<any>(root+"/vat").then(async d=>{
     if(!active)return; setData(d); const c=d.evidence?.configuration;
@@ -25,15 +30,62 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
     <p>Use the complete configured tax period. Accounting months must be signed off before an authorised CA approves this return. The same CA may prepare and approve; both actions are recorded. Submission is recorded only with the external filing acknowledgement.</p>
     {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
     <fieldset disabled={busy||data?.status==="SUBMITTED"} style={{display:"grid",gap:10}}>
+      <Button type="button" disabled={busy} onClick={()=>void act(async()=>{
+        const result=await api.post<any>(root+"/vat/analyze",{});
+        setAnalysis(result);
+        setRecommendationBoxes(Object.fromEntries((result.recommendations||[]).map((row:any)=>[row.ledger_name,row.box])));
+        setRules((result.suggestions||[]).flatMap((row:any)=>row.suggested_rules||[]));
+        if(result.input_ledger)setInput(result.input_ledger);
+        if(result.output_ledger)setOutput(result.output_ledger);
+        if(!note)setNote("Prepared from verified live Tally data; review all suggested VAT classifications before CA approval.");
+      })}>Analyze Tally and reuse approved mappings</Button>
+      {analysis&&<div role="status" style={{padding:12,background:"#f8fafc",border:"1px solid #cbd5e1"}}>
+        <strong>{analysis.voucher_count} live Tally vouchers reviewed for {analysis.from} to {analysis.to}.</strong>
+        <p>{analysis.suggestions.length} ledgers matched to saved rules or proposed as party exclusions; {(analysis.unresolved.length+(analysis.recommendations?.length||0))} need review or a suggested match.</p>
+        {(analysis.unresolved.length>0||analysis.recommendations?.some((row:any)=>row.field==="amount"))&&<label>Reporting emirate for any Box 1 supplies <select value={emirate} onChange={e=>setEmirate(e.target.value)}>
+          <option value="">Select emirate</option>{["Abu Dhabi","Dubai","Sharjah","Ajman","Umm Al Quwain","Ras Al Khaimah","Fujairah"].map(name=><option key={name}>{name}</option>)}
+        </select></label>}
+        {analysis.unresolved.length>0&&<details><summary>Items requiring classification ({analysis.unresolved.length})</summary>
+          {analysis.unresolved.map((row:any)=><div key={row.ledger_name} style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",padding:"8px 0"}}>
+            <span>{row.ledger_name} — {row.entries} entries ({row.voucher_types.join(", ")})</span>
+            <select aria-label={`VAT box for ${row.ledger_name}`} value={manualBoxes[row.ledger_name]??""} onChange={e=>setManualBoxes(current=>({...current,[row.ledger_name]:e.target.value}))}>
+              <option value="">Select box</option>{[0,1,2,3,4,5,6,7,9,10].map(box=><option key={box} value={box}>{box===0?"0 — Exclude":`Box ${box}`}</option>)}
+            </select>
+            <select aria-label={`VAT field for ${row.ledger_name}`} value={manualFields[row.ledger_name]??"amount"} disabled={[4,5].includes(Number(manualBoxes[row.ledger_name]))} onChange={e=>setManualFields(current=>({...current,[row.ledger_name]:e.target.value as "amount"|"vat"}))}>
+              <option value="amount">Amount</option><option value="vat">VAT</option>
+            </select>
+            <Button type="button" disabled={manualBoxes[row.ledger_name]===undefined||manualBoxes[row.ledger_name]===""||rules.some((rule:any)=>rule.ledger_name===row.ledger_name&&rule.field===(manualFields[row.ledger_name]??"amount"))} onClick={()=>{
+              const box=Number(manualBoxes[row.ledger_name]);
+              if(box===1&&!emirate){setError("Select the reporting emirate before using Box 1.");return;}
+              setRules((current:any[])=>[...current,{ledger_name:row.ledger_name,box,field:manualFields[row.ledger_name]??"amount",...(box===1?{emirate}:{} )}]);
+            }}>Add reviewed classification</Button>
+          </div>)}
+        </details>}
+        {analysis.recommendations?.length>0&&<details><summary>Suggested matches to review ({analysis.recommendations.length})</summary>
+          <ul>{analysis.recommendations.map((row:any)=><li key={`${row.ledger_name}-${row.field}`}>
+            {row.ledger_name} → Box {" "}<select aria-label={`VAT box for ${row.ledger_name}`} value={recommendationBoxes[row.ledger_name]??row.box} onChange={e=>setRecommendationBoxes(current=>({...current,[row.ledger_name]:Number(e.target.value)}))}>
+              {(row.field==="vat"?[1,2,3,6,7,9,10]:[1,2,3,4,5,6,7,9,10]).map(box=><option key={box} value={box}>{box}</option>)}
+            </select> {row.field}. {row.reason} {" "}
+            <Button type="button" disabled={rules.some((rule:any)=>rule.ledger_name===row.ledger_name&&rule.field===row.field)} onClick={()=>{
+              const box=recommendationBoxes[row.ledger_name]??row.box;
+              if(box===1&&!emirate){setError("Select the reporting emirate before using a Box 1 suggestion.");return;}
+              setRules((current:any[])=>[...current,{ledger_name:row.ledger_name,box,field:row.field,...(box===1?{emirate}:{} )}]);
+            }}>Use suggestion</Button>
+          </li>)}</ul>
+        </details>}
+        {analysis.control_movements&&<p>VAT control movement from Tally: {analysis.control_ledgers?.input||"Input ledger not matched"} {analysis.control_movements.input_movement??"not matched"} AED; {analysis.control_ledgers?.output||"Output ledger not matched"} {analysis.control_movements.output_movement??"not matched"} AED.{analysis.control_error?` ${analysis.control_error}`:""}</p>}
+        {analysis.classification_error&&<p>Some ledger group suggestions could not be loaded: {analysis.classification_error}</p>}
+        <p>{analysis.note}</p>
+      </div>}
       <label>Return starts <input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
       <label>Return ends <input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
       <label>Input VAT control ledger <input value={input} onChange={e=>setInput(e.target.value)}/></label>
       <label>Output VAT control ledger <input value={output} onChange={e=>setOutput(e.target.value)}/></label>
-      <label>Reviewed classification CSV <input type="file" accept=".csv" onChange={e=>{const f=e.target.files?.[0];if(f)void act(async()=>{setRules(parseInventoryImport(await f.text()).map(r=>({...r,box:Number(r.box)})));});}}/></label>
-      <p>Columns: ledger_name,box,field,emirate. Box 1 needs the reviewed reporting emirate. Optional voucher_id restricts a rule to one source; optional normal_balance is debit or credit for reviewed reverse-charge classifications. Field is amount or vat. Use box 0 to explicitly exclude party, cash and other non-tax entries. Editable boxes are 1–7 and 9–10. Totals are calculated.</p>
-      {rules.length>0&&<details><summary>Review {rules.length} ledger classifications</summary><div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table><tbody>{rules.map((r,i)=><tr key={i}><td>{r.ledger_name}</td><td>Box {r.box}</td><td>{r.field}</td></tr>)}</tbody></table></div></details>}
+      <label>Optional reviewed classification CSV (advanced) <input type="file" accept=".csv" onChange={e=>{const f=e.target.files?.[0];if(f)void act(async()=>{setRules(parseInventoryImport(await f.text()).map(r=>({...r,box:Number(r.box)})));});}}/></label>
+      <p>Use Analyze Tally above for saved mappings and account-based suggestions. Review uncertain treatments and the Box 1 emirate before preparing. Use the CSV only for voucher-specific exceptions or reverse-charge balance overrides.</p>
+      {rules.length>0&&<details><summary>Review {rules.length} ledger classifications</summary><div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table><thead><tr><th>Ledger</th><th>Box</th><th>Field</th><th>Emirate</th></tr></thead><tbody>{rules.map((r,i)=><tr key={i}><td>{r.ledger_name}</td><td>{r.box}</td><td>{r.field}</td><td>{r.emirate||"—"}</td></tr>)}</tbody></table></div></details>}
       <label>CA preparation note <textarea value={note} onChange={e=>setNote(e.target.value)}/></label>
-      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare and reconcile workpaper</Button>
+      <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void act(async()=>setData(await api.patch(root+"/vat",{configuration:{return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:rules,review_note:note}})))}>Prepare draft from Tally and reconcile totals</Button>
       <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={!data?.evidence?.fingerprint||data?.status!=="DRAFT"} onClick={()=>void act(async()=>setData(await api.patch(root+"/vat/approve",{})))}>Approve reviewed VAT workpaper</Button>
     </fieldset>
     {data?.boxes&&<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{width:"100%",marginTop:12}}><thead><tr><th>VAT box</th><th>Amount AED</th><th>VAT AED</th></tr></thead><tbody>{[1,2,3,4,5,6,7,9,10,11,12].map(n=><tr key={n}><td>Box {n}{n===11?" — total inputs":n===12?" — total due tax":""}</td><td>{data.boxes[`box${n}`]?.amount?.toFixed(2)}</td><td>{data.boxes[`box${n}`]?.vat?.toFixed(2)}</td></tr>)}</tbody></table></div>}

@@ -730,6 +730,173 @@ async def get_vat_return(
     return _serialize_vat(period.vat_return)
 
 
+@router.post("/{period_id}/vat/analyze")
+async def analyze_vat_from_tally(
+    period_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Read live Tally vouchers and reuse company-reviewed VAT rules.
+
+    This is a read-only preview. It never assigns uncertain tax treatments or
+    prepares/approves a return by itself.
+    """
+    period = await _get_period(period_id, current_user.tenant_id, db)
+    if current_user.role not in ("ca_admin", "ca_staff", "super_admin"):
+        raise HTTPException(status_code=403, detail="CA team access required")
+    if not period.is_vat_period:
+        raise HTTPException(status_code=400, detail="Not a VAT period")
+    if current_user.role == "ca_staff" and str(period.assigned_to) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Only the assigned preparer or a CA admin may prepare this VAT return.")
+
+    client = (await db.execute(select(Client).where(
+        Client.id == period.client_id, Client.tenant_id == period.tenant_id
+    ))).scalar_one_or_none()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    try:
+        from app.services.tally_report_data import tally_report_vouchers
+        from app.services.linked_tally import TallyGateway, txt
+        live = await tally_report_vouchers(client, period.period_start, period.period_end)
+        identity = await TallyGateway(client, client.tally_company, period.period_start, period.period_end).object(
+            "Company", client.tally_company, ["Name", "GUID"]
+        )
+        guid = txt(identity, "GUID")
+        saved = (client.tally_setup or {}).get("vat_configuration") or {}
+        saved_rules = saved.get("mappings", []) if saved.get("company_guid") == guid else []
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"Could not read the verified Tally company: {exc}")
+
+    saved_by_name = {}
+    for row in saved_rules:
+        saved_by_name.setdefault(str(row.get("ledger_name", "")).strip().casefold(), []).append(row)
+    ledger_stats = {}
+    for voucher in live:
+        party_key = str(voucher.get("party") or "").strip().casefold()
+        for entry in voucher["entries"]:
+            name = str(entry.get("ledger_name") or "").strip()
+            if not name:
+                continue
+            key = name.casefold()
+            stat = ledger_stats.setdefault(key, {"ledger_name": name, "entries": 0, "voucher_types": set(), "party_ledger": False})
+            stat["entries"] += 1
+            stat["voucher_types"].add(str(voucher.get("type") or ""))
+            if key == party_key:
+                stat["party_ledger"] = True
+
+    recommendations = []
+    chart = []
+    chart_error = None
+    try:
+        from app.services.financial_reports import cash_flow_ledger_chart
+        chart = await cash_flow_ledger_chart(client)
+        categories = {row["name"].strip().casefold(): row["category"] for row in chart}
+        for key, stat in ledger_stats.items():
+            if key in saved_by_name or stat["party_ledger"]:
+                continue
+            category = categories.get(key)
+            name = stat["ledger_name"].casefold()
+            if category == "income":
+                if "tourist" in name and "refund" in name:
+                    box = 2
+                elif "reverse charge" in name or "reverse-charge" in name:
+                    box = 3
+                elif "zero" in name or "export" in name:
+                    box = 4
+                elif "exempt" in name:
+                    box = 5
+                else:
+                    box = 1
+                recommendations.append({"ledger_name": stat["ledger_name"], "box": box, "field": "amount",
+                    "reason": "Tally income ledger; confirm standard-rated, zero-rated, or exempt treatment.", "needs_review": True})
+            elif category in ("purchases", "expenses"):
+                if "reverse charge" in name or "reverse-charge" in name:
+                    box = 10
+                elif "import adjustment" in name:
+                    box = 7
+                elif "import" in name:
+                    box = 6
+                else:
+                    box = 9
+                recommendations.append({"ledger_name": stat["ledger_name"], "box": box, "field": "amount",
+                    "reason": "Tally purchase/expense ledger; confirm input VAT treatment.", "needs_review": True})
+            elif category == "tax" and "vat" in name:
+                if "reverse charge" in name or "reverse-charge" in name:
+                    box = 10
+                elif "import adjustment" in name:
+                    box = 7
+                elif "import" in name:
+                    box = 6
+                elif "input" in name or "recoverable" in name:
+                    box = 9
+                elif "output" in name or "payable" in name:
+                    box = 1
+                else:
+                    continue
+                recommendations.append({"ledger_name": stat["ledger_name"], "box": box, "field": "vat",
+                    "reason": "VAT control ledger; confirm input/output and return box.", "needs_review": True})
+    except Exception as exc:
+        chart_error = str(exc)
+
+    recommended_names = {row["ledger_name"].casefold() for row in recommendations}
+    suggestions, unresolved = [], []
+    for key, stat in sorted(ledger_stats.items(), key=lambda item: item[1]["ledger_name"].casefold()):
+        rules = saved_by_name.get(key)
+        if rules:
+            suggestions.append({"ledger_name": stat["ledger_name"], "entries": stat["entries"],
+                "suggested_rules": rules, "reason": "Previously approved for this Tally company", "needs_review": False})
+        elif stat["party_ledger"]:
+            suggestions.append({"ledger_name": stat["ledger_name"], "entries": stat["entries"],
+                "suggested_rules": [{"ledger_name": stat["ledger_name"], "box": 0, "field": "amount"}],
+                "reason": "Party ledger; proposed for exclusion from VAT boxes", "needs_review": True})
+        else:
+            if key not in recommended_names:
+                unresolved.append({"ledger_name": stat["ledger_name"], "entries": stat["entries"],
+                    "voucher_types": sorted(stat["voucher_types"])})
+    input_ledger, output_ledger = saved.get("input_ledger"), saved.get("output_ledger")
+    controls = {"input_movement": None, "output_movement": None}
+    control_error = chart_error
+    try:
+        from datetime import timedelta
+        from app.services.linked_tally import num
+        tax_ledgers = [row["name"] for row in chart if row.get("category") == "tax"
+            and "vat" in row["name"].casefold()]
+        configured = (client.tally_setup or {}).get("vat_control_ledgers") or []
+        if not input_ledger:
+            matches = [name for name in configured if "input" in name.casefold() or "recoverable" in name.casefold()]
+            if not matches:
+                matches = [name for name in tax_ledgers if "input" in name.casefold() or "recoverable" in name.casefold()]
+            input_ledger = matches[0] if len(matches) == 1 else None
+        if not output_ledger:
+            matches = [name for name in configured if "output" in name.casefold() or "payable" in name.casefold()]
+            if not matches:
+                matches = [name for name in tax_ledgers if "output" in name.casefold() or "payable" in name.casefold()]
+            output_ledger = matches[0] if len(matches) == 1 else None
+        first_day = TallyGateway(client, client.tally_company, period.period_start - timedelta(days=1), period.period_start - timedelta(days=1))
+        last_day = TallyGateway(client, client.tally_company, period.period_end, period.period_end)
+        for role, name in (("input", input_ledger), ("output", output_ledger)):
+            if not name:
+                continue
+            before_node = await first_day.object("Ledger", name, ["Name", "ClosingBalance"])
+            after_node = await last_day.object("Ledger", name, ["Name", "ClosingBalance"])
+            before_raw, after_raw = before_node.findtext("CLOSINGBALANCE"), after_node.findtext("CLOSINGBALANCE")
+            if before_raw is None or after_raw is None:
+                continue
+            movement = num(after_raw) - num(before_raw)
+            controls[f"{role}_movement"] = float(-movement if role == "input" else movement)
+        control_error = None
+    except Exception as exc:
+        control_error = str(exc)
+
+    return {"from": str(period.period_start), "to": str(period.period_end), "company_guid": guid,
+        "voucher_count": len(live), "suggestions": suggestions, "unresolved": unresolved,
+        "recommendations": recommendations, "input_ledger": input_ledger, "output_ledger": output_ledger,
+        "control_movements": controls, "control_ledgers": {"input": input_ledger, "output": output_ledger},
+        "control_error": control_error, "classification_error": chart_error,
+        "saved_configuration": bool(saved_rules),
+        "note": "Suggestions are a preview only. Confirm tax box treatment and Box 1 emirate before preparing the draft."}
+
+
 @router.patch("/{period_id}/vat")
 async def update_vat_return(
     period_id: UUID,

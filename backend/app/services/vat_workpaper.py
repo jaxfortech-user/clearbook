@@ -8,11 +8,11 @@ import json
 from datetime import date, timedelta
 from decimal import Decimal
 from sqlalchemy import select
-from app.models.voucher import Voucher
+from types import SimpleNamespace
 from app.models.client import Client
 from app.models.client_period import ClientPeriod, PeriodStatus
-from app.services.accounting import verified_posting_filters
 from app.services.linked_tally import TallyGateway, txt, num
+from app.services.tally_report_data import tally_report_vouchers
 
 
 def compute_boxes(vouchers, mappings):
@@ -89,17 +89,35 @@ async def evidence(db, period, configuration, require_closed=False):
         raise ValueError("The full VAT return period must have accounting-period coverage" + (" and CA sign-off" if require_closed else ""))
     if start.day != 1 or end < start:
         raise ValueError("Review the VAT return period dates")
-    vouchers = (await db.execute(select(Voucher).where(Voucher.client_id == period.client_id,
-        Voucher.tenant_id == period.tenant_id, Voucher.voucher_date >= start,
-        Voucher.voucher_date <= end))).scalars().all()
-    bad = [v.id for v in vouchers if v.status not in ("rejected", "cancelled", "voided")
-        and (v.status not in ("synced_to_tally", "posted_to_tally") or not v.tally_verified_at)]
-    if bad:
-        raise ValueError("Post and verify all return-period transactions before VAT approval")
-    verified = [v for v in vouchers if v.status in ("synced_to_tally", "posted_to_tally") and v.tally_verified_at]
-    boxes, fingerprint, sources = compute_boxes(verified, configuration["mappings"])
     client = (await db.execute(select(Client).where(Client.id == period.client_id,
         Client.tenant_id == period.tenant_id))).scalar_one()
+    live = await tally_report_vouchers(client, start, end)
+    # VAT is prepared from the verified live Tally company. Clearbook's local
+    # voucher cache may lag behind Tally and must not silently omit transactions.
+    vouchers = [SimpleNamespace(id=row["id"], declared_side=None,
+        voucher_type=row["type"], tax_amount=float(row["tax_amount"]),
+        approved_entries=None, ledger_entries=[{"ledger_name":entry["ledger_name"],
+            "amount":float(entry["amount"]), "is_debit":entry["is_debit"]}
+            for entry in row["entries"]], voucher_date=row["date"],
+        narration=row["narration"], tally_verified_at="live") for row in live]
+    # Voucher-specific rules may use a Clearbook ID, Tally GUID, number or
+    # reference. Resolve them to the live Tally identity before calculating.
+    references = {}
+    for row in live:
+        for reference in (row["id"], row["number"], row["reference"]):
+            if reference:
+                references.setdefault(str(reference).casefold(), set()).add(row["id"])
+    live_mappings = []
+    for mapping in configuration["mappings"]:
+        rule = dict(mapping)
+        source_id = rule.get("voucher_id")
+        if source_id:
+            matches = references.get(str(source_id).casefold(), set())
+            if len(matches) != 1:
+                raise ValueError("A source-specific VAT classification does not identify exactly one live Tally voucher")
+            rule["voucher_id"] = next(iter(matches))
+        live_mappings.append(rule)
+    boxes, fingerprint, sources = compute_boxes(vouchers, live_mappings)
     gateway = TallyGateway(client, client.tally_company, start, end)
     identity = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
     guid = txt(identity,"GUID")
