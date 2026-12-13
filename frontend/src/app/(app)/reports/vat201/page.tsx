@@ -84,6 +84,7 @@ export default function Vat201Page() {
     Input: "#059669",
     Net: "#b45309",
   };
+  const setupMissing = report?.blocking_issues.some(issue => issue.startsWith("Prepare the complete return")) ?? false;
 
   return (
     <div style={{ minHeight: "100vh", background: "#fafafa" }}>
@@ -135,9 +136,22 @@ export default function Vat201Page() {
 
         {!loading && report && (
           <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-            <div style={{ padding: "12px 20px", background: "#fffbeb", borderBottom: "1px solid #fde68a", color: "#92400e", fontSize: "12px", lineHeight: 1.5 }}>
-              <strong>Draft only · Not ready for CA approval or filing.</strong> {report.source}. This is not an FTA submission. Reconcile every box to live Tally VAT ledgers and supporting documents before approval.
-              {report.blocking_issues.map(issue => <div key={issue}>Blocked: {issue}</div>)}
+            <div style={{ padding: "16px 20px", background: setupMissing ? "#fff7ed" : "#fffbeb", borderBottom: "1px solid #fde68a", color: "#7c2d12", fontSize: "13px", lineHeight: 1.55 }}>
+              <strong style={{ display: "block", fontSize: "15px", marginBottom: "4px" }}>
+                {setupMissing ? "This VAT return has not been set up yet" : report.ready_for_ca_review ? "Draft ready for CA review" : "This draft still needs review"}
+              </strong>
+              {setupMissing ? (
+                <>
+                  <div>No VAT figures have been calculated for this period yet. This is a setup issue, not a zero VAT result.</div>
+                  <div style={{ marginTop: "8px" }}><strong>Next step:</strong> Open this client’s <strong>Periods</strong> tab, set up the VAT return for these dates, and complete its ledger classifications. Then come back and select <strong>Load</strong>.</div>
+                </>
+              ) : (
+                <>
+                  <div>{report.source}. This is a working draft, not an FTA submission.</div>
+                  {report.blocking_issues.map(issue => <div key={issue} style={{ marginTop: "4px" }}>Still to resolve: {issue}</div>)}
+                  <div style={{ marginTop: "4px" }}>Reconcile the figures with Tally VAT ledgers and supporting documents before approval.</div>
+                </>
+              )}
             </div>
             {/* Header */}
             <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -150,6 +164,12 @@ export default function Vat201Page() {
               </div>
             </div>
 
+            {setupMissing ? (
+              <div style={{ padding: "24px 20px", color: "#737373", fontSize: "13px", lineHeight: 1.6 }}>
+                <strong style={{ display: "block", color: "#404040", marginBottom: "4px" }}>Form 201 boxes are waiting for setup</strong>
+                The box amounts and source transactions will appear here after the return period and classifications are prepared in the client’s Periods tab.
+              </div>
+            ) : <>
             {/* Table */}
             <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
@@ -215,6 +235,7 @@ export default function Vat201Page() {
                 {report.boxes["14"] == null ? "Not calculated" : `AED ${fmt(Math.abs(report.boxes["14"]))}`}
               </span>
             </div>
+            </>}
           </div>
         )}
       </div>
