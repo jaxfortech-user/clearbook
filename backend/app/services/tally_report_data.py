@@ -94,6 +94,31 @@ def _voucher_row(node):
     }
 
 
+def tally_control_movements(vouchers, input_ledger: str, output_ledger: str) -> dict[str, Decimal]:
+    """Calculate period VAT control movements from the exported voucher lines.
+
+    Tally's Ledger Object ClosingBalance export is not consistently date-scoped
+    by SVFROMDATE/SVTODATE. Sum the already date-filtered voucher rows instead.
+    ``signed`` is debit-positive; input VAT is normally debit-positive and
+    output VAT is normally credit-positive, so normalize both roles to positive
+    tax movements.
+    """
+    names = {
+        "input": (input_ledger or "").strip().casefold(),
+        "output": (output_ledger or "").strip().casefold(),
+    }
+    movements = {"input": Decimal(0), "output": Decimal(0)}
+    for voucher in vouchers:
+        for entry in voucher.get("entries", []):
+            ledger = str(entry.get("ledger_name") or "").strip().casefold()
+            role = next((key for key, name in names.items() if name and ledger == name), None)
+            if role is None:
+                continue
+            signed = Decimal(str(entry.get("signed", 0)))
+            movements[role] += signed if role == "input" else -signed
+    return movements
+
+
 async def tally_report_vouchers(client, start: date, end: date) -> list[dict]:
     """Export active voucher rows from Tally for the selected period."""
     if not client.tally_company:

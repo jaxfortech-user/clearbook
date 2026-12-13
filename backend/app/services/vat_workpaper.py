@@ -11,8 +11,8 @@ from sqlalchemy import select
 from types import SimpleNamespace
 from app.models.client import Client
 from app.models.client_period import ClientPeriod, PeriodStatus
-from app.services.linked_tally import TallyGateway, txt, num
-from app.services.tally_report_data import tally_report_vouchers
+from app.services.linked_tally import TallyGateway, txt
+from app.services.tally_report_data import tally_report_vouchers, tally_control_movements
 
 
 def compute_boxes(vouchers, mappings):
@@ -130,6 +130,7 @@ async def evidence(db, period, configuration, require_closed=False):
     if len(set(requested)) != 2:
         raise ValueError("Select separate input and output VAT control ledgers")
     controls = {}
+    movements = tally_control_movements(live, configuration["input_ledger"], configuration["output_ledger"])
     for role in ("input", "output"):
         name = configuration[f"{role}_ledger"]
         control_master = await gateway.object("Ledger",name,["Name","Parent"])
@@ -140,12 +141,11 @@ async def evidence(db, period, configuration, require_closed=False):
                 raise ValueError("VAT control ledgers must belong to the company's tax control groups")
             seen.add(parent)
             parent = txt(await gateway.object("Group",parent,["Name","Parent"]),"PARENT")
-        first = await TallyGateway(client, client.tally_company, start-timedelta(days=1), start-timedelta(days=1)).object("Ledger", name, ["Name", "ClosingBalance"])
-        last = await gateway.object("Ledger", name, ["Name", "ClosingBalance"])
-        if first.findtext("CLOSINGBALANCE") is None or last.findtext("CLOSINGBALANCE") is None:
-            raise ValueError("Tally omitted VAT control balances")
-        movement = num(txt(last,"CLOSINGBALANCE"))-num(txt(first,"CLOSINGBALANCE"))
-        if role == "input": movement = -movement
+        # ClosingBalance on a Tally Ledger Object is not reliably scoped by
+        # SVFROMDATE/SVTODATE. Use the same date-filtered live vouchers used by
+        # the workpaper and normalize debit-positive entries to each ledger's
+        # normal balance (input Dr, output Cr).
+        movement = movements[role]
         expected = sum((value for key,value in boxes.items() if key.endswith("_vat") and key.count("_")==1
             and (int(key.split('_')[0][3:]) >= 9) == (role == "input")), Decimal(0))
         if abs(movement-expected) > Decimal("0.01"):

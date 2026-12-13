@@ -755,7 +755,7 @@ async def analyze_vat_from_tally(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
     try:
-        from app.services.tally_report_data import tally_report_vouchers
+        from app.services.tally_report_data import tally_report_vouchers, tally_control_movements
         from app.services.linked_tally import TallyGateway, txt
         live = await tally_report_vouchers(client, period.period_start, period.period_end)
         identity = await TallyGateway(client, client.tally_company, period.period_start, period.period_end).object(
@@ -857,8 +857,6 @@ async def analyze_vat_from_tally(
     controls = {"input_movement": None, "output_movement": None}
     control_error = chart_error
     try:
-        from datetime import timedelta
-        from app.services.linked_tally import num
         tax_ledgers = [row["name"] for row in chart if row.get("category") == "tax"
             and "vat" in row["name"].casefold()]
         configured = (client.tally_setup or {}).get("vat_control_ledgers") or []
@@ -872,18 +870,10 @@ async def analyze_vat_from_tally(
             if not matches:
                 matches = [name for name in tax_ledgers if "output" in name.casefold() or "payable" in name.casefold()]
             output_ledger = matches[0] if len(matches) == 1 else None
-        first_day = TallyGateway(client, client.tally_company, period.period_start - timedelta(days=1), period.period_start - timedelta(days=1))
-        last_day = TallyGateway(client, client.tally_company, period.period_end, period.period_end)
-        for role, name in (("input", input_ledger), ("output", output_ledger)):
-            if not name:
-                continue
-            before_node = await first_day.object("Ledger", name, ["Name", "ClosingBalance"])
-            after_node = await last_day.object("Ledger", name, ["Name", "ClosingBalance"])
-            before_raw, after_raw = before_node.findtext("CLOSINGBALANCE"), after_node.findtext("CLOSINGBALANCE")
-            if before_raw is None or after_raw is None:
-                continue
-            movement = num(after_raw) - num(before_raw)
-            controls[f"{role}_movement"] = float(-movement if role == "input" else movement)
+        if input_ledger and output_ledger:
+            movements = tally_control_movements(live, input_ledger, output_ledger)
+            controls["input_movement"] = float(movements["input"])
+            controls["output_movement"] = float(movements["output"])
         control_error = None
     except Exception as exc:
         control_error = str(exc)
