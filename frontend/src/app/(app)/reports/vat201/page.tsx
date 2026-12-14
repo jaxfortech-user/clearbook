@@ -75,55 +75,55 @@ export default function Vat201Page() {
 
   const inputStyle = {
     height: "34px", padding: "0 10px", borderRadius: "7px",
-    border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a",
+    border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952",
     background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)",
   };
 
   const sectionColor: Record<string, string> = {
-    Output: "#5266eb",
+    Output: "#2f52c4",
     Input: "#059669",
     Net: "#b45309",
   };
   const setupMissing = report?.blocking_issues.some(issue => issue.startsWith("Prepare the complete return")) ?? false;
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title="VAT Form 201"
         subtitle="Live Tally values · Clearbook stores reviewed box classifications"
         actions={
-          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
+          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
             <RefreshCw size={12} /> Refresh
           </button>
         }
       />
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
         {/* Controls */}
-        <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
+        <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
+            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
             <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>From</label>
+            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>From</label>
             <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} style={inputStyle} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>To</label>
+            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>To</label>
             <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} style={inputStyle} />
           </div>
-          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
             Load
           </button>
         </div>
 
         {loading && (
           <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
-            <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
-            <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Computing Form 201…</span>
+            <div style={{ width: "18px", height: "18px", border: "2px solid #e3e8f2", borderTopColor: "#2f52c4", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
+            <span style={{ fontSize: "13px", color: "#5a6b89" }}>Computing Form 201…</span>
           </div>
         )}
 
@@ -135,7 +135,7 @@ export default function Vat201Page() {
         )}
 
         {!loading && report && (
-          <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
+          <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
             <div style={{ padding: "16px 20px", background: setupMissing ? "#fff7ed" : "#fffbeb", borderBottom: "1px solid #fde68a", color: "#7c2d12", fontSize: "13px", lineHeight: 1.55 }}>
               <strong style={{ display: "block", fontSize: "15px", marginBottom: "4px" }}>
                 {setupMissing ? "This VAT return has not been set up yet" : report.ready_for_ca_review ? "Draft ready for CA review" : "This draft still needs review"}
@@ -154,12 +154,12 @@ export default function Vat201Page() {
               )}
             </div>
             {/* Header */}
-            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", borderBottom: "1px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
-                <span style={{ fontSize: "14px", fontWeight: 700, color: "#0a0a0a" }}>UAE VAT Return — Form 201</span>
-                <span style={{ marginLeft: "12px", fontSize: "12px", color: "#a3a3a3" }}>{report.period}</span>
+                <span style={{ fontSize: "14px", fontWeight: 700, color: "#192952" }}>UAE VAT Return — Form 201</span>
+                <span style={{ marginLeft: "12px", fontSize: "12px", color: "#5a6b89" }}>{report.period}</span>
               </div>
-              <div style={{ fontSize: "12px", color: "#a3a3a3" }}>
+              <div style={{ fontSize: "12px", color: "#5a6b89" }}>
                 Amounts in AED &nbsp;·&nbsp; {report.from_date} to {report.to_date}
               </div>
             </div>
@@ -173,10 +173,10 @@ export default function Vat201Page() {
             {/* Table */}
             <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
-                <tr style={{ background: "#fafafa", borderBottom: "1px solid #ebebeb" }}>
-                  <th style={{ padding: "9px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "60px" }}>Box</th>
-                  <th style={{ padding: "9px 16px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Description</th>
-                  <th style={{ padding: "9px 20px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "160px" }}>Amount (AED)</th>
+                <tr style={{ background: "#f3f5fa", borderBottom: "1px solid #e3e8f2" }}>
+                  <th style={{ padding: "9px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "60px" }}>Box</th>
+                  <th style={{ padding: "9px 16px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Description</th>
+                  <th style={{ padding: "9px 20px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "160px" }}>Amount (AED)</th>
                 </tr>
               </thead>
               <tbody>
@@ -187,19 +187,19 @@ export default function Vat201Page() {
                   return (
                     <tr key={box} style={{
                       borderBottom: "1px solid #f5f5f5",
-                      background: highlight ? "#fef9ec" : total ? "#fafafa" : "transparent",
+                      background: highlight ? "#fef9ec" : total ? "#f3f5fa" : "transparent",
                     }}
                       onMouseEnter={e => { if (!highlight) e.currentTarget.style.background = "#f9fafb"; }}
-                      onMouseLeave={e => { e.currentTarget.style.background = highlight ? "#fef9ec" : total ? "#fafafa" : "transparent"; }}>
+                      onMouseLeave={e => { e.currentTarget.style.background = highlight ? "#fef9ec" : total ? "#f3f5fa" : "transparent"; }}>
                       <td style={{ padding: "9px 20px" }}>
                         <span style={{ display: "inline-block", padding: "2px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 700, background: `${color}18`, color }}>
                           {box}
                         </span>
                       </td>
-                      <td style={{ padding: "9px 16px", fontSize: "13px", color: total || highlight ? "#0a0a0a" : "#525252", fontWeight: total || highlight ? 600 : 400 }}>
+                      <td style={{ padding: "9px 16px", fontSize: "13px", color: total || highlight ? "#192952" : "#525252", fontWeight: total || highlight ? 600 : 400 }}>
                         {label}
                       </td>
-                      <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: highlight ? 700 : total ? 600 : 400, color: val == null ? "#b45309" : highlight ? (val >= 0 ? "#b45309" : "#059669") : val === 0 ? "#c0c0c0" : "#0a0a0a" }}>
+                      <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: highlight ? 700 : total ? 600 : 400, color: val == null ? "#b45309" : highlight ? (val >= 0 ? "#b45309" : "#059669") : val === 0 ? "#c0c0c0" : "#192952" }}>
                         {val == null ? "Not calculated" : val === 0 ? "—" : fmt(val)}
                       </td>
                     </tr>
@@ -208,7 +208,7 @@ export default function Vat201Page() {
               </tbody>
             </table></div>
 
-            <div style={{ padding: "14px 20px", borderTop: "1px solid #ebebeb" }}>
+            <div style={{ padding: "14px 20px", borderTop: "1px solid #e3e8f2" }}>
               <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "8px" }}>Source vouchers and documents ({report.source_vouchers.length})</div>
               <div style={{ maxHeight: "260px", overflow: "auto" }}>
                 <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -217,7 +217,7 @@ export default function Vat201Page() {
                     <td style={{ padding: "7px 4px" }}>{v.date ?? "—"}</td>
                     <td style={{ padding: "7px 4px" }}>{v.voucher_type} · {v.voucher_number || v.tally_voucher_id || v.voucher_id.slice(0, 8)}</td>
                     <td style={{ padding: "7px 4px" }}>{v.party || "—"}</td>
-                    <td style={{ padding: "7px 4px" }}>{v.document_id ? <a href={`/documents/${v.document_id}`} style={{ color: "#5266eb", textDecoration: "underline" }}>{v.document_name || "Open source document"}</a> : "No source document linked"}</td>
+                    <td style={{ padding: "7px 4px" }}>{v.document_id ? <a href={`/documents/${v.document_id}`} style={{ color: "#2f52c4", textDecoration: "underline" }}>{v.document_name || "Open source document"}</a> : "No source document linked"}</td>
                     <td style={{ padding: "7px 4px", textAlign: "right", fontFamily: "monospace" }}>{fmt(v.amount)}</td>
                     <td style={{ padding: "7px 4px", color: v.tally_verified_at ? "#047857" : "#b91c1c" }}>{v.tally_verified_at ? "Verified" : "Unverified"}</td>
                   </tr>)}</tbody>
@@ -227,8 +227,8 @@ export default function Vat201Page() {
             </div>
 
             {/* Net payable highlight */}
-            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", background: report.boxes["14"] == null ? "#fffbeb" : report.boxes["14"] >= 0 ? "#fef9ec" : "#f0fdf4", borderTop: "2px solid #ebebeb", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0a0a0a" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", background: report.boxes["14"] == null ? "#fffbeb" : report.boxes["14"] >= 0 ? "#fef9ec" : "#f0fdf4", borderTop: "2px solid #e3e8f2", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: "14px", fontWeight: 700, color: "#192952" }}>
                 Net VAT {report.boxes["14"] == null ? "position" : report.boxes["14"] >= 0 ? "Payable" : "Refundable"} to FTA
               </span>
               <span style={{ fontSize: "20px", fontWeight: 700, fontFamily: "monospace", color: (report.boxes["14"] ?? 0) >= 0 ? "#b45309" : "#059669" }}>

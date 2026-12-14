@@ -29,7 +29,7 @@ type NewKey = { id: string; name: string; api_key: string; config_template: Reco
 const STATUS: Record<string, { color: string; label: string }> = {
   connected:    { color: "#059669", label: "Online" },
   tally_offline:{ color: "#f59e0b", label: "Connector running, Tally closed" },
-  offline:      { color: "#a3a3a3", label: "Offline" },
+  offline:      { color: "#5a6b89", label: "Offline" },
 };
 
 function authHeaders(): HeadersInit {
@@ -62,7 +62,7 @@ const btn = (primary?: boolean, danger?: boolean) => ({
   height: "34px", padding: "0 14px", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600,
   fontFamily: "var(--font-family-sans)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px",
   border: primary ? "none" : `1px solid ${danger ? "#fca5a5" : "#e0e0e0"}`,
-  background: primary ? "#5266eb" : "#ffffff",
+  background: primary ? "#2f52c4" : "#ffffff",
   color: primary ? "#ffffff" : danger ? "#dc2626" : "#525252",
 });
 
@@ -214,18 +214,18 @@ export default function ConnectorsPage() {
   const unassignedCount = listing?.unassigned_clients.length ?? 0;
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar title="Settings" subtitle="Tally PCs" />
 
-      <div style={{ padding: "24px 28px", maxWidth: "820px", display: "flex", flexDirection: "column", gap: "20px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", maxWidth: "820px", display: "flex", flexDirection: "column", gap: "20px" }}>
 
         {/* Intro */}
-        <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "18px 22px", display: "flex", gap: "14px", alignItems: "flex-start" }}>
-          <div style={{ width: "40px", height: "40px", background: "#eef0fd", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-            <Plug size={18} color="#5266eb" />
+        <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "18px 22px", display: "flex", gap: "14px", alignItems: "flex-start" }}>
+          <div style={{ width: "40px", height: "40px", background: "#eaf0fb", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+            <Plug size={18} color="#2f52c4" />
           </div>
           <div style={{ flex: 1 }}>
-            <p style={{ fontSize: "14px", fontWeight: 650, color: "#0a0a0a", margin: 0 }}>Tally PCs</p>
+            <p style={{ fontSize: "14px", fontWeight: 650, color: "#192952", margin: 0 }}>Tally PCs</p>
             <p style={{ fontSize: "12.5px", color: "#737373", margin: "4px 0 0", lineHeight: 1.5 }}>
               Add one entry per Tally machine. Install <strong>ClearbookConnector.exe</strong> on that machine,
               paste its key once, then tick the clients whose books are in that Tally.
@@ -282,7 +282,7 @@ export default function ConnectorsPage() {
         )}
 
         {/* Add PC */}
-        <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", gap: "10px", alignItems: "center" }}>
+        <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", gap: "10px", alignItems: "center" }}>
           <input
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -297,7 +297,7 @@ export default function ConnectorsPage() {
 
         {/* Connector list */}
         {loading && !listing ? (
-          <div style={{ color: "#a3a3a3", fontSize: "12.5px", display: "flex", gap: "8px", alignItems: "center" }}><Loader2 size={13} /> Loading…</div>
+          <div style={{ color: "#5a6b89", fontSize: "12.5px", display: "flex", gap: "8px", alignItems: "center" }}><Loader2 size={13} /> Loading…</div>
         ) : listing && listing.connectors.length === 0 ? (
           <div style={{ background: "#fff", border: "1px dashed #d4d4d4", borderRadius: "12px", padding: "28px", textAlign: "center", color: "#737373", fontSize: "13px" }}>
             No Tally PCs yet. Add the first one above.
@@ -307,15 +307,15 @@ export default function ConnectorsPage() {
             const st = STATUS[c.status] ?? STATUS.offline;
             const isEditing = editing === c.id;
             return (
-              <div key={c.id} style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-                <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", borderBottom: "1px solid #ebebeb" }}>
-                  <Monitor size={16} color="#5266eb" />
+              <div key={c.id} style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+                <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", borderBottom: "1px solid #e3e8f2" }}>
+                  <Monitor size={16} color="#2f52c4" />
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "13.5px", fontWeight: 650, color: "#0a0a0a" }}>{c.name}</div>
+                    <div style={{ fontSize: "13.5px", fontWeight: 650, color: "#192952" }}>{c.name}</div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: st.color, marginTop: "2px" }}>
                       <span style={{ width: 6, height: 6, borderRadius: "50%", background: st.color }} />
                       {st.label}
-                      <span style={{ color: "#a3a3a3" }}>· last seen {timeAgo(c.last_seen_at)}</span>
+                      <span style={{ color: "#5a6b89" }}>· last seen {timeAgo(c.last_seen_at)}</span>
                     </div>
                   </div>
                   <span style={{ fontSize: "12px", color: "#525252" }}>{c.clients.length} client{c.clients.length === 1 ? "" : "s"}</span>
@@ -341,7 +341,7 @@ export default function ConnectorsPage() {
                   <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                     <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
                       <div style={{ flex: 1, position: "relative" }}>
-                        <Search size={13} color="#a3a3a3" style={{ position: "absolute", left: 10, top: 11 }} />
+                        <Search size={13} color="#5a6b89" style={{ position: "absolute", left: 10, top: 11 }} />
                         <input
                           value={search}
                           onChange={(e) => setSearch(e.target.value)}
@@ -352,8 +352,8 @@ export default function ConnectorsPage() {
                       <button onClick={() => setPicked(new Set(listing.all_clients.map((x) => x.id)))} style={btn()}>Select all</button>
                       <button onClick={() => setPicked(new Set())} style={btn()}>Clear</button>
                     </div>
-                    <div style={{ maxHeight: "320px", overflowY: "auto", border: "1px solid #ebebeb", borderRadius: "8px" }}>
-                      {filteredClients.length === 0 && <div style={{ padding: "14px", fontSize: "12.5px", color: "#a3a3a3" }}>No clients match.</div>}
+                    <div style={{ maxHeight: "320px", overflowY: "auto", border: "1px solid #e3e8f2", borderRadius: "8px" }}>
+                      {filteredClients.length === 0 && <div style={{ padding: "14px", fontSize: "12.5px", color: "#5a6b89" }}>No clients match.</div>}
                       {filteredClients.map((cl) => {
                         const onOther = cl.connector_id && cl.connector_id !== c.id;
                         const otherName = onOther ? listing.connectors.find((x) => x.id === cl.connector_id)?.name : null;
@@ -369,8 +369,8 @@ export default function ConnectorsPage() {
                                 setPicked(next);
                               }}
                             />
-                            <span style={{ flex: 1, color: "#0a0a0a" }}>{cl.name}</span>
-                            {onOther && <span style={{ fontSize: "11px", color: "#a3a3a3" }}>on {otherName}</span>}
+                            <span style={{ flex: 1, color: "#192952" }}>{cl.name}</span>
+                            {onOther && <span style={{ fontSize: "11px", color: "#5a6b89" }}>on {otherName}</span>}
                             {!cl.connector_id && <span style={{ fontSize: "11px", color: "#d97706" }}>unassigned</span>}
                           </label>
                         );
@@ -393,7 +393,7 @@ export default function ConnectorsPage() {
         )}
 
         {/* Help */}
-        <div style={{ background: "#fafafa", border: "1px solid #ebebeb", borderRadius: "10px", padding: "14px 18px" }}>
+        <div style={{ background: "#f3f5fa", border: "1px solid #e3e8f2", borderRadius: "10px", padding: "14px 18px" }}>
           <p style={{ fontSize: "12px", fontWeight: 600, color: "#525252", margin: "0 0 6px" }}>Before you start on each Tally PC</p>
           <ol style={{ margin: 0, paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#737373" }}>
             <li>Open Tally and the company for the clients on this PC.</li>

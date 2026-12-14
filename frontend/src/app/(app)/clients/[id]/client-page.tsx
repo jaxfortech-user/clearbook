@@ -50,8 +50,8 @@ const voucherStatusVariant: Record<string, "success" | "warning" | "danger" | "d
 function InfoRow({ label, value, mono }: { label: string; value?: string; mono?: boolean }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-      <span style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
-      <span style={{ fontSize: "13px", color: value ? "#0a0a0a" : "#d4d4d4", fontFamily: mono ? "monospace" : undefined }}>
+      <span style={{ fontSize: "11px", color: "#5a6b89", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
+      <span style={{ fontSize: "13px", color: value ? "#192952" : "#d4d4d4", fontFamily: mono ? "monospace" : undefined }}>
         {value || "—"}
       </span>
     </div>
@@ -398,8 +398,8 @@ function ClientDetailInner() {
 
   if (loading) {
     return (
-      <div style={{ minHeight: "100vh", background: "#fafafa", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <Loader2 size={20} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} />
+      <div style={{ minHeight: "100vh", background: "#f3f5fa", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <Loader2 size={20} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
         <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
       </div>
     );
@@ -407,9 +407,9 @@ function ClientDetailInner() {
 
   if (clientError) {
     return (
-      <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+      <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
         <Topbar title="Client Detail" />
-        <div style={{ padding: "24px 28px" }}>
+        <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)" }}>
           <button onClick={() => router.back()} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", color: "#525252", background: "none", border: "none", cursor: "pointer", padding: 0, marginBottom: "16px" }}>
             <ArrowLeft size={14} /> Back to Clients
           </button>
@@ -420,7 +420,7 @@ function ClientDetailInner() {
   }
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title={client?.name ?? "Client Detail"}
         subtitle={client?.trn ? `TRN: ${client.trn}` : undefined}
@@ -441,7 +441,7 @@ function ClientDetailInner() {
           <button
             onClick={() => router.push("/clients")}
             style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", color: "#525252", background: "none", border: "none", cursor: "pointer", padding: 0 }}
-            onMouseEnter={e => (e.currentTarget.style.color = "#0a0a0a")}
+            onMouseEnter={e => (e.currentTarget.style.color = "#192952")}
             onMouseLeave={e => (e.currentTarget.style.color = "#525252")}
           >
             <ArrowLeft size={14} /> Back to Clients
@@ -449,9 +449,9 @@ function ClientDetailInner() {
           {client && (
             <button
               onClick={() => setShowDeleteConfirm(true)}
-              style={{ display: "flex", alignItems: "center", gap: "6px", height: "30px", padding: "0 12px", background: "none", border: "1px solid #ebebeb", borderRadius: "7px", fontSize: "12px", color: "#a3a3a3", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
+              style={{ display: "flex", alignItems: "center", gap: "6px", height: "30px", padding: "0 12px", background: "none", border: "1px solid #e3e8f2", borderRadius: "7px", fontSize: "12px", color: "#5a6b89", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
               onMouseEnter={e => { e.currentTarget.style.background = "#fef2f2"; e.currentTarget.style.borderColor = "#fca5a5"; e.currentTarget.style.color = "#dc2626"; }}
-              onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#ebebeb"; e.currentTarget.style.color = "#a3a3a3"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#e3e8f2"; e.currentTarget.style.color = "#5a6b89"; }}
             >
               <Trash2 size={12} /> Delete Company
             </button>
@@ -468,7 +468,7 @@ function ClientDetailInner() {
                 display: "flex", alignItems: "center", gap: "5px",
                 padding: "6px 14px", borderRadius: "7px", border: "none", cursor: "pointer",
                 fontSize: "12.5px", fontWeight: tab === t.key ? 600 : 400,
-                color: tab === t.key ? "#0a0a0a" : "#737373",
+                color: tab === t.key ? "#192952" : "#737373",
                 background: tab === t.key ? "#ffffff" : "transparent",
                 boxShadow: tab === t.key ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
                 transition: "all 0.15s",
@@ -485,12 +485,12 @@ function ClientDetailInner() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "16px" }}>
 
             {/* Company Info */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", paddingBottom: "12px", borderBottom: "1px solid #ebebeb" }}>
-                <div style={{ width: "32px", height: "32px", borderRadius: "8px", background: "#eef0fd", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <Building2 size={16} color="#5266eb" />
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", paddingBottom: "12px", borderBottom: "1px solid #e3e8f2" }}>
+                <div style={{ width: "32px", height: "32px", borderRadius: "8px", background: "#eaf0fb", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <Building2 size={16} color="#2f52c4" />
                 </div>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Company Information</span>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Company Information</span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "16px" }}>
                 <InfoRow label="Legal Name" value={client.name} />
@@ -505,12 +505,12 @@ function ClientDetailInner() {
             </div>
 
             {/* Contact Info */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", paddingBottom: "12px", borderBottom: "1px solid #ebebeb" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", paddingBottom: "12px", borderBottom: "1px solid #e3e8f2" }}>
                 <div style={{ width: "32px", height: "32px", borderRadius: "8px", background: "#f0fdf4", display: "flex", alignItems: "center", justifyContent: "center" }}>
                   <Mail size={16} color="#059669" />
                 </div>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Contact Details</span>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Contact Details</span>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -518,8 +518,8 @@ function ClientDetailInner() {
                     <Mail size={13} color="#737373" />
                   </div>
                   <div>
-                    <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Email</p>
-                    <p style={{ fontSize: "13px", color: client.email ? "#0a0a0a" : "#d4d4d4" }}>{client.email || "—"}</p>
+                    <p style={{ fontSize: "11px", color: "#5a6b89", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Email</p>
+                    <p style={{ fontSize: "13px", color: client.email ? "#192952" : "#d4d4d4" }}>{client.email || "—"}</p>
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -527,8 +527,8 @@ function ClientDetailInner() {
                     <Phone size={13} color="#737373" />
                   </div>
                   <div>
-                    <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Phone</p>
-                    <p style={{ fontSize: "13px", color: client.phone ? "#0a0a0a" : "#d4d4d4" }}>{client.phone || "—"}</p>
+                    <p style={{ fontSize: "11px", color: "#5a6b89", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Phone</p>
+                    <p style={{ fontSize: "13px", color: client.phone ? "#192952" : "#d4d4d4" }}>{client.phone || "—"}</p>
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -536,8 +536,8 @@ function ClientDetailInner() {
                     <MapPin size={13} color="#737373" />
                   </div>
                   <div>
-                    <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Address</p>
-                    <p style={{ fontSize: "13px", color: client.address ? "#0a0a0a" : "#d4d4d4" }}>{client.address || "—"}</p>
+                    <p style={{ fontSize: "11px", color: "#5a6b89", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Address</p>
+                    <p style={{ fontSize: "13px", color: client.address ? "#192952" : "#d4d4d4" }}>{client.address || "—"}</p>
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -545,8 +545,8 @@ function ClientDetailInner() {
                     <Calendar size={13} color="#737373" />
                   </div>
                   <div>
-                    <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Contact Person</p>
-                    <p style={{ fontSize: "13px", color: client.contactPerson ? "#0a0a0a" : "#d4d4d4" }}>{client.contactPerson || "—"}</p>
+                    <p style={{ fontSize: "11px", color: "#5a6b89", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>Contact Person</p>
+                    <p style={{ fontSize: "13px", color: client.contactPerson ? "#192952" : "#d4d4d4" }}>{client.contactPerson || "—"}</p>
                   </div>
                 </div>
               </div>
@@ -555,12 +555,12 @@ function ClientDetailInner() {
             {/* Stats row */}
             <div style={{ gridColumn: "span 2", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "12px" }}>
               {[
-                { label: "Total Documents", value: client.docs?.toString() ?? "0", color: "#5266eb", bg: "#eef0fd" },
+                { label: "Total Documents", value: client.docs?.toString() ?? "0", color: "#2f52c4", bg: "#eaf0fb" },
                 { label: "Pending Vouchers", value: "—", color: "#b45309", bg: "#fef3c7" },
                 { label: "VAT Status", value: "Up to date", color: "#059669", bg: "#f0fdf4" },
               ].map(stat => (
-                <div key={stat.label} style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px" }}>
-                  <p style={{ fontSize: "11px", color: "#a3a3a3", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "6px" }}>{stat.label}</p>
+                <div key={stat.label} style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px" }}>
+                  <p style={{ fontSize: "11px", color: "#5a6b89", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "6px" }}>{stat.label}</p>
                   <p style={{ fontSize: "22px", fontWeight: 700, color: stat.color }}>{stat.value}</p>
                 </div>
               ))}
@@ -570,15 +570,15 @@ function ClientDetailInner() {
 
         {/* ── DOCUMENTS TAB ── */}
         {tab === "documents" && (
-          <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Documents</span>
+          <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Documents</span>
               <Button size="sm">Upload Document</Button>
             </div>
 
             {docsLoading && (
               <div style={{ padding: "40px", display: "flex", justifyContent: "center" }}>
-                <Loader2 size={18} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} />
+                <Loader2 size={18} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
                 <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
               </div>
             )}
@@ -592,16 +592,16 @@ function ClientDetailInner() {
             {!docsLoading && !docsError && documents.length === 0 && (
               <div style={{ padding: "48px 20px", textAlign: "center" }}>
                 <FileText size={32} color="#d4d4d4" style={{ margin: "0 auto 10px" }} />
-                <p style={{ fontSize: "13px", color: "#a3a3a3" }}>No documents uploaded for this client yet.</p>
+                <p style={{ fontSize: "13px", color: "#5a6b89" }}>No documents uploaded for this client yet.</p>
               </div>
             )}
 
             {!docsLoading && !docsError && documents.length > 0 && (
               <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
-                  <tr style={{ borderBottom: "1px solid #ebebeb" }}>
+                  <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                     {["Document", "Type", "AI Confidence", "Status", "Uploaded", ""].map(h => (
-                      <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
+                      <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -609,14 +609,14 @@ function ClientDetailInner() {
                   {documents.map((doc, i) => (
                     <tr key={doc.id}
                       onClick={() => router.push(`/documents/${doc.id}`)}
-                      style={{ borderBottom: i < documents.length - 1 ? "1px solid #ebebeb" : "none", cursor: "pointer" }}
-                      onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
+                      style={{ borderBottom: i < documents.length - 1 ? "1px solid #e3e8f2" : "none", cursor: "pointer" }}
+                      onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
                       onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
                     >
                       <td style={{ padding: "12px 20px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <FileText size={14} color="#a3a3a3" />
-                          <span style={{ fontSize: "13px", fontWeight: 500, color: "#0a0a0a", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{doc.file_name ?? doc.name ?? "—"}</span>
+                          <FileText size={14} color="#5a6b89" />
+                          <span style={{ fontSize: "13px", fontWeight: 500, color: "#192952", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{doc.file_name ?? doc.name ?? "—"}</span>
                         </div>
                       </td>
                       <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>{doc.document_type ?? doc.type ?? "—"}</td>
@@ -626,15 +626,15 @@ function ClientDetailInner() {
                             <div style={{ width: "56px", height: "5px", borderRadius: "9999px", background: "#f0f0f0" }}>
                               <div style={{ width: `${doc.confidence_score ?? doc.confidence}%`, height: "100%", borderRadius: "9999px", background: "#059669" }} />
                             </div>
-                            <span style={{ fontSize: "11px", color: "#a3a3a3" }}>{doc.confidence_score ?? doc.confidence}%</span>
+                            <span style={{ fontSize: "11px", color: "#5a6b89" }}>{doc.confidence_score ?? doc.confidence}%</span>
                           </div>
-                        ) : <span style={{ fontSize: "12px", color: "#a3a3a3" }}>—</span>}
+                        ) : <span style={{ fontSize: "12px", color: "#5a6b89" }}>—</span>}
                       </td>
                       <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}><Badge variant={docStatusVariant[doc.status] ?? "default"}>{doc.status}</Badge></td>
-                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#a3a3a3", whiteSpace: "nowrap" }}>
+                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#5a6b89", whiteSpace: "nowrap" }}>
                         {doc.created_at ? new Date(doc.created_at).toLocaleDateString("en-AE", { day: "numeric", month: "short", year: "numeric" }) : doc.uploaded ?? "—"}
                       </td>
-                      <td style={{ padding: "12px 24px 12px 20px", textAlign: "right", fontSize: "12px", color: "#5266eb", fontWeight: 500 }}>View →</td>
+                      <td style={{ padding: "12px 24px 12px 20px", textAlign: "right", fontSize: "12px", color: "#2f52c4", fontWeight: 500 }}>View →</td>
                     </tr>
                   ))}
                 </tbody>
@@ -645,15 +645,15 @@ function ClientDetailInner() {
 
         {/* ── VOUCHERS TAB ── */}
         {tab === "vouchers" && (
-          <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Vouchers</span>
+          <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Vouchers</span>
               <Button size="sm">+ New Voucher</Button>
             </div>
 
             {vouchersLoading && (
               <div style={{ padding: "40px", display: "flex", justifyContent: "center" }}>
-                <Loader2 size={18} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} />
+                <Loader2 size={18} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
                 <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
               </div>
             )}
@@ -667,16 +667,16 @@ function ClientDetailInner() {
             {!vouchersLoading && !vouchersError && vouchers.length === 0 && (
               <div style={{ padding: "48px 20px", textAlign: "center" }}>
                 <Receipt size={32} color="#d4d4d4" style={{ margin: "0 auto 10px" }} />
-                <p style={{ fontSize: "13px", color: "#a3a3a3" }}>No vouchers for this client yet.</p>
+                <p style={{ fontSize: "13px", color: "#5a6b89" }}>No vouchers for this client yet.</p>
               </div>
             )}
 
             {!vouchersLoading && !vouchersError && vouchers.length > 0 && (
               <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
-                  <tr style={{ borderBottom: "1px solid #ebebeb" }}>
+                  <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                     {["ID", "Description", "Amount", "Type", "Status", ""].map(h => (
-                      <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
+                      <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -684,13 +684,13 @@ function ClientDetailInner() {
                   {vouchers.map((v, i) => (
                     <tr key={v.id}
                       onClick={() => router.push(`/vouchers/${v.id}`)}
-                      style={{ borderBottom: i < vouchers.length - 1 ? "1px solid #ebebeb" : "none", cursor: "pointer" }}
-                      onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
+                      style={{ borderBottom: i < vouchers.length - 1 ? "1px solid #e3e8f2" : "none", cursor: "pointer" }}
+                      onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
                       onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
                     >
-                      <td style={{ padding: "12px 20px", fontSize: "11px", fontFamily: "monospace", color: "#a3a3a3", whiteSpace: "nowrap" }}>{v.id}</td>
+                      <td style={{ padding: "12px 20px", fontSize: "11px", fontFamily: "monospace", color: "#5a6b89", whiteSpace: "nowrap" }}>{v.id}</td>
                       <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.description}</td>
-                      <td style={{ padding: "12px 20px", fontSize: "13px", fontWeight: 600, color: "#0a0a0a", whiteSpace: "nowrap" }}>{v.amount}</td>
+                      <td style={{ padding: "12px 20px", fontSize: "13px", fontWeight: 600, color: "#192952", whiteSpace: "nowrap" }}>{v.amount}</td>
                       <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
                         <Badge variant={v.type === "Income" ? "accent" : "default"}>{v.type}</Badge>
                       </td>
@@ -700,7 +700,7 @@ function ClientDetailInner() {
                       <td style={{ padding: "12px 24px 12px 20px", textAlign: "right" }}>
                         {v.status === "pending"
                           ? <Button size="sm" onClick={e => { e.stopPropagation(); handleApprove(v.id); }}>Approve</Button>
-                          : <span style={{ fontSize: "12px", color: "#5266eb", fontWeight: 500 }}>View →</span>
+                          : <span style={{ fontSize: "12px", color: "#2f52c4", fontWeight: 500 }}>View →</span>
                         }
                       </td>
                     </tr>
@@ -716,35 +716,35 @@ function ClientDetailInner() {
 
             <CompanyTallySetup clientId={String(id)} />
             {/* Status banner */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px" }}>
               <div style={{ width: "36px", height: "36px", borderRadius: "9px", background: client?.tally_connected ? "#d1fae5" : "#f5f5f5", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                 {client?.tally_connected
                   ? <Wifi size={16} color="#059669" />
-                  : <WifiOff size={16} color="#a3a3a3" />}
+                  : <WifiOff size={16} color="#5a6b89" />}
               </div>
               <div>
-                <p style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", margin: 0 }}>
+                <p style={{ fontSize: "13px", fontWeight: 600, color: "#192952", margin: 0 }}>
                   {client?.tally_connected ? `Verified setup — ${client.tally_company}` : "Not connected to Tally"}
                 </p>
-                <p style={{ fontSize: "12px", color: "#a3a3a3", margin: "2px 0 0" }}>
+                <p style={{ fontSize: "12px", color: "#5a6b89", margin: "2px 0 0" }}>
                   {client?.tally_connected
                     ? `${client.tally_host || "localhost"}:${client.tally_port || 9000}`
                     : "Map this client to a Tally company to enable voucher posting."}
                 </p>
               </div>
               {client?.tally_last_sync && (
-                <span style={{ marginLeft: "auto", fontSize: "11px", color: "#a3a3a3" }}>
+                <span style={{ marginLeft: "auto", fontSize: "11px", color: "#5a6b89" }}>
                   Last sync: {new Date(client.tally_last_sync).toLocaleDateString("en-AE")}
                 </span>
               )}
             </div>
 
             {/* Connector Credentials */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-              <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Connector Credentials</span>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Connector Credentials</span>
                 <a href={`/settings/tally?clientId=${id}`}
-                  style={{ fontSize: "12px", color: "#5266eb", fontWeight: 500, textDecoration: "none" }}
+                  style={{ fontSize: "12px", color: "#2f52c4", fontWeight: 500, textDecoration: "none" }}
                   onMouseEnter={e => (e.currentTarget.style.textDecoration = "underline")}
                   onMouseLeave={e => (e.currentTarget.style.textDecoration = "none")}
                 >
@@ -768,16 +768,16 @@ function ClientDetailInner() {
                     </button>
                   </div>
                 </div>
-                <p style={{ fontSize: "11.5px", color: "#a3a3a3", margin: 0 }}>
+                <p style={{ fontSize: "11.5px", color: "#5a6b89", margin: 0 }}>
                   Click <strong>Manage →</strong> above to generate or view the API Key.
                 </p>
               </div>
             </div>
 
             {/* Config form */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-              <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Tally Connection</span>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+              <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2" }}>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Tally Connection</span>
               </div>
               <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
 
@@ -787,27 +787,27 @@ function ClientDetailInner() {
                   </label>
                   <input value={tallyCompany} onChange={e => setTallyCompany(e.target.value)}
                     placeholder="e.g. ABC Trading LLC"
-                    style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
-                    onFocus={e => (e.target.style.borderColor = "#5266eb")}
+                    style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
+                    onFocus={e => (e.target.style.borderColor = "#2f52c4")}
                     onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                   />
-                  <p style={{ fontSize: "11px", color: "#a3a3a3", margin: 0 }}>Must match the company name exactly as it appears in Tally</p>
+                  <p style={{ fontSize: "11px", color: "#5a6b89", margin: 0 }}>Must match the company name exactly as it appears in Tally</p>
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
                     <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Host</label>
                     <input value={tallyHost} onChange={e => setTallyHost(e.target.value)} placeholder="localhost"
-                      style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
-                      onFocus={e => (e.target.style.borderColor = "#5266eb")}
+                      style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
+                      onFocus={e => (e.target.style.borderColor = "#2f52c4")}
                       onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                     />
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
                     <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Port</label>
                     <input type="number" value={tallyPort} onChange={e => setTallyPort(e.target.value)} placeholder="9000"
-                      style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", fontFamily: "monospace", color: "#0a0a0a", background: "#fff", outline: "none" }}
-                      onFocus={e => (e.target.style.borderColor = "#5266eb")}
+                      style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", fontFamily: "monospace", color: "#192952", background: "#fff", outline: "none" }}
+                      onFocus={e => (e.target.style.borderColor = "#2f52c4")}
                       onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                     />
                   </div>
@@ -827,7 +827,7 @@ function ClientDetailInner() {
                 )}
               </div>
 
-              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", padding: "12px 20px", borderTop: "1px solid #ebebeb" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", padding: "12px 20px", borderTop: "1px solid #e3e8f2" }}>
                 <button onClick={handleTestTally} disabled={tallyTesting}
                   style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: tallyTesting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
                   onMouseEnter={e => { if (!tallyTesting) e.currentTarget.style.background = "#f5f5f5"; }}
@@ -837,7 +837,7 @@ function ClientDetailInner() {
                   {tallyTesting ? "Testing…" : "Test Connection"}
                 </button>
                 <button type="button" onClick={handlePushMasters} disabled={mastersPushing}
-                  style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #5266eb", borderRadius: "7px", fontSize: "12.5px", color: "#5266eb", cursor: mastersPushing ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                  style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #2f52c4", borderRadius: "7px", fontSize: "12.5px", color: "#2f52c4", cursor: mastersPushing ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
                 >
                   {mastersPushing ? "Syncing..." : "Sync Masters"}
                 </button>
@@ -847,9 +847,9 @@ function ClientDetailInner() {
                   </span>
                 )}
                 <button onClick={handleSaveTally} disabled={tallySaving}
-                  style={{ height: "32px", padding: "0 16px", background: tallySaving ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: tallySaving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                  onMouseEnter={e => { if (!tallySaving) e.currentTarget.style.background = "#4254d4"; }}
-                  onMouseLeave={e => { if (!tallySaving) e.currentTarget.style.background = "#5266eb"; }}
+                  style={{ height: "32px", padding: "0 16px", background: tallySaving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: tallySaving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                  onMouseEnter={e => { if (!tallySaving) e.currentTarget.style.background = "#2444a8"; }}
+                  onMouseLeave={e => { if (!tallySaving) e.currentTarget.style.background = "#2f52c4"; }}
                 >
                   {tallySaving && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
                   {tallySaved && <CheckCircle size={12} />}
@@ -870,11 +870,11 @@ function ClientDetailInner() {
 
             {/* Header row */}
             <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Accounting Periods</span>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Accounting Periods</span>
               <button onClick={() => setShowNewPeriod(v => !v)}
-                style={{ display: "flex", alignItems: "center", gap: "5px", height: "30px", padding: "0 12px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-                onMouseEnter={e => e.currentTarget.style.background = "#4254d4"}
-                onMouseLeave={e => e.currentTarget.style.background = "#5266eb"}
+                style={{ display: "flex", alignItems: "center", gap: "5px", height: "30px", padding: "0 12px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
+                onMouseEnter={e => e.currentTarget.style.background = "#2444a8"}
+                onMouseLeave={e => e.currentTarget.style.background = "#2f52c4"}
               >
                 <Plus size={12} /> New Period
               </button>
@@ -882,7 +882,7 @@ function ClientDetailInner() {
 
             {/* New period form */}
             {showNewPeriod && (
-              <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "10px", padding: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "10px", padding: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "10px" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Period Start</label>
@@ -910,7 +910,7 @@ function ClientDetailInner() {
                     Cancel
                   </button>
                   <button onClick={handleCreatePeriod} disabled={newPeriodSaving || !newPeriodStart || !newPeriodEnd}
-                    style={{ height: "30px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)", opacity: (!newPeriodStart || !newPeriodEnd) ? 0.5 : 1 }}>
+                    style={{ height: "30px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)", opacity: (!newPeriodStart || !newPeriodEnd) ? 0.5 : 1 }}>
                     {newPeriodSaving ? "Creating…" : "Create Period"}
                   </button>
                 </div>
@@ -920,12 +920,12 @@ function ClientDetailInner() {
             {/* Periods list */}
             {periodsLoading && (
               <div style={{ display: "flex", justifyContent: "center", padding: "32px" }}>
-                <Loader2 size={18} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} />
+                <Loader2 size={18} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
               </div>
             )}
 
             {!periodsLoading && periods.length === 0 && (
-              <div style={{ textAlign: "center", padding: "40px", color: "#a3a3a3", fontSize: "13px" }}>
+              <div style={{ textAlign: "center", padding: "40px", color: "#5a6b89", fontSize: "13px" }}>
                 No periods yet. Click <strong>New Period</strong> to open the first month.
               </div>
             )}
@@ -935,8 +935,8 @@ function ClientDetailInner() {
               const done = period.checklist.filter(i => i.status === "COMPLETE").length;
               const pct = total ? Math.round((done / total) * 100) : 0;
               const isOpen = expandedPeriod === period.id;
-              const statusColor: Record<string, string> = { OPEN: "#f59e0b", CLOSED: "#059669", FILED: "#5266eb" };
-              const statusBg: Record<string, string> = { OPEN: "#fffbeb", CLOSED: "#d1fae5", FILED: "#eef0fd" };
+              const statusColor: Record<string, string> = { OPEN: "#f59e0b", CLOSED: "#059669", FILED: "#2f52c4" };
+              const statusBg: Record<string, string> = { OPEN: "#fffbeb", CLOSED: "#d1fae5", FILED: "#eaf0fb" };
               const phases = ["OPEN_MONTH", "TRANSACTION_ENTRY", "RECONCILIATION", "MONTH_END_ADJUSTMENTS", "CLOSE_AND_VERIFY", "FILING"];
               const phaseLabels: Record<string, string> = {
                 OPEN_MONTH: "Phase 1 — Open Month",
@@ -947,31 +947,31 @@ function ClientDetailInner() {
                 FILING: "Phase 6 — Filing",
               };
               return (
-                <div key={period.id} style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "10px", overflow: "hidden" }}>
+                <div key={period.id} style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "10px", overflow: "hidden" }}>
                   {/* Period header row */}
                   <div onClick={() => setExpandedPeriod(isOpen ? null : period.id)}
                     style={{ display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", cursor: "pointer" }}
-                    onMouseEnter={e => e.currentTarget.style.background = "#fafafa"}
+                    onMouseEnter={e => e.currentTarget.style.background = "#f3f5fa"}
                     onMouseLeave={e => e.currentTarget.style.background = "#ffffff"}
                   >
                     {isOpen ? <ChevronDown size={14} color="#737373" /> : <ChevronRight size={14} color="#737373" />}
                     <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>
+                      <div style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>
                         {period.label || `${period.period_start} → ${period.period_end}`}
                       </div>
-                      <div style={{ fontSize: "11.5px", color: "#a3a3a3", marginTop: "1px" }}>
+                      <div style={{ fontSize: "11.5px", color: "#5a6b89", marginTop: "1px" }}>
                         {period.period_start} – {period.period_end}
-                        {period.is_vat_period && <span style={{ marginLeft: "8px", color: "#5266eb", fontWeight: 600 }}>VAT</span>}
+                        {period.is_vat_period && <span style={{ marginLeft: "8px", color: "#2f52c4", fontWeight: 600 }}>VAT</span>}
                       </div>
                     </div>
                     {/* Progress bar */}
                     <div style={{ width: "80px" }}>
                       <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
-                        <span style={{ fontSize: "10.5px", color: "#a3a3a3" }}>{done}/{total}</span>
-                        <span style={{ fontSize: "10.5px", color: "#a3a3a3" }}>{pct}%</span>
+                        <span style={{ fontSize: "10.5px", color: "#5a6b89" }}>{done}/{total}</span>
+                        <span style={{ fontSize: "10.5px", color: "#5a6b89" }}>{pct}%</span>
                       </div>
                       <div style={{ height: "4px", background: "#f0f0f0", borderRadius: "2px" }}>
-                        <div style={{ width: `${pct}%`, height: "100%", background: "#5266eb", borderRadius: "2px", transition: "width 0.3s" }} />
+                        <div style={{ width: `${pct}%`, height: "100%", background: "#2f52c4", borderRadius: "2px", transition: "width 0.3s" }} />
                       </div>
                     </div>
                     {/* Status badge */}
@@ -982,7 +982,7 @@ function ClientDetailInner() {
 
                   {/* Expanded checklist */}
                   {isOpen && (
-                    <div style={{ borderTop: "1px solid #ebebeb" }}>
+                    <div style={{ borderTop: "1px solid #e3e8f2" }}>
                       {!period.is_vat_period && period.status === "OPEN" && (
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", padding: "12px 16px", background: "#f8faff", borderBottom: "1px solid #e4e9ff" }}>
                           <div>
@@ -999,7 +999,7 @@ function ClientDetailInner() {
                         if (items.length === 0) return null;
                         return (
                           <div key={phase}>
-                            <div style={{ padding: "8px 16px 4px", fontSize: "11px", fontWeight: 700, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.06em", background: "#fafafa", borderBottom: "1px solid #f0f0f0" }}>
+                            <div style={{ padding: "8px 16px 4px", fontSize: "11px", fontWeight: 700, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.06em", background: "#f3f5fa", borderBottom: "1px solid #f0f0f0" }}>
                               {phaseLabels[phase]}
                             </div>
                             {items.map(item => {
@@ -1012,20 +1012,20 @@ function ClientDetailInner() {
                                     style={{ marginTop: "1px", width: "14px", height: "14px", cursor: isNA ? "default" : "pointer", flexShrink: 0 }}
                                   />
                                   <div style={{ flex: 1 }}>
-                                    <div style={{ fontSize: "12.5px", color: isDone ? "#a3a3a3" : "#0a0a0a", textDecoration: isDone ? "line-through" : "none", fontWeight: 500 }}>
+                                    <div style={{ fontSize: "12.5px", color: isDone ? "#5a6b89" : "#192952", textDecoration: isDone ? "line-through" : "none", fontWeight: 500 }}>
                                       {item.step_number}. {item.title}
                                     </div>
                                     {item.description && (
-                                      <div style={{ fontSize: "11px", color: "#a3a3a3", marginTop: "2px" }}>{item.description}</div>
+                                      <div style={{ fontSize: "11px", color: "#5a6b89", marginTop: "2px" }}>{item.description}</div>
                                     )}
                                   </div>
                                   {isDone && item.completed_at && (
-                                    <span style={{ fontSize: "10.5px", color: "#a3a3a3", flexShrink: 0 }}>
+                                    <span style={{ fontSize: "10.5px", color: "#5a6b89", flexShrink: 0 }}>
                                       {new Date(item.completed_at).toLocaleDateString("en-AE")}
                                     </span>
                                   )}
                                   {period.status === "OPEN" && item.item_key !== "ca_signoff" && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" onClick={()=>void handleTickItem(period.id,item.item_key,item.status,true)}>Review applicability</Button>}
-                                  {isNA && <span style={{ fontSize: "10.5px", color: "#a3a3a3", flexShrink: 0 }}>N/A</span>}
+                                  {isNA && <span style={{ fontSize: "10.5px", color: "#5a6b89", flexShrink: 0 }}>N/A</span>}
                                 </div>
                               );
                             })}
@@ -1060,7 +1060,7 @@ function ClientDetailInner() {
                 <Trash2 size={16} color="#dc2626" />
               </div>
               <div>
-                <h3 style={{ fontSize: "14px", fontWeight: 650, color: "#0a0a0a", marginBottom: "4px" }}>Delete Company</h3>
+                <h3 style={{ fontSize: "14px", fontWeight: 650, color: "#192952", marginBottom: "4px" }}>Delete Company</h3>
                 <p style={{ fontSize: "13px", color: "#525252", lineHeight: 1.5 }}>
                   This will permanently delete <strong>{client.name}</strong> and all its documents and vouchers. This cannot be undone.
                 </p>
@@ -1070,12 +1070,12 @@ function ClientDetailInner() {
               <button
                 onClick={() => setShowDeleteConfirm(false)}
                 disabled={deleting}
-                style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #ebebeb", borderRadius: "7px", fontSize: "13px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
+                style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e3e8f2", borderRadius: "7px", fontSize: "13px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
               >Cancel</button>
               <button
                 onClick={handleDeleteClient}
                 disabled={deleting}
-                style={{ height: "32px", padding: "0 14px", background: deleting ? "#f5f5f5" : "#dc2626", color: deleting ? "#a3a3a3" : "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: deleting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                style={{ height: "32px", padding: "0 14px", background: deleting ? "#f5f5f5" : "#dc2626", color: deleting ? "#5a6b89" : "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: deleting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
               >
                 {deleting ? <><Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> Deleting…</> : "Delete Company"}
               </button>
@@ -1092,8 +1092,8 @@ function ClientDetailInner() {
 export default function ClientDetailPage() {
   return (
     <Suspense fallback={
-      <div style={{ minHeight: "100vh", background: "#fafafa", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <Loader2 size={20} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} />
+      <div style={{ minHeight: "100vh", background: "#f3f5fa", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <Loader2 size={20} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
         <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
       </div>
     }>

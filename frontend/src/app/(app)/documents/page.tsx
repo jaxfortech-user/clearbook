@@ -145,7 +145,7 @@ export default function DocumentsPage() {
   };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title="Documents"
         subtitle={loading ? "Loading…" : `${visibleDocuments.length} document${visibleDocuments.length !== 1 ? "s" : ""}`}
@@ -172,10 +172,10 @@ export default function DocumentsPage() {
         onChange={handleInputChange}
       />
 
-      <div style={{ padding: "24px clamp(12px, 2vw, 28px)", display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
 
         {/* Upload Zone */}
-        <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
 
           {/* Client Selector */}
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -183,17 +183,17 @@ export default function DocumentsPage() {
             <div style={{ position: "relative" }}>
               <button
                 onClick={() => setClientDropdownOpen(o => !o)}
-                style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 10px", maxWidth: "min(360px, calc(100vw - 48px))", border: "1px solid #ebebeb", borderRadius: "8px", background: "#fafafa", cursor: "pointer", fontSize: "12px", color: selectedClient ? "#0a0a0a" : "#a3a3a3", fontWeight: selectedClient ? 500 : 400 }}
+                style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 10px", maxWidth: "min(360px, calc(100vw - 48px))", border: "1px solid #e3e8f2", borderRadius: "8px", background: "#f3f5fa", cursor: "pointer", fontSize: "12px", color: selectedClient ? "#192952" : "#5a6b89", fontWeight: selectedClient ? 500 : 400 }}
               >
                 {selectedClient ? selectedClient.name : "Select client (optional)"}
-                <ChevronDown size={12} color="#a3a3a3" />
+                <ChevronDown size={12} color="#5a6b89" />
               </button>
               {clientDropdownOpen && (
-                <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, width: "min(300px, calc(100vw - 32px))", maxHeight: "min(320px, calc(100vh - 120px))", background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "10px", boxShadow: "0 4px 16px rgba(0,0,0,0.08)", zIndex: 50, overflowY: "auto", overflowX: "hidden" }}>
+                <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, width: "min(300px, calc(100vw - 32px))", maxHeight: "min(320px, calc(100vh - 120px))", background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "10px", boxShadow: "0 4px 16px rgba(0,0,0,0.08)", zIndex: 50, overflowY: "auto", overflowX: "hidden" }}>
                   <div
                     onClick={() => { setSelectedClientId(""); setClientDropdownOpen(false); }}
-                    style={{ padding: "9px 14px", fontSize: "12px", color: "#a3a3a3", cursor: "pointer", borderBottom: "1px solid #ebebeb" }}
-                    onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
+                    style={{ padding: "9px 14px", fontSize: "12px", color: "#5a6b89", cursor: "pointer", borderBottom: "1px solid #e3e8f2" }}
+                    onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
                     onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
                   >
                     No client
@@ -202,8 +202,8 @@ export default function DocumentsPage() {
                     <div
                       key={c.id}
                       onClick={() => { setSelectedClientId(c.id); setClientDropdownOpen(false); }}
-                      style={{ padding: "9px 14px", fontSize: "12px", color: "#0a0a0a", cursor: "pointer", fontWeight: c.id === selectedClientId ? 500 : 400, background: c.id === selectedClientId ? "#eef0fd" : "transparent" }}
-                      onMouseEnter={e => { if (c.id !== selectedClientId) e.currentTarget.style.background = "#fafafa"; }}
+                      style={{ padding: "9px 14px", fontSize: "12px", color: "#192952", cursor: "pointer", fontWeight: c.id === selectedClientId ? 500 : 400, background: c.id === selectedClientId ? "#eaf0fb" : "transparent" }}
+                      onMouseEnter={e => { if (c.id !== selectedClientId) e.currentTarget.style.background = "#f3f5fa"; }}
                       onMouseLeave={e => { if (c.id !== selectedClientId) e.currentTarget.style.background = "transparent"; }}
                     >
                       {c.name}
@@ -214,30 +214,27 @@ export default function DocumentsPage() {
             </div>
           </div>
 
-          {/* Drop Zone */}
-          <div
-            onDragOver={e => { e.preventDefault(); setDragging(true); }}
+          <button
+            type="button"
+            className="document-dropzone"
+            data-dragging={dragging}
+            onDragOver={event => { event.preventDefault(); setDragging(true); }}
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
-            style={{ border: `2px dashed ${dragging ? "#5266eb" : "#d4d4d4"}`, borderRadius: "10px", padding: "28px 24px", display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", cursor: "pointer", background: dragging ? "#eef0fd" : "#fafafa", transition: "all 0.15s" }}
-            onMouseEnter={e => { if (!dragging) (e.currentTarget.style.borderColor = "#a3a3a3"); }}
-            onMouseLeave={e => { if (!dragging) (e.currentTarget.style.borderColor = "#d4d4d4"); }}
           >
-            <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "#eef0fd", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <Upload size={16} color="#5266eb" />
-            </div>
-            <p style={{ fontSize: "13px", fontWeight: 500, color: "#0a0a0a", margin: 0 }}>Drop files here or click to browse</p>
-            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>PDF and images for extraction; Office and CSV files retained as evidence — up to 25 MB each</p>
-          </div>
+            <span className="document-dropzone-icon"><Upload size={19} aria-hidden /></span>
+            <strong>Drop files here or browse</strong>
+            <span className="document-dropzone-hint">PDF and images for extraction. Office and CSV files are kept as evidence. Up to 25 MB per file.</span>
+          </button>
 
           {/* Upload Progress Items */}
           {uploading.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
               {uploading.map(u => (
-                <div key={u.id} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 12px", background: u.error ? "#fef2f2" : "#fafafa", border: `1px solid ${u.error ? "#fecaca" : "#ebebeb"}`, borderRadius: "8px" }}>
-                  <FileText size={13} color={u.error ? "#ef4444" : "#a3a3a3"} style={{ flexShrink: 0 }} />
-                  <span style={{ fontSize: "12px", color: u.error ? "#ef4444" : "#0a0a0a", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <div key={u.id} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 12px", background: u.error ? "#fef2f2" : "#f3f5fa", border: `1px solid ${u.error ? "#fecaca" : "#e3e8f2"}`, borderRadius: "8px" }}>
+                  <FileText size={13} color={u.error ? "#ef4444" : "#5a6b89"} style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: "12px", color: u.error ? "#ef4444" : "#192952", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {u.name}
                   </span>
                   {u.error ? (
@@ -248,7 +245,7 @@ export default function DocumentsPage() {
                     <CheckCircle size={13} color="#059669" style={{ flexShrink: 0 }} />
                   ) : (
                     <div style={{ width: "80px", height: "4px", borderRadius: "9999px", background: "#e5e5e5", overflow: "hidden", flexShrink: 0 }}>
-                      <div style={{ width: `${u.progress}%`, height: "100%", borderRadius: "9999px", background: "#5266eb", transition: "width 0.4s ease" }} />
+                      <div style={{ width: `${u.progress}%`, height: "100%", borderRadius: "9999px", background: "#2f52c4", transition: "width 0.4s ease" }} />
                     </div>
                   )}
                 </div>
@@ -258,22 +255,22 @@ export default function DocumentsPage() {
         </div>
 
         {/* Documents Table */}
-        <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
-            <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>All Documents</span>
+        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
+            <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>All Documents</span>
             <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-              {archivedCount > 0 && <button type="button" onClick={() => setShowArchived(value => !value)} aria-pressed={showArchived} style={{ border: 0, background: "transparent", color: "#5266eb", cursor: "pointer", font: "inherit", fontSize: 12 }}>
+              {archivedCount > 0 && <button type="button" onClick={() => setShowArchived(value => !value)} aria-pressed={showArchived} style={{ border: 0, background: "transparent", color: "#2f52c4", cursor: "pointer", font: "inherit", fontSize: 12 }}>
                 {showArchived ? "Hide archived" : `Show archived (${archivedCount})`}
               </button>}
-              <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}><CheckCircle size={12} color="#059669" /> Verified</span>
-              <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#a3a3a3" }}><Clock size={12} color="#b45309" /> In Review</span>
+              <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#5a6b89" }}><CheckCircle size={12} color="#059669" /> Verified</span>
+              <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#5a6b89" }}><Clock size={12} color="#b45309" /> In Review</span>
             </div>
           </div>
 
           {loading ? (
             <div style={{ padding: "48px 20px", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
-              <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
-              <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Loading documents…</span>
+              <div style={{ width: "18px", height: "18px", border: "2px solid #e3e8f2", borderTopColor: "#2f52c4", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
+              <span style={{ fontSize: "13px", color: "#5a6b89" }}>Loading documents…</span>
             </div>
           ) : error ? (
             <div style={{ padding: "32px 20px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
@@ -285,15 +282,15 @@ export default function DocumentsPage() {
             <div style={{ padding: "48px 20px", display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
               <FileText size={28} color="#d4d4d4" />
               <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>{archivedCount > 0 && !showArchived ? "No active documents" : "No documents yet"}</p>
-              <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>{archivedCount > 0 && !showArchived ? "Archived documents are hidden. Show archived to view them." : "Upload your first document above to get started"}</p>
+              <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>{archivedCount > 0 && !showArchived ? "Archived documents are hidden. Show archived to view them." : "Upload your first document above to get started"}</p>
             </div>
           ) : (
             <div style={{ width: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
             <table className="action-table" style={{ width: "100%", minWidth: 900, borderCollapse: "collapse" }}>
               <thead>
-                <tr style={{ borderBottom: "1px solid #ebebeb" }}>
+                <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                   {cols.map(h => (
-                    <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
+                    <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -302,14 +299,14 @@ export default function DocumentsPage() {
                   <tr
                     key={doc.id}
                     onClick={() => router.push(`/documents/${doc.id}`)}
-                    style={{ borderBottom: i < visibleDocuments.length - 1 ? "1px solid #ebebeb" : "none", cursor: "pointer" }}
+                    style={{ borderBottom: i < visibleDocuments.length - 1 ? "1px solid #e3e8f2" : "none", cursor: "pointer" }}
                     onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}
                     onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
                   >
                     <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <FileText size={14} color="#a3a3a3" style={{ flexShrink: 0 }} />
-                        <span style={{ fontSize: "13px", fontWeight: 500, color: "#0a0a0a", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName(doc)}</span>
+                        <FileText size={14} color="#5a6b89" style={{ flexShrink: 0 }} />
+                        <span style={{ fontSize: "13px", fontWeight: 500, color: "#192952", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName(doc)}</span>
                       </div>
                     </td>
                     <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>
@@ -322,14 +319,14 @@ export default function DocumentsPage() {
                           <div style={{ width: "56px", height: "5px", borderRadius: "9999px", background: "#f0f0f0", overflow: "hidden" }}>
                             <div style={{ width: `${docConfidence(doc) * 100}%`, height: "100%", borderRadius: "9999px", background: docConfidence(doc) >= 0.85 ? "#059669" : docConfidence(doc) >= 0.60 ? "#b45309" : "#ef4444" }} />
                           </div>
-                          <span style={{ fontSize: "11px", color: "#a3a3a3" }}>{(docConfidence(doc) * 100).toFixed(0)}%</span>
+                          <span style={{ fontSize: "11px", color: "#5a6b89" }}>{(docConfidence(doc) * 100).toFixed(0)}%</span>
                         </div>
-                      ) : <span style={{ fontSize: "12px", color: "#a3a3a3" }}>Processing…</span>}
+                      ) : <span style={{ fontSize: "12px", color: "#5a6b89" }}>Processing…</span>}
                     </td>
                     <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
                       <Badge variant={statusVariant[doc.status] ?? "default"}>{doc.status}</Badge>
                     </td>
-                    <td style={{ padding: "12px 20px", fontSize: "13px", color: "#a3a3a3", whiteSpace: "nowrap" }}>{docUploaded(doc)}</td>
+                    <td style={{ padding: "12px 20px", fontSize: "13px", color: "#5a6b89", whiteSpace: "nowrap" }}>{docUploaded(doc)}</td>
                     <td style={{ padding: "12px 24px 12px 20px", whiteSpace: "nowrap", textAlign: "right" }}>
                       <Button
                         variant="ghost"

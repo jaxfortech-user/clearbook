@@ -16,8 +16,8 @@ type Queue = {items:Item[];total:number;company:string;has_unprepared?:boolean;c
 const labels:Record<string,string>={ready_for_review:"Ready for review",needs_attention:"Needs attention",
   waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
   supporting_document:"Supporting documents",unprepared:"Not prepared"};
-const button:React.CSSProperties={padding:"9px 14px",border:"1px solid #d1d5db",borderRadius:7,background:"white",cursor:"pointer"};
-const primary:React.CSSProperties={...button,background:"#515cf2",color:"white",borderColor:"#515cf2"};
+const button:React.CSSProperties={padding:"9px 14px",border:"1px solid var(--color-border-strong)",borderRadius:10,background:"white",cursor:"pointer"};
+const primary:React.CSSProperties={...button,background:"var(--color-accent)",color:"white",borderColor:"var(--color-accent)"};
 
 export default function AccountingReviewPage(){
   const [clients,setClients]=useState<Client[]>([]),[client,setClient]=useState("");
@@ -118,23 +118,22 @@ export default function AccountingReviewPage(){
     (groups[month]??=[]).push(row);return groups;
   },{})).sort(([a],[b])=>b.localeCompare(a));
   function monthLabel(month:string){if(month==="undated")return "Date to confirm";if(month==="supporting-evidence")return "Supporting evidence";const date=new Date(`${month}-01T12:00:00`);return Number.isNaN(date.valueOf())?month:date.toLocaleDateString(undefined,{month:"long",year:"numeric"});}
-  return <div style={{background:"#f8fafc",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
-    <main style={{padding:"24px clamp(12px,3vw,32px)",maxWidth:1800,margin:"auto"}}>
-      <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center",marginBottom:20}}>
-        <label>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setClient(e.target.value);setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+  return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
+    <main className={styles.page}>
+      <div className={styles.toolbar}>
+        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setClient(e.target.value);setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
         <button style={primary} disabled={!client||busy} onClick={()=>input.current?.click()}>Upload a batch</button>
         <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>
+        <p className={styles.uploadHint}>PDF, JPEG, PNG or WebP · up to 25 MB per file. You can upload invoices and supporting notes in any order.</p>
       </div>
-      <p style={{color:"#475569"}}>Upload invoices and supporting notes together or in any order. Clearbook prepares drafts; only reviewed, authorised approvals are queued for posting.</p>
-      <p style={{color:"#64748b",fontSize:13}}>PDF, JPEG, PNG or WebP · up to 25 MB per file. Unreadable scans remain in Needs attention.</p>
       {message&&<p role="status" style={{padding:12,background:"#ecfdf5",borderRadius:8}}>{message}</p>}
       {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#991b1b",whiteSpace:"pre-wrap",borderRadius:8}}>{error}</p>}
       {client&&<><div role="tablist" aria-label="Review queue categories" style={{display:"flex",gap:8,flexWrap:"wrap",margin:"20px 0"}}>
         {["all","ready_for_review","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"].map(state=><button key={state} role="tab" aria-selected={filter===state} style={filter===state?primary:button} onClick={()=>{setFilter(state);setOffset(0);}}>{labels[state]||"All"} ({queue.counts?.[state]||0})</button>)}
       </div><p style={{fontSize:13,color:"#64748b"}}>Showing documents {queue.total?offset+1:0}–{Math.min(offset+50,queue.total)} of {queue.total} in this category.</p>
       <div className={styles.workspace}>
-        <section aria-label="Document queue" style={{background:"white",padding:16,borderRadius:10,border:"1px solid #e2e8f0"}}>
+        <section aria-label="Document queue" className={styles.panel}>
           {loading?<p role="status">Loading company documents…</p>:visible.length===0&&<p>No documents in this category.</p>}
           {monthGroups.map(([month,rows])=><section key={month} className={styles.monthGroup} aria-label={`${monthLabel(month)} filing`}>
             <button type="button" className={styles.monthHeader} aria-expanded={!collapsedMonths[month]} onClick={()=>setCollapsedMonths(old=>({...old,[month]:!old[month]}))}>
@@ -156,7 +155,7 @@ export default function AccountingReviewPage(){
           <div style={{display:"flex",gap:8,marginTop:16}}><button style={button} disabled={offset===0||busy} onClick={()=>setOffset(Math.max(0,offset-50))}>Previous</button><button style={button} disabled={offset+50>=queue.total||busy} onClick={()=>setOffset(offset+50)}>Next</button></div>
           {canApprove&&<div style={{marginTop:20,borderTop:"1px solid #e2e8f0",paddingTop:16}}><label><input type="checkbox" checked={attested} disabled={!Object.keys(selected).length||busy} onChange={e=>setAttested(e.target.checked)}/> I reviewed the source documents and proposed accounting for the selected entries.</label><p><button style={primary} disabled={!attested||!Object.keys(selected).length||busy} onClick={()=>void approve()}>Approve & queue {Object.keys(selected).length} reviewed entries</button></p><small>Posting runs in the background. Changed proposals require a fresh review.</small></div>}
         </section>
-        <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" style={{background:"white",padding:16,borderRadius:10,border:"1px solid #e2e8f0",minWidth:0}}>
+        <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" className={styles.panel}>
           {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 style={{fontSize:18}}>{item.file_name}</h2>
             <div style={{display:"flex",gap:12,marginBottom:14}}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
             {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{item.state==="ready_for_review"&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}

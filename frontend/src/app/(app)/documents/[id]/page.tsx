@@ -128,16 +128,16 @@ function statusVariant(s: string): "success" | "warning" | "default" {
 function FieldRow({ label, value }: { label: string; value: unknown }) {
   return (
     <div style={{ display: "flex", padding: "8px 0", borderBottom: "1px solid #f5f5f5" }}>
-      <span style={{ width: "180px", flexShrink: 0, fontSize: "12px", color: "#a3a3a3", fontWeight: 500 }}>{label}</span>
-      <span style={{ fontSize: "13px", color: "#0a0a0a", fontWeight: 500 }}>{fmt(value)}</span>
+      <span style={{ width: "180px", flexShrink: 0, fontSize: "12px", color: "#5a6b89", fontWeight: 500 }}>{label}</span>
+      <span style={{ fontSize: "13px", color: "#192952", fontWeight: 500 }}>{fmt(value)}</span>
     </div>
   );
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
-      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#fafafa" }}>
+    <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
+      <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#f3f5fa" }}>
         <span style={{ fontSize: "12px", fontWeight: 600, color: "#525252", textTransform: "uppercase", letterSpacing: "0.06em" }}>{title}</span>
       </div>
       <div style={{ padding: "4px 20px 12px" }}>
@@ -148,7 +148,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 function LineItemsTable({ items }: { items: LineItem[] }) {
-  if (!items?.length) return <p style={{ fontSize: "12px", color: "#a3a3a3", padding: "12px 0" }}>No line items</p>;
+  if (!items?.length) return <p style={{ fontSize: "12px", color: "#5a6b89", padding: "12px 0" }}>No line items</p>;
 
   const keys = Array.from(new Set(items.flatMap(i => Object.keys(i)))).filter(k => k !== "reference");
 
@@ -156,9 +156,9 @@ function LineItemsTable({ items }: { items: LineItem[] }) {
     <div style={{ overflowX: "auto", marginTop: "8px" }}>
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
         <thead>
-          <tr style={{ background: "#fafafa" }}>
+          <tr style={{ background: "#f3f5fa" }}>
             {keys.map(k => (
-              <th key={k} style={{ padding: "8px 10px", textAlign: "left", fontWeight: 600, color: "#a3a3a3", textTransform: "capitalize", borderBottom: "1px solid #ebebeb", whiteSpace: "nowrap" }}>
+              <th key={k} style={{ padding: "8px 10px", textAlign: "left", fontWeight: 600, color: "#5a6b89", textTransform: "capitalize", borderBottom: "1px solid #e3e8f2", whiteSpace: "nowrap" }}>
                 {k.replace(/_/g, " ")}
               </th>
             ))}
@@ -168,7 +168,7 @@ function LineItemsTable({ items }: { items: LineItem[] }) {
           {items.map((item, i) => (
             <tr key={i} style={{ borderBottom: "1px solid #f5f5f5" }}>
               {keys.map(k => (
-                <td key={k} style={{ padding: "8px 10px", color: "#0a0a0a" }}>{fmt(item[k])}</td>
+                <td key={k} style={{ padding: "8px 10px", color: "#192952" }}>{fmt(item[k])}</td>
               ))}
             </tr>
           ))}
@@ -588,11 +588,11 @@ function DocumentDetailPage() {
 
   if (loading) {
     return (
-      <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+      <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
         <Topbar title="Document" subtitle="Loading…" />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "80px 20px", gap: "12px" }}>
-          <Loader2 size={18} color="#5266eb" style={{ animation: "spin 0.7s linear infinite" }} />
-          <span style={{ fontSize: "14px", color: "#a3a3a3" }}>Loading document…</span>
+          <Loader2 size={18} color="#2f52c4" style={{ animation: "spin 0.7s linear infinite" }} />
+          <span style={{ fontSize: "14px", color: "#5a6b89" }}>Loading document…</span>
         </div>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
@@ -601,7 +601,7 @@ function DocumentDetailPage() {
 
   if (error || !doc) {
     return (
-      <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+      <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
         <Topbar title="Document" subtitle="Error" />
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "80px 20px", gap: "12px" }}>
           <AlertCircle size={24} color="#ef4444" />
@@ -613,7 +613,7 @@ function DocumentDetailPage() {
   }
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title={docName}
         subtitle={docType.replace(/_/g, " ")}
@@ -750,14 +750,14 @@ function DocumentDetailPage() {
         }
       />
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px", maxWidth: "900px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px", maxWidth: "900px" }}>
 
         {/* Back */}
         <button
           onClick={() => router.back()}
-          style={{ flexWrap: "wrap", maxWidth: "100%",  display: "flex", alignItems: "center", gap: "5px", background: "none", border: "none", cursor: "pointer", fontSize: "12px", color: "#a3a3a3", padding: 0, width: "fit-content" }}
+          style={{ flexWrap: "wrap", maxWidth: "100%",  display: "flex", alignItems: "center", gap: "5px", background: "none", border: "none", cursor: "pointer", fontSize: "12px", color: "#5a6b89", padding: 0, width: "fit-content" }}
           onMouseEnter={e => (e.currentTarget.style.color = "#525252")}
-          onMouseLeave={e => (e.currentTarget.style.color = "#a3a3a3")}
+          onMouseLeave={e => (e.currentTarget.style.color = "#5a6b89")}
         >
           <ArrowLeft size={12} /> Back to Documents
         </button>
@@ -841,7 +841,7 @@ function DocumentDetailPage() {
                     <input
                       value={draft[f.key] ?? ""}
                       onChange={e => setDraft({ ...draft, [f.key]: e.target.value })}
-                      style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", color: "#0a0a0a" }}
+                      style={{ height: "32px", border: "1px solid #e5e5e5", borderRadius: "8px", padding: "0 8px", fontSize: "13px", color: "#192952" }}
                     />
                   </label>
                 ))}
@@ -935,23 +935,23 @@ function DocumentDetailPage() {
 
         {/* CTA if no extracted data */}
         {!extracted && (
-          <div style={{ padding: "32px 20px", background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+          <div style={{ padding: "32px 20px", background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
             {doc.status === "processing" || doc.status === "uploaded" ? (
               <>
                 <Clock size={22} color="#b45309" />
                 <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>Extraction in progress</p>
-                <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>AI is processing this document. Refresh in a few seconds.</p>
+                <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>AI is processing this document. Refresh in a few seconds.</p>
                 <Button variant="outline" size="sm" onClick={() => window.location.reload()}>Refresh</Button>
               </>
             ) : doc.status === "failed" ? (
               <>
                 <AlertCircle size={22} color="#ef4444" />
                 <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>Extraction failed</p>
-                <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>The AI could not extract data from this document.</p>
+                <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>The AI could not extract data from this document.</p>
               </>
             ) : (
               <>
-                <FileText size={22} color="#a3a3a3" />
+                <FileText size={22} color="#5a6b89" />
                 <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>No extracted data</p>
               </>
             )}
@@ -960,9 +960,9 @@ function DocumentDetailPage() {
 
         {/* Approve shortcut (if voucher already exists for this doc) */}
         {doc.status === "voucher_created" && !voucher && (
-          <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 18px", background: "#eef0fd", border: "1px solid #c7d2fe", borderRadius: "10px", display: "flex", alignItems: "center", gap: "10px" }}>
-            <ThumbsUp size={15} color="#5266eb" />
-            <span style={{ fontSize: "13px", color: "#5266eb", fontWeight: 500 }}>Voucher already created for this document</span>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 18px", background: "#eaf0fb", border: "1px solid #c7d2fe", borderRadius: "10px", display: "flex", alignItems: "center", gap: "10px" }}>
+            <ThumbsUp size={15} color="#2f52c4" />
+            <span style={{ fontSize: "13px", color: "#2f52c4", fontWeight: 500 }}>Voucher already created for this document</span>
             <Button
               variant="outline" size="sm"
               style={{ marginLeft: "auto" }}
@@ -980,15 +980,15 @@ function DocumentDetailPage() {
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.3)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 50 }}>
           <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", minWidth: "320px", boxShadow: "0 8px 32px rgba(0,0,0,0.12)" }}>
             <h3 style={{ margin: "0 0 16px", fontSize: "14px", fontWeight: 600 }}>Assign Client to Document</h3>
-            {clients.length === 0 && <p style={{ fontSize: "13px", color: "#a3a3a3" }}>No clients found.</p>}
+            {clients.length === 0 && <p style={{ fontSize: "13px", color: "#5a6b89" }}>No clients found.</p>}
             {clients.map(c => (
               <button key={c.id} onClick={() => handleAssignClient(c.id)}
                 disabled={assigningClient}
-                style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 12px", borderRadius: "8px", border: "1px solid #ebebeb", marginBottom: "8px", cursor: "pointer", fontSize: "13px", background: "#fafafa" }}>
+                style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 12px", borderRadius: "8px", border: "1px solid #e3e8f2", marginBottom: "8px", cursor: "pointer", fontSize: "13px", background: "#f3f5fa" }}>
                 {c.name}
               </button>
             ))}
-            <button onClick={() => setShowClientPicker(false)} style={{ marginTop: "8px", padding: "8px 16px", borderRadius: "8px", border: "1px solid #ebebeb", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
+            <button onClick={() => setShowClientPicker(false)} style={{ marginTop: "8px", padding: "8px 16px", borderRadius: "8px", border: "1px solid #e3e8f2", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
           </div>
         </div>
       )}
@@ -999,9 +999,9 @@ function DocumentDetailPage() {
 export default function DocumentDetailPageWrapper() {
   return (
     <Suspense fallback={
-      <div style={{ minHeight: "100vh", background: "#fafafa", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
-        <div style={{ width: "18px", height: "18px", border: "2px solid #ebebeb", borderTopColor: "#5266eb", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
-        <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Loading…</span>
+      <div style={{ minHeight: "100vh", background: "#f3f5fa", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
+        <div style={{ width: "18px", height: "18px", border: "2px solid #e3e8f2", borderTopColor: "#2f52c4", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
+        <span style={{ fontSize: "13px", color: "#5a6b89" }}>Loading…</span>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
     }>

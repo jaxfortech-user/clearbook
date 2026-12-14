@@ -29,8 +29,8 @@ const fallbackStyle = { bg: "#f5f5f5", color: "#737373" };
 function FieldRow({ label, value }: { label: string; value?: string | number | null }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-      <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
-      <span style={{ fontSize: "13.5px", color: "#0a0a0a" }}>{value ?? "—"}</span>
+      <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
+      <span style={{ fontSize: "13.5px", color: "#192952" }}>{value ?? "—"}</span>
     </div>
   );
 }
@@ -394,7 +394,7 @@ function VoucherDetailPage() {
     : "—";
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title="Voucher Detail"
         subtitle={voucher?.id ? `#${voucher.id.slice(0, 8)}…` : "Loading…"}
@@ -416,7 +416,7 @@ function VoucherDetailPage() {
                       URL.revokeObjectURL(url);
                     });
                 }}
-                style={{ height: "32px", padding: "0 14px", background: "#5266eb", border: "none", borderRadius: "8px", fontSize: "12.5px", color: "#fff", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px", textDecoration: "none" }}
+                style={{ height: "32px", padding: "0 14px", background: "#2f52c4", border: "none", borderRadius: "8px", fontSize: "12.5px", color: "#fff", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px", textDecoration: "none" }}
               >
                 <Download size={13} />
                 Download PDF
@@ -435,12 +435,12 @@ function VoucherDetailPage() {
         }
       />
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px", maxWidth: "900px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px", maxWidth: "900px" }}>
 
         {loading && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "80px 0", gap: "10px" }}>
-            <Loader2 size={18} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} />
-            <span style={{ fontSize: "13px", color: "#a3a3a3" }}>Loading voucher…</span>
+            <Loader2 size={18} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
+            <span style={{ fontSize: "13px", color: "#5a6b89" }}>Loading voucher…</span>
           </div>
         )}
 
@@ -490,9 +490,9 @@ function VoucherDetailPage() {
         {!loading && !error && voucher && (
           <>
             {/* Header card — status + action buttons */}
-            <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <span style={{ fontSize: "12px", color: "#a3a3a3", fontWeight: 500 }}>Status</span>
+                <span style={{ fontSize: "12px", color: "#5a6b89", fontWeight: 500 }}>Status</span>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "13px", fontWeight: 600, padding: "4px 10px", borderRadius: "9999px", background: statusSt.bg, color: statusSt.color }}>
                   <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: statusSt.color, flexShrink: 0 }} />
                   {voucher.status.replace(/_/g, " ")}
@@ -502,9 +502,9 @@ function VoucherDetailPage() {
               <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "10px" }}>
                 {isDraft && !approveSuccess && (
                   <button onClick={handleSubmit} disabled={approving || tradingDirty || entriesDirty || savingEntries}
-                    style={{ height: "36px", padding: "0 20px", background: approving ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: approving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                    onMouseEnter={e => { if (!approving) e.currentTarget.style.background = "#4254d4"; }}
-                    onMouseLeave={e => { if (!approving) e.currentTarget.style.background = "#5266eb"; }}
+                    style={{ height: "36px", padding: "0 20px", background: approving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: approving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                    onMouseEnter={e => { if (!approving) e.currentTarget.style.background = "#2444a8"; }}
+                    onMouseLeave={e => { if (!approving) e.currentTarget.style.background = "#2f52c4"; }}
                   >
                     {approving && <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} />}
                     {approving ? "Submitting…" : "Submit for Approval"}
@@ -513,9 +513,9 @@ function VoucherDetailPage() {
 
                 {isPending && !approveSuccess && (
                   <button onClick={handleApprove} disabled={approving || tradingDirty || entriesDirty || savingEntries}
-                    style={{ height: "36px", padding: "0 20px", background: approving ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: approving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                    onMouseEnter={e => { if (!approving) e.currentTarget.style.background = "#4254d4"; }}
-                    onMouseLeave={e => { if (!approving) e.currentTarget.style.background = "#5266eb"; }}
+                    style={{ height: "36px", padding: "0 20px", background: approving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: approving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                    onMouseEnter={e => { if (!approving) e.currentTarget.style.background = "#2444a8"; }}
+                    onMouseLeave={e => { if (!approving) e.currentTarget.style.background = "#2f52c4"; }}
                   >
                     {approving && <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} />}
                     {approving ? "Approving…" : "Approve Voucher"}
@@ -524,9 +524,9 @@ function VoucherDetailPage() {
 
                 {(isApproved || isQueued) && !postSuccess && (
                   <button onClick={() => handlePostToTally(false)} disabled={posting}
-                    style={{ height: "36px", padding: "0 20px", background: posting ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
-                    onMouseEnter={e => { if (!posting) e.currentTarget.style.background = "#4254d4"; }}
-                    onMouseLeave={e => { if (!posting) e.currentTarget.style.background = "#5266eb"; }}
+                    style={{ height: "36px", padding: "0 20px", background: posting ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
+                    onMouseEnter={e => { if (!posting) e.currentTarget.style.background = "#2444a8"; }}
+                    onMouseLeave={e => { if (!posting) e.currentTarget.style.background = "#2f52c4"; }}
                   >
                     {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <Send size={13} />}
                     {posting ? "Posting…" : "Post to Tally"}
@@ -536,14 +536,14 @@ function VoucherDetailPage() {
                 {(isPosted || (isVerificationFailed && voucher.tally_linked_posting)) && (
                   <button onClick={markCancelledInTally} disabled={marking}
                     title="Use after cancelling the invoice and every created linked note in Tally"
-                    style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: marking ? "#a3a3a3" : "#dc2626", border: "1px solid #dc2626", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: marking ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}
+                    style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: marking ? "#5a6b89" : "#dc2626", border: "1px solid #dc2626", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: marking ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}
                   >
                     {marking ? "Checking…" : voucher.tally_linked_posting ? "Verify linked cancellation" : "Mark cancelled in Tally"}
                   </button>
                 )}
                 {voucher?.status === "cancelled_in_tally" && (
                   <button onClick={createReplacement} disabled={replacementCreating}
-                    style={{ height: "36px", padding: "0 20px", background: "#5266eb", color: "#ffffff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: replacementCreating ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}>
+                    style={{ height: "36px", padding: "0 20px", background: "#2f52c4", color: "#ffffff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: replacementCreating ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}>
                     {replacementCreating ? "Creating…" : "Create corrected replacement"}
                   </button>
                 )}
@@ -551,7 +551,7 @@ function VoucherDetailPage() {
                 {isPosted && (
                   <button onClick={() => handlePostToTally(true)} disabled={posting}
                     title={voucher.logistics_mode === "linked_notes" ? "Recheck the existing notes, tracking links and invoice" : "Update the voucher already in Tally with the current entries"}
-                    style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: posting ? "#a3a3a3" : "#5266eb", border: "1px solid #5266eb", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
+                    style={{ height: "36px", padding: "0 20px", background: "#ffffff", color: posting ? "#5a6b89" : "#2f52c4", border: "1px solid #2f52c4", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "7px" }}
                   >
                     {posting ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <RefreshCw size={13} />}
                     {posting ? "Checking…" : voucher.logistics_mode === "linked_notes" ? "Recheck linked posting" : "Re-post to Tally"}
@@ -568,7 +568,7 @@ function VoucherDetailPage() {
                 {isVerificationFailed && (
                   <button onClick={() => handlePostToTally(false, true)} disabled={posting}
                     title="Use only after confirming the voucher is absent from the correct Tally company and date in Day Book"
-                    style={{ height: "36px", padding: "0 16px", background: "#fff", color: "#5266eb", border: "1px solid #5266eb", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}>
+                    style={{ height: "36px", padding: "0 16px", background: "#fff", color: "#2f52c4", border: "1px solid #2f52c4", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: posting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}>
                     {posting ? "Checking…" : "Retry as new after Tally check"}
                   </button>
                 )}
@@ -612,9 +612,9 @@ function VoucherDetailPage() {
             )}
 
             {/* Voucher Info */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Voucher Information</span>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+              <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Voucher Information</span>
               </div>
               <div style={{ padding: "20px 24px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "20px" }}>
                 <FieldRow label="Voucher ID" value={voucher.id} />
@@ -632,7 +632,7 @@ function VoucherDetailPage() {
                   </> : <div style={{ display: "grid", gap: "8px" }}>
                     <textarea value={narrationDraft} onChange={e => setNarrationDraft(e.target.value)} rows={3} style={{ width: "100%", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "8px", font: "inherit" }} />
                     <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
-                      <button onClick={saveNarration} disabled={savingNarration} style={{ border: "none", background: "#5266eb", color: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>{savingNarration ? "Saving…" : "Save narration"}</button>
+                      <button onClick={saveNarration} disabled={savingNarration} style={{ border: "none", background: "#2f52c4", color: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>{savingNarration ? "Saving…" : "Save narration"}</button>
                       <button onClick={() => { setEditingNarration(false); setNarrationDraft(voucher.narration || ""); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>Cancel</button>
                       {narrationError && <span style={{ color: "#dc2626", fontSize: "12px" }}>{narrationError}</span>}
                     </div>
@@ -644,13 +644,13 @@ function VoucherDetailPage() {
 
             {/* Credit note: link to the invoice it reverses */}
             {(voucher.voucher_type || voucher.type || "").toLowerCase().includes("credit note") && (
-              <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-                <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Credit Note Reference</span>
+              <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+                <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
+                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Credit Note Reference</span>
                 </div>
                 <div style={{ padding: "20px 24px", display: "flex", gap: "10px", alignItems: "flex-end", flexWrap: "wrap" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px", flex: 1, minWidth: "220px" }}>
-                    <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Reverses invoice</label>
+                    <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Reverses invoice</label>
                     <input
                       value={refInvoice || voucher.reference_invoice || ""}
                       onChange={e => { setRefInvoice(e.target.value); setRefSuccess(false); }}
@@ -678,7 +678,7 @@ function VoucherDetailPage() {
                         setSavingRef(false);
                       }
                     }}
-                    style={{ height: "36px", padding: "0 16px", borderRadius: "8px", border: "none", background: "#0a0a0a", color: "#ffffff", fontSize: "13px", fontWeight: 500, cursor: "pointer" }}
+                    style={{ height: "36px", padding: "0 16px", borderRadius: "8px", border: "none", background: "#192952", color: "#ffffff", fontSize: "13px", fontWeight: 500, cursor: "pointer" }}
                   >
                     {savingRef ? "Saving…" : "Save reference"}
                   </button>
@@ -689,10 +689,10 @@ function VoucherDetailPage() {
             )}
 
             {/* Ledger Entries */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+              <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Ledger Entries</span>
+                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Ledger Entries</span>
                   {entries.length > 0 && (
                     <span style={{
                       fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "9999px",
@@ -707,15 +707,15 @@ function VoucherDetailPage() {
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <button onClick={addRow}
                       style={{ height: "30px", padding: "0 12px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontWeight: 600, color: "#525252", cursor: "pointer", display: "flex", alignItems: "center", gap: "5px", fontFamily: "var(--font-family-sans)" }}
-                      onMouseEnter={e => (e.currentTarget.style.background = "#ebebeb")}
+                      onMouseEnter={e => (e.currentTarget.style.background = "#e3e8f2")}
                       onMouseLeave={e => (e.currentTarget.style.background = "#f5f5f5")}
                     >
                       <Plus size={12} /> Add Row
                     </button>
                     <button onClick={handleSaveEntries} disabled={savingEntries}
-                      style={{ height: "30px", padding: "0 14px", background: savingEntries ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12px", fontWeight: 600, cursor: savingEntries ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: "5px", fontFamily: "var(--font-family-sans)" }}
-                      onMouseEnter={e => { if (!savingEntries) e.currentTarget.style.background = "#4254d4"; }}
-                      onMouseLeave={e => { if (!savingEntries) e.currentTarget.style.background = "#5266eb"; }}
+                      style={{ height: "30px", padding: "0 14px", background: savingEntries ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12px", fontWeight: 600, cursor: savingEntries ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: "5px", fontFamily: "var(--font-family-sans)" }}
+                      onMouseEnter={e => { if (!savingEntries) e.currentTarget.style.background = "#2444a8"; }}
+                      onMouseLeave={e => { if (!savingEntries) e.currentTarget.style.background = "#2f52c4"; }}
                     >
                       {savingEntries ? <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> : <Save size={12} />}
                       {savingEntries ? "Saving…" : "Save Entries"}
@@ -744,18 +744,18 @@ function VoucherDetailPage() {
                 <div style={{ minWidth: 800 }}>
                 {/* Table header */}
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginBottom: "6px", padding: "0 4px" }}>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Ledger Name</span>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Dr / Cr</span>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Amount (AED)</span>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>VAT</span>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Bill ref</span>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Cost centre</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Ledger Name</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Dr / Cr</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Amount (AED)</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>VAT</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Bill ref</span>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Cost centre</span>
                   <span />
                 </div>
 
                 {/* Entry rows */}
                 {entries.length === 0 && (
-                  <div style={{ padding: "24px 0", textAlign: "center", color: "#a3a3a3", fontSize: "13px" }}>
+                  <div style={{ padding: "24px 0", textAlign: "center", color: "#5a6b89", fontSize: "13px" }}>
                     No entries yet. Click <strong>Add Row</strong> to begin.
                   </div>
                 )}
@@ -776,8 +776,8 @@ function VoucherDetailPage() {
                         }}
                         placeholder={ledgers.length ? "Select or type ledger…" : "e.g. Cash, Sales A/c"}
                         disabled={!canEditEntries}
-                        style={{ width: "100%", height: "34px", padding: "0 10px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "13px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#0a0a0a", outline: "none", boxSizing: "border-box" }}
-                        onFocus={e => { e.currentTarget.style.borderColor = "#5266eb"; }}
+                        style={{ width: "100%", height: "34px", padding: "0 10px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "13px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#192952", outline: "none", boxSizing: "border-box" }}
+                        onFocus={e => { e.currentTarget.style.borderColor = "#2f52c4"; }}
                         onBlur={e => { e.currentTarget.style.borderColor = "#e0e0e0"; }}
                       />
                       <datalist id={`ledger-list-${idx}`}>
@@ -791,11 +791,11 @@ function VoucherDetailPage() {
                     <div style={{ display: "flex", border: "1px solid #e0e0e0", borderRadius: "7px", overflow: "hidden", height: "34px" }}>
                       <button
                         onClick={() => canEditEntries && updateEntry(idx, "is_debit", true)}
-                        style={{ flex: 1, border: "none", fontSize: "12px", fontWeight: 600, cursor: canEditEntries ? "pointer" : "default", fontFamily: "var(--font-family-sans)", background: entry.is_debit ? "#dbeafe" : "#fff", color: entry.is_debit ? "#1d4ed8" : "#a3a3a3", transition: "background 0.15s" }}
+                        style={{ flex: 1, border: "none", fontSize: "12px", fontWeight: 600, cursor: canEditEntries ? "pointer" : "default", fontFamily: "var(--font-family-sans)", background: entry.is_debit ? "#dbeafe" : "#fff", color: entry.is_debit ? "#1d4ed8" : "#5a6b89", transition: "background 0.15s" }}
                       >DR</button>
                       <button
                         onClick={() => canEditEntries && updateEntry(idx, "is_debit", false)}
-                        style={{ flex: 1, border: "none", borderLeft: "1px solid #e0e0e0", fontSize: "12px", fontWeight: 600, cursor: canEditEntries ? "pointer" : "default", fontFamily: "var(--font-family-sans)", background: !entry.is_debit ? "#dcfce7" : "#fff", color: !entry.is_debit ? "#16a34a" : "#a3a3a3", transition: "background 0.15s" }}
+                        style={{ flex: 1, border: "none", borderLeft: "1px solid #e0e0e0", fontSize: "12px", fontWeight: 600, cursor: canEditEntries ? "pointer" : "default", fontFamily: "var(--font-family-sans)", background: !entry.is_debit ? "#dcfce7" : "#fff", color: !entry.is_debit ? "#16a34a" : "#5a6b89", transition: "background 0.15s" }}
                       >CR</button>
                     </div>
 
@@ -808,8 +808,8 @@ function VoucherDetailPage() {
                       onChange={e => updateEntry(idx, "amount", parseFloat(e.target.value) || 0)}
                       placeholder="0.00"
                       disabled={!canEditEntries}
-                      style={{ height: "34px", padding: "0 10px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "13px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#0a0a0a", outline: "none", textAlign: "right" }}
-                      onFocus={e => { e.currentTarget.style.borderColor = "#5266eb"; }}
+                      style={{ height: "34px", padding: "0 10px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "13px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#192952", outline: "none", textAlign: "right" }}
+                      onFocus={e => { e.currentTarget.style.borderColor = "#2f52c4"; }}
                       onBlur={e => { e.currentTarget.style.borderColor = "#e0e0e0"; }}
                     />
 
@@ -822,8 +822,8 @@ function VoucherDetailPage() {
                       onChange={e => updateEntry(idx, "vat_amount", parseFloat(e.target.value) || 0)}
                       placeholder="VAT"
                       disabled={!canEditEntries}
-                      style={{ height: "34px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#0a0a0a", outline: "none", textAlign: "right" }}
-                      onFocus={e => { e.currentTarget.style.borderColor = "#5266eb"; }}
+                      style={{ height: "34px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#192952", outline: "none", textAlign: "right" }}
+                      onFocus={e => { e.currentTarget.style.borderColor = "#2f52c4"; }}
                       onBlur={e => { e.currentTarget.style.borderColor = "#e0e0e0"; }}
                     />
 
@@ -834,8 +834,8 @@ function VoucherDetailPage() {
                       onChange={e => updateEntry(idx, "bill_ref", e.target.value)}
                       placeholder="Bill ref"
                       disabled={!canEditEntries}
-                      style={{ height: "34px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#0a0a0a", outline: "none" }}
-                      onFocus={e => { e.currentTarget.style.borderColor = "#5266eb"; }}
+                      style={{ height: "34px", padding: "0 8px", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12px", fontFamily: "var(--font-family-sans)", background: canEditEntries ? "#fff" : "#f9f9f9", color: "#192952", outline: "none" }}
+                      onFocus={e => { e.currentTarget.style.borderColor = "#2f52c4"; }}
                       onBlur={e => { e.currentTarget.style.borderColor = "#e0e0e0"; }}
                     />
 
@@ -844,9 +844,9 @@ function VoucherDetailPage() {
 
                     {canEditEntries ? (
                       <button onClick={() => removeRow(idx)}
-                        style={{ width: "32px", height: "32px", display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", cursor: "pointer", color: "#a3a3a3" }}
+                        style={{ width: "32px", height: "32px", display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", cursor: "pointer", color: "#5a6b89" }}
                         onMouseEnter={e => { e.currentTarget.style.borderColor = "#fca5a5"; e.currentTarget.style.color = "#dc2626"; }}
-                        onMouseLeave={e => { e.currentTarget.style.borderColor = "#e0e0e0"; e.currentTarget.style.color = "#a3a3a3"; }}
+                        onMouseLeave={e => { e.currentTarget.style.borderColor = "#e0e0e0"; e.currentTarget.style.color = "#5a6b89"; }}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -856,7 +856,7 @@ function VoucherDetailPage() {
 
                 {/* Totals row */}
                 {entries.length > 0 && (
-                  <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginTop: "10px", paddingTop: "10px", borderTop: "2px solid #ebebeb" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginTop: "10px", paddingTop: "10px", borderTop: "2px solid #e3e8f2" }}>
                     <span style={{ fontSize: "12px", fontWeight: 700, color: "#525252", textAlign: "right", paddingRight: "8px" }}>Total</span>
                     <span />
                     <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", padding: "0 4px", fontSize: "12px", fontWeight: 700 }}>
@@ -868,7 +868,7 @@ function VoucherDetailPage() {
                 )}
 
                 {!canEditEntries && (
-                  <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "12px" }}>
+                  <p style={{ fontSize: "12px", color: "#5a6b89", marginTop: "12px" }}>
                     Entries are locked — this voucher has been posted to Tally.
                   </p>
                 )}
@@ -881,16 +881,16 @@ function VoucherDetailPage() {
 
             {/* Source document link */}
             {(voucher.document_id || voucher.source_document_id) && (
-              <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                 <div>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Source Document</span>
-                  <p style={{ fontSize: "12px", color: "#a3a3a3", marginTop: "2px" }}>This voucher was created from an extracted document</p>
+                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Source Document</span>
+                  <p style={{ fontSize: "12px", color: "#5a6b89", marginTop: "2px" }}>This voucher was created from an extracted document</p>
                 </div>
                 <button
                   onClick={() => router.push(`/documents/${voucher.document_id || voucher.source_document_id}`)}
-                  style={{ height: "32px", padding: "0 14px", background: "#eef0fd", color: "#5266eb", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
+                  style={{ height: "32px", padding: "0 14px", background: "#eaf0fb", color: "#2f52c4", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
                   onMouseEnter={e => (e.currentTarget.style.background = "#dde0fb")}
-                  onMouseLeave={e => (e.currentTarget.style.background = "#eef0fd")}
+                  onMouseLeave={e => (e.currentTarget.style.background = "#eaf0fb")}
                 >View Document</button>
               </div>
             )}
@@ -905,7 +905,7 @@ function VoucherDetailPage() {
 
 export default function VoucherDetailPageWrapper() {
   return (
-    <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}><Loader2 size={20} color="#5266eb" style={{ animation: "spin 1s linear infinite" }} /><style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style></div>}>
+    <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}><Loader2 size={20} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} /><style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style></div>}>
       <VoucherDetailPage />
     </Suspense>
   );

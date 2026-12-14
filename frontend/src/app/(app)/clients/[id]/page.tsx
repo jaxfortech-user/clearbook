@@ -5,7 +5,7 @@ import ClientDetailPage from "./client-page";
 
 export default async function Page() {
   return (
-    <Suspense fallback={<div style={{ padding: "40px", textAlign: "center", color: "#a3a3a3" }}>Loading...</div>}>
+    <Suspense fallback={<div style={{ padding: "40px", textAlign: "center", color: "#5a6b89" }}>Loading...</div>}>
       <ClientDetailPage />
     </Suspense>
   );
