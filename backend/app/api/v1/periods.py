@@ -347,6 +347,20 @@ class VATConfiguration(BaseModel):
     mappings: list[VATLedgerMapping] = Field(min_length=1, max_length=500)
     review_note: str = Field(min_length=10, max_length=2000)
 
+class VATConfigurationDraft(BaseModel):
+    """Unsigned per-period settings and review choices, saved before preparation."""
+    model_config = ConfigDict(extra="forbid")
+    return_start: date
+    return_end: date
+    input_ledger: str = Field(default="", max_length=255)
+    output_ledger: str = Field(default="", max_length=255)
+    mappings: list[VATLedgerMapping] = Field(default_factory=list, max_length=500)
+    review_note: str = Field(default="", max_length=2000)
+    emirate: Literal["", "Abu Dhabi","Dubai","Sharjah","Ajman","Umm Al Quwain","Ras Al Khaimah","Fujairah"] = ""
+    recommendation_boxes: dict[str, int] = Field(default_factory=dict)
+    manual_boxes: dict[str, str] = Field(default_factory=dict)
+    manual_fields: dict[str, Literal["amount", "vat"]] = Field(default_factory=dict)
+
 class VATReturnUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     configuration: VATConfiguration | None = None
@@ -730,6 +744,76 @@ async def get_vat_return(
     return _serialize_vat(period.vat_return)
 
 
+@router.put("/{period_id}/vat/configuration")
+async def save_vat_configuration_draft(
+    period_id: UUID,
+    body: VATConfigurationDraft,
+    db: AsyncSession = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Persist in-progress VAT settings and review selections without preparing or approving a return."""
+    period = await _get_period(period_id, current_user.tenant_id, db)
+    if current_user.role not in ("ca_admin", "ca_staff", "super_admin"):
+        raise HTTPException(status_code=403, detail="CA team access required")
+    if current_user.role == "ca_staff" and str(period.assigned_to) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Only the assigned preparer or a CA admin may edit this VAT workpaper.")
+    if not period.is_vat_period:
+        raise HTTPException(status_code=400, detail="Not a VAT period")
+    if period.status == PeriodStatus.FILED or (period.vat_return and period.vat_return.status == VATReturnStatus.SUBMITTED):
+        raise HTTPException(status_code=409, detail="A filed VAT return is locked.")
+    if body.return_start > body.return_end:
+        raise HTTPException(status_code=422, detail="Return start must be on or before return end")
+
+    vat = period.vat_return
+    if not vat:
+        vat = VATReturn(period_id=period.id, tenant_id=period.tenant_id)
+        db.add(vat)
+        await db.flush()
+    evidence_data = dict(vat.evidence or {})
+    draft = body.model_dump(mode="json")
+    evidence_data["draft_configuration"] = draft
+    prepared_configuration = evidence_data.get("configuration")
+    if prepared_configuration:
+        prepared_core = {key: prepared_configuration.get(key) for key in (
+            "return_start", "return_end", "input_ledger", "output_ledger", "review_note")}
+        prepared_core["mappings"] = [
+            {key: value for key, value in row.items() if value is not None}
+            for row in prepared_configuration.get("mappings", [])
+        ]
+        current_core = {key: draft[key] for key in (
+            "return_start", "return_end", "input_ledger", "output_ledger", "review_note")}
+        current_core["mappings"] = [
+            {key: value for key, value in row.items() if value is not None}
+            for row in draft["mappings"]
+        ]
+        evidence_data["configuration_changed_since_prepare"] = current_core != prepared_core
+    vat.evidence = evidence_data
+
+    client = (await db.execute(select(Client).where(
+        Client.id == period.client_id, Client.tenant_id == period.tenant_id
+    ))).scalar_one_or_none()
+    if client:
+        setup = dict(client.tally_setup or {})
+        saved = dict(setup.get("vat_configuration") or {})
+        guid = setup.get("company_guid")
+        if guid:
+            saved.update({
+                "company_guid": guid,
+                "input_ledger": body.input_ledger,
+                "output_ledger": body.output_ledger,
+                "mappings": [row.model_dump(exclude_none=True) for row in body.mappings if not row.voucher_id],
+            })
+            setup["vat_configuration"] = saved
+            client.tally_setup = setup
+
+    await audit_log(db, "vat_return", str(vat.id), "vat_workpaper_draft_saved",
+        client_id=str(period.client_id), actor=current_user.email, tenant_id=str(period.tenant_id),
+        details={"period_id": str(period.id), "mapping_count": len(body.mappings)})
+    await db.commit()
+    await db.refresh(vat)
+    return {"saved": True, "draft_configuration": draft, "saved_at": datetime.now(timezone.utc).isoformat()}
+
+
 @router.post("/{period_id}/vat/analyze")
 async def analyze_vat_from_tally(
     period_id: UUID,
@@ -997,6 +1081,10 @@ async def update_vat_return(
         except Exception as exc:
             raise HTTPException(409, f"VAT reconciliation needs attention: {exc}")
         vat.evidence = checked
+        vat.evidence = {**(vat.evidence or {}), "draft_configuration": {
+            **(vat.evidence or {}).get("draft_configuration", {}),
+            **body.configuration.model_dump(mode="json"),
+        }, "configuration_changed_since_prepare": False}
         for field, val in checked["boxes"].items():
             if hasattr(vat, field): setattr(vat, field, Decimal(val))
     else:
@@ -1043,6 +1131,8 @@ async def approve_vat_return(
         raise HTTPException(409, "This is not a configured VAT return period")
     if not (vat.evidence or {}).get("configuration"):
         raise HTTPException(409, "Prepare the VAT mapping and reconcile its control balances first")
+    if (vat.evidence or {}).get("configuration_changed_since_prepare"):
+        raise HTTPException(409, "VAT settings changed after preparation. Reconcile the workpaper again before CA approval.")
     from app.services.vat_workpaper import evidence
     try:
         checked = await evidence(db, period, vat.evidence["configuration"], require_closed=True)

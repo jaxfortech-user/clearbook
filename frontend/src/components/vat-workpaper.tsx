@@ -1,6 +1,6 @@
 "use client";
 import { Button } from "@/components/ui/button";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, uploadDocument } from "@/lib/api";
 import { parseInventoryImport } from "@/lib/inventory-import";
 
@@ -15,6 +15,9 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
   const [pendingEmirateRules,setPendingEmirateRules]=useState<any[]>([]);
   const [manualBoxes,setManualBoxes]=useState<Record<string,string>>({});
   const [manualFields,setManualFields]=useState<Record<string,"amount"|"vat">>({});
+  const [loaded,setLoaded]=useState(false), [draftSaveState,setDraftSaveState]=useState<"saved"|"saving"|"error">("saved");
+  const saveQueue=useRef<Promise<unknown>>(Promise.resolve());
+  const autoAnalyzed=useRef(false);
   const root=`/api/v1/periods/${periodId}`;
   function apiMappings(rows:any[]){
     const unique=new Map<string,any>();
@@ -32,15 +35,55 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
     return [...unique.values()];
   }
   useEffect(()=>{ let active=true; api.get<any>(root+"/vat").then(async d=>{
-    if(!active)return; setData(d); const c=d.evidence?.configuration;
-    if(c){setFrom(c.return_start);setTo(c.return_end);setInput(c.input_ledger);setOutput(c.output_ledger);setNote(c.review_note);setRules(c.mappings);}
-    else {
-      const company=await api.get<any>(`/api/v1/clients/${clientId}/tally-setup`);
-      const saved=company.setup?.vat_configuration;
-      if(active && saved?.company_guid===company.setup?.company_guid){setInput(saved.input_ledger);setOutput(saved.output_ledger);setRules(saved.mappings);}
+    if(!active)return; setData(d);
+    const company=await api.get<any>(`/api/v1/clients/${clientId}/tally-setup`);
+    if(!active)return;
+    const draft=d.evidence?.draft_configuration;
+    const prepared=d.evidence?.configuration;
+    const saved=company.setup?.vat_configuration;
+    const config=draft||prepared;
+    if(config){
+      if(config.return_start)setFrom(config.return_start); if(config.return_end)setTo(config.return_end);
+      setInput(config.input_ledger||""); setOutput(config.output_ledger||""); setNote(config.review_note||"");
+      setRules(config.mappings||[]); setEmirate(config.emirate||config.mappings?.find((row:any)=>row.box===1)?.emirate||"");
+      setRecommendationBoxes(config.recommendation_boxes||{}); setManualBoxes(config.manual_boxes||{}); setManualFields(config.manual_fields||{});
+    } else if(saved?.company_guid===company.setup?.company_guid){
+      setInput(saved.input_ledger||""); setOutput(saved.output_ledger||""); setRules(saved.mappings||[]);
     }
-  }).catch(e=>{if(active)setError(e.message);}); return()=>{active=false;}; },[root,clientId]);
+    setLoaded(true);
+  }).catch(e=>{if(active){setError(e.message);setLoaded(true);}}); return()=>{active=false;}; },[root,clientId]);
   async function act(work:()=>Promise<void>){setBusy(true);setError("");try{await work();onChange?.();}catch(e){setError(e instanceof Error?e.message:"VAT workpaper failed");}finally{setBusy(false);}}
+  async function refreshTally(){
+    const result=await api.post<any>(root+"/vat/analyze",{});
+    setAnalysis(result);
+    setRecommendationBoxes(current=>Object.keys(current).length?current:Object.fromEntries((result.recommendations||[]).map((row:any)=>[row.ledger_name,row.box])));
+    const automatic=result.auto_classifications||[];
+    const emirateRules=automatic.filter((row:any)=>row.requires_emirate||row.box===1);
+    setPendingEmirateRules(emirateRules);
+    const readyRules=automatic.filter((row:any)=>!row.requires_emirate&&row.box!==1);
+    setRules(current=>apiMappings([...readyRules,...current]));
+    if(result.input_ledger)setInput(current=>current||result.input_ledger);
+    if(result.output_ledger)setOutput(current=>current||result.output_ledger);
+  }
+  useEffect(()=>{
+    if(!loaded||autoAnalyzed.current||data?.status==="SUBMITTED")return;
+    autoAnalyzed.current=true;
+    void act(async()=>refreshTally());
+  // Run one read-only Tally refresh after saved settings have been restored.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[loaded]);
+  useEffect(()=>{
+    if(!loaded||data?.status==="SUBMITTED")return;
+    setDraftSaveState("saving");
+    const timer=window.setTimeout(()=>{
+      const draft={return_start:from,return_end:to,input_ledger:input,output_ledger:output,mappings:apiMappings(rules),review_note:note,
+        emirate,recommendation_boxes:recommendationBoxes,manual_boxes:manualBoxes,manual_fields:manualFields};
+      setDraftSaveState("saving");
+      saveQueue.current=saveQueue.current.catch(()=>undefined).then(()=>api.put(root+"/vat/configuration",draft))
+        .then(()=>setDraftSaveState("saved"),()=>setDraftSaveState("error"));
+    },700);
+    return()=>window.clearTimeout(timer);
+  },[loaded,root,from,to,input,output,rules,note,emirate,recommendationBoxes,manualBoxes,manualFields,data?.status]);
   async function prepareFromTally(mappedRules:any[], start=from, finish=to, inputLedger=input, outputLedger=output, preparationNote=note){
     const result=await api.patch<any>(root+"/vat",{configuration:{return_start:start,return_end:finish,input_ledger:inputLedger,output_ledger:outputLedger,mappings:apiMappings(mappedRules),review_note:preparationNote||"Prepared automatically from verified Tally vouchers; CA approval remains separate."}});
     setData(result);
@@ -54,31 +97,11 @@ export function VatWorkpaper({ periodId, clientId, start, end, onChange }: { per
     }
   }
   return <section style={{padding:16,background:"#fff",border:"1px solid #cbd5e1",marginTop:12}}>
-    <h3>VAT return workpaper · {data?.status || "Loading"}</h3>
+    <h3>VAT return workpaper · {data?.status || "Loading"} <span role="status" style={{fontSize:12,fontWeight:400,color:draftSaveState==="error"?"#b91c1c":"#64748b"}}>{draftSaveState==="saving"?"· Saving settings…":draftSaveState==="error"?"· Settings not saved":"· Settings saved"}</span></h3>
     <p>Use the complete configured tax period. Accounting months must be signed off before an authorised CA approves this return. The same CA may prepare and approve; both actions are recorded. Submission is recorded only with the external filing acknowledgement.</p>
     {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
     <fieldset disabled={busy||data?.status==="SUBMITTED"} style={{display:"grid",gap:10}}>
-      <Button type="button" disabled={busy} onClick={()=>void act(async()=>{
-        const result=await api.post<any>(root+"/vat/analyze",{});
-        setAnalysis(result);
-        setRecommendationBoxes(Object.fromEntries((result.recommendations||[]).map((row:any)=>[row.ledger_name,row.box])));
-        const automatic=result.auto_classifications||[];
-        const emirateRules=automatic.filter((row:any)=>row.requires_emirate||row.box===1);
-        const readyRules=automatic.filter((row:any)=>!row.requires_emirate&&row.box!==1);
-        setPendingEmirateRules(emirateRules);
-        const attachedEmirateRules=emirate?emirateRules.map((row:any)=>({...row,emirate})):[];
-        const initialRules=[...(result.suggestions||[]).flatMap((row:any)=>row.suggested_rules||[]),...readyRules,...attachedEmirateRules];
-        setRules(initialRules);
-        if(result.input_ledger)setInput(result.input_ledger);
-        if(result.output_ledger)setOutput(result.output_ledger);
-        const preparationNote=note||"Prepared automatically from verified Tally vouchers; CA approval remains separate.";
-        if(!note)setNote(preparationNote);
-        const reviewCount=(result.unresolved?.length||0)+(result.recommendations?.length||0);
-        const emirateMissing=emirateRules.length>0&&!emirate;
-        if(!reviewCount&&!emirateMissing&&!data?.evidence?.fingerprint){
-          await prepareFromTally(initialRules,result.from,result.to,result.input_ledger||input,result.output_ledger||output,preparationNote);
-        }
-      })}>Prepare VAT draft automatically from Tally</Button>
+      <Button type="button" disabled={busy} onClick={()=>void act(async()=>refreshTally())}>Refresh from Tally and reuse saved mappings</Button>
       {analysis&&<div role="status" style={{padding:12,background:"#f8fafc",border:"1px solid #cbd5e1"}}>
         <strong>{analysis.voucher_count} live Tally vouchers reviewed for {analysis.from} to {analysis.to}.</strong>
         <p>Saved rules, party and cash/bank exclusions, and {analysis.auto_classified_count||0} evidence-backed ledger classifications were applied automatically where possible. Box 1 matches are added when you select the reporting emirate. {(analysis.unresolved.length+(analysis.recommendations?.length||0))} items still need review.</p>
