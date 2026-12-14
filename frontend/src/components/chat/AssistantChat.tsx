@@ -18,6 +18,32 @@ const PROMPTS = [
   "Explain this Tally or connector issue.",
 ];
 
+const MONTHS: Record<string, number> = {
+  january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3, april: 4, apr: 4,
+  may: 5, june: 6, jun: 6, july: 7, jul: 7, august: 8, aug: 8,
+  september: 9, sep: 9, sept: 9, october: 10, oct: 10, november: 11, nov: 11,
+  december: 12, dec: 12,
+};
+
+function periodMentionedInQuestion(question: string, periods: Period[]): string | undefined {
+  const monthMatch = question.match(/\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b/i);
+  if (!monthMatch) return undefined;
+  const month = MONTHS[monthMatch[1].toLowerCase()];
+  const yearMatch = question.match(/\b(20\d{2})\b/);
+  const year = yearMatch ? Number(yearMatch[1]) : undefined;
+  const matches = periods.filter((period) => {
+    const start = new Date(`${period.period_start}T00:00:00`);
+    const end = new Date(`${period.period_end}T00:00:00`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;
+    const targetYear = year ?? start.getFullYear();
+    const firstDay = new Date(targetYear, month - 1, 1);
+    const lastDay = new Date(targetYear, month, 0);
+    return (!year || start.getFullYear() <= year && end.getFullYear() >= year)
+      && start <= lastDay && end >= firstDay;
+  });
+  return matches.length === 1 ? matches[0].id : undefined;
+}
+
 type Props = { compact?: boolean; onClose?: () => void };
 
 export function AssistantChat({ compact = false, onClose }: Props) {
@@ -36,6 +62,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadingContext, setLoadingContext] = useState(true);
+  const [periodsLoadedFor, setPeriodsLoadedFor] = useState("");
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
@@ -45,6 +72,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
 
   const selectedClient = useMemo(() => clients.find((c) => c.id === clientId), [clients, clientId]);
   const selectedPeriod = useMemo(() => periods.find((p) => p.id === periodId), [periods, periodId]);
+  const contextBusy = loadingContext || (!!clientId && periodsLoadedFor !== clientId);
 
   const refreshConversations = useCallback(async (id?: string) => {
     const rows = await listChatConversations(id || undefined);
@@ -70,8 +98,18 @@ export function AssistantChat({ compact = false, onClose }: Props) {
     Promise.all([
       clientId ? getPeriods(clientId) : Promise.resolve([] as Period[]),
       listChatConversations(clientId || undefined),
-    ]).then(([periodRows, threads]) => { if (alive) { setPeriods(periodRows); setConversations(threads); } })
-      .catch(() => { if (alive) setPeriods([]); });
+    ]).then(([periodRows, threads]) => {
+      if (!alive) return;
+      setPeriods(periodRows);
+      setConversations(threads);
+      setPeriodsLoadedFor(clientId);
+      const requestedPeriodId = typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("period_id") || "";
+      const requestedPeriod = periodRows.find((period) => period.id === requestedPeriodId);
+      const openPeriods = periodRows.filter((period) => period.status === "OPEN");
+      if (requestedPeriod) setPeriodId(requestedPeriod.id);
+      else if (openPeriods.length === 1) setPeriodId(openPeriods[0].id);
+    })
+      .catch(() => { if (alive) { setPeriods([]); setPeriodsLoadedFor(clientId); setError("Couldn’t load accounting periods for this client. Check your access and try again."); } });
     return () => { alive = false; };
   }, [clientId]);
 
@@ -105,11 +143,11 @@ export function AssistantChat({ compact = false, onClose }: Props) {
     } finally { setLoadingContext(false); }
   };
 
-  const ensureConversation = async () => {
-    if (conversationId) return conversationId;
+  const ensureConversation = async (effectivePeriodId = periodId, forceNew = false) => {
+    if (conversationId && !forceNew) return conversationId;
     const created = await startConversation({
       ...(clientId ? { client_id: clientId } : {}),
-      ...(periodId ? { period_id: periodId } : {}),
+      ...(effectivePeriodId ? { period_id: effectivePeriodId } : {}),
       route_context: typeof window === "undefined" ? (pathname || undefined) : `${window.location.pathname}${window.location.search}`,
       screen_context: screenContext,
     });
@@ -120,7 +158,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
 
   const handleSend = async (text = input) => {
     const content = text.trim();
-    if (!content || loading) return;
+    if (!content || loading || contextBusy) return;
     setInput("");
     setError("");
     setCopyNotice("");
@@ -132,7 +170,18 @@ export function AssistantChat({ compact = false, onClose }: Props) {
     setMessages((current) => [...current, optimistic]);
     setLoading(true);
     try {
-      const id = await ensureConversation();
+      const mentionedPeriodId = clientId ? periodMentionedInQuestion(content, periods) : undefined;
+      const effectivePeriodId = mentionedPeriodId || periodId;
+      const forceNew = !!mentionedPeriodId && mentionedPeriodId !== periodId;
+      if (forceNew) {
+        setPeriodId(effectivePeriodId);
+        setConversationId("");
+        setMessages([optimistic]);
+        setNextSteps([]);
+        setNextStepDraft("");
+        setDraft("");
+      }
+      const id = await ensureConversation(effectivePeriodId, forceNew);
       const routeContext = typeof window === "undefined" ? (pathname || undefined) : `${window.location.pathname}${window.location.search}`;
       const result = await postChatMessage(id, content, { route_context: routeContext, screen_context: screenContext });
       messageSequence.current += 1;
@@ -267,7 +316,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
         </select>
       </div>
       <div style={{ flex: 1, overflowY: "auto", padding: compact ? 12 : "22px max(24px, calc((100% - 850px)/2))", display: "flex", flexDirection: "column", gap: 14 }}>
-        {loadingContext && <div style={{ padding: 10, color: "#888", fontSize: 12 }}>Loading your workspace…</div>}
+        {contextBusy && <div style={{ padding: 10, color: "#888", fontSize: 12 }}>Loading your workspace…</div>}
         {!!conversationId && <section aria-label="Saved next steps" style={{ border: "1px solid #e4e7f0", borderRadius: 10, background: "#fff", padding: 11 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: "#353a45", marginBottom: 7 }}>Next steps · saved with this conversation</div>
           {nextSteps.map((step) => <div key={step.id} style={{ display: "flex", alignItems: "center", gap: 7, padding: "5px 0", borderTop: "1px solid #f0f1f5" }}>
@@ -280,7 +329,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
             <button type="submit" disabled={!nextStepDraft.trim()} style={{ border: 0, borderRadius: 7, padding: "7px 10px", background: nextStepDraft.trim() ? "#5266eb" : "#e6e8ee", color: "white", cursor: nextStepDraft.trim() ? "pointer" : "not-allowed", fontSize: 10.5 }}>Save</button>
           </form>
         </section>}
-        {!messages.length && !loadingContext && <div style={{ maxWidth: 650, width: "100%", margin: "auto", textAlign: "center", padding: compact ? "12px 0" : "40px 0" }}>
+        {!messages.length && !contextBusy && <div style={{ maxWidth: 650, width: "100%", margin: "auto", textAlign: "center", padding: compact ? "12px 0" : "40px 0" }}>
           <div style={{ width: 48, height: 48, borderRadius: 15, background: "#eef0fd", display: "grid", placeItems: "center", margin: "0 auto 14px" }}><Bot size={23} color="#5266eb" /></div>
           <div style={{ fontWeight: 700, fontSize: compact ? 14 : 17, color: "#17191d" }}>What should we work through?</div>
           <p style={{ color: "#858b96", fontSize: 12, lineHeight: 1.5, margin: "7px auto 16px", maxWidth: 490 }}>Choose a client and period for evidence-backed close support. Answers show the Clearbook records used; proposed work stays in draft until you review it.</p>
@@ -304,7 +353,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
       <div style={{ flexShrink: 0, padding: compact ? "10px 12px 7px" : "13px 24px 16px", background: "#fff", borderTop: "1px solid #e9e9e9" }}>
         <div style={{ display: "flex", gap: 8, alignItems: "flex-end", maxWidth: 900, margin: "0 auto" }}>
           <textarea ref={inputRef} aria-label="Message the Clearbook Assistant" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Clearbook, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#5266eb", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
-          <button type="button" onClick={() => void handleSend()} disabled={!input.trim() || loading} aria-label="Send message" style={{ width: 39, height: 39, display: "grid", placeItems: "center", flexShrink: 0, border: 0, borderRadius: 10, background: input.trim() && !loading ? "#5266eb" : "#e6e8ee", cursor: input.trim() && !loading ? "pointer" : "not-allowed" }}><Send size={15} color={input.trim() && !loading ? "#fff" : "#999"} /></button>
+          <button type="button" onClick={() => void handleSend()} disabled={!input.trim() || loading || contextBusy} aria-label="Send message" style={{ width: 39, height: 39, display: "grid", placeItems: "center", flexShrink: 0, border: 0, borderRadius: 10, background: input.trim() && !loading && !contextBusy ? "#5266eb" : "#e6e8ee", cursor: input.trim() && !loading && !contextBusy ? "pointer" : "not-allowed" }}><Send size={15} color={input.trim() && !loading && !contextBusy ? "#fff" : "#999"} /></button>
         </div>
         {copyNotice && !draft && <div style={{ textAlign: "center", fontSize: 10, color: "#6e7480", marginTop: 5 }}>{copyNotice}</div>}
         <div style={{ textAlign: "center", fontSize: 9.5, color: "#a0a5ad", marginTop: 6 }}>Clearbook evidence is shown with answers. Review work before saving; approvals, Tally posting, and filing remain separate.</div>
