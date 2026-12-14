@@ -152,7 +152,12 @@ body {
 }
 .sidebar-brand strong { display: block; font-size: 17px; line-height: 1.2; font-weight: 700; }
 .sidebar-brand small { display: block; font-size: 11px; margin-top: 4px; color: var(--sidebar-text); }
-.sidebar-nav { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 4px 14px 20px; }
+.sidebar-nav {
+  flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 4px 14px 20px;
+  scrollbar-width: thin;
+  scrollbar-color: #394c78 transparent;
+}
+.sidebar-nav:hover, .sidebar-nav:focus-within { scrollbar-color: #7186b2 transparent; }
 .sidebar-group + .sidebar-group { margin-top: 20px; }
 .sidebar-label {
   margin: 0 10px 8px; color: #a8b9db; font-size: 10px; font-weight: 650;
