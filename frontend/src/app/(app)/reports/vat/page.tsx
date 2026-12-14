@@ -40,16 +40,16 @@ interface VatReport {
 function EntryTable({ entries, label, color }: { entries: VatEntry[]; label: string; color: string }) {
   if (!entries.length) return null;
   return (
-    <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-      <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#fafafa" }}>
+    <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+      <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#f3f5fa" }}>
         <span style={{ fontSize: "12px", fontWeight: 600, color, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{label}</span>
-        <span style={{ marginLeft: "8px", fontSize: "12px", color: "#a3a3a3" }}>{entries.length} lines</span>
+        <span style={{ marginLeft: "8px", fontSize: "12px", color: "#5a6b89" }}>{entries.length} lines</span>
       </div>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
         <thead>
-          <tr style={{ borderBottom: "1px solid #ebebeb" }}>
+          <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
             {["Date", "Type", "Narration", "Ledger", "Amount"].map(h => (
-              <th key={h} style={{ padding: "8px 16px", textAlign: h === "Amount" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{h}</th>
+              <th key={h} style={{ padding: "8px 16px", textAlign: h === "Amount" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{h}</th>
             ))}
           </tr>
         </thead>
@@ -58,7 +58,7 @@ function EntryTable({ entries, label, color }: { entries: VatEntry[]; label: str
             <tr key={i} style={{ borderBottom: "1px solid #f5f5f5" }}>
               <td style={{ padding: "8px 16px", fontSize: "12px", color: "#525252", fontFamily: "monospace" }}>{e.voucher_date}</td>
               <td style={{ padding: "8px 16px", fontSize: "12px", color: "#525252" }}>{e.voucher_type}</td>
-              <td style={{ padding: "8px 16px", fontSize: "12px", color: "#0a0a0a", maxWidth: "280px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.narration}</td>
+              <td style={{ padding: "8px 16px", fontSize: "12px", color: "#192952", maxWidth: "280px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.narration}</td>
               <td style={{ padding: "8px 16px", fontSize: "12px", color: "#525252" }}>{e.ledger}</td>
               <td style={{ padding: "8px 16px", fontSize: "13px", fontFamily: "monospace", fontWeight: 600, color, textAlign: "right" }}>{fmt(e.amount)}</td>
             </tr>
@@ -102,38 +102,38 @@ export default function VatWorkingsPage() {
 
   useEffect(() => { if (clientId) fetchReport(); }, [clientId]);
 
-  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" };
+  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title="VAT Workings"
         subtitle="Live Tally voucher ledger entries · Output and input VAT"
         actions={
-          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
+          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
             <RefreshCw size={12} /> Refresh
           </button>
         }
       />
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
         {/* Filters */}
-        <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
+        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
           {[
             { label: "Client", node: <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> },
             { label: "From", node: <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} style={inputStyle} /> },
             { label: "To", node: <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} style={inputStyle} /> },
           ].map(({ label, node }) => (
             <div key={label} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</label>
+              <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</label>
               {node}
             </div>
           ))}
-          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Load</button>
+          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Load</button>
         </div>
 
         {error && <div style={{ padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px", fontSize: "13px", color: "#dc2626" }}>{error}</div>}
-        {loading && <div style={{ padding: "24px", textAlign: "center", color: "#a3a3a3", fontSize: "13px" }}>Loading…</div>}
+        {loading && <div style={{ padding: "24px", textAlign: "center", color: "#5a6b89", fontSize: "13px" }}>Loading…</div>}
 
         {report && !loading && (
           <>
@@ -145,14 +145,14 @@ export default function VatWorkingsPage() {
                 { label: "Net VAT payable", value: report.net_vat_payable, color: report.net_vat_payable >= 0 ? "#dc2626" : "#059669", bg: report.net_vat_payable >= 0 ? "#fef2f2" : "#f0fdf4" },
               ].map(({ label, value, color, bg }) => (
                 <div key={label} style={{ background: bg, border: `1px solid ${color}30`, borderRadius: "12px", padding: "18px 20px" }}>
-                  <div style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "8px" }}>{label}</div>
+                  <div style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "8px" }}>{label}</div>
                   <div style={{ fontSize: "22px", fontWeight: 700, fontFamily: "monospace", color }}>AED {fmt(Math.abs(value))}</div>
-                  <div style={{ fontSize: "11px", color: "#a3a3a3", marginTop: "4px" }}>{report.from_date} – {report.to_date}</div>
+                  <div style={{ fontSize: "11px", color: "#5a6b89", marginTop: "4px" }}>{report.from_date} – {report.to_date}</div>
                 </div>
               ))}
             </div>
 
-            <div style={{ fontSize: "12px", color: "#a3a3a3" }}>
+            <div style={{ fontSize: "12px", color: "#5a6b89" }}>
               {report.voucher_count} voucher{report.voucher_count !== 1 ? "s" : ""} in period · only approved and synced vouchers are included
             </div>
 

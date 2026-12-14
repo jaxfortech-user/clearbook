@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { buttonVariants } from "@/components/ui/button";
 import { Topbar } from "@/components/layout/topbar";
 import { Users, FileText, Receipt, AlertCircle, ArrowUpRight, RefreshCw, Clock, CheckCircle, Upload, Wifi } from "lucide-react";
 import { getDashboard, type DashboardData } from "@/lib/api";
@@ -24,7 +26,7 @@ const statusDot: Record<string, string> = {
   success: "#059669",
   warning: "#b45309",
   danger: "#dc2626",
-  default: "#a3a3a3",
+  default: "#5a6b89",
 };
 
 export default function DashboardPage() {
@@ -65,34 +67,18 @@ export default function DashboardPage() {
   }, [fetchData]);
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
         title="Dashboard"
         subtitle={today}
         actions={
-          <button
-            style={{
-              height: "32px",
-              padding: "0 14px",
-              background: "#5266eb",
-              color: "#fff",
-              border: "none",
-              borderRadius: "8px",
-              fontSize: "12.5px",
-              fontWeight: 600,
-              cursor: "pointer",
-              fontFamily: "var(--font-family-sans)",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = "#4254d4")}
-            onMouseLeave={(e) => (e.currentTarget.style.background = "#5266eb")}
-            onClick={() => router.push("/clients")}
-          >
-            + New Client
-          </button>
+          <Link className={buttonVariants({ size: "md" })} href="/clients">
+            View clients <ArrowUpRight aria-hidden />
+          </Link>
         }
       />
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "20px" }}>
+      <div className="dashboard-content">
 
         {/* Loading */}
         {loading && (
@@ -104,7 +90,7 @@ export default function DashboardPage() {
                   key={i}
                   style={{
                     background: "#ffffff",
-                    border: "1px solid #ebebeb",
+                    border: "1px solid #e3e8f2",
                     borderRadius: "12px",
                     padding: "20px",
                     height: "108px",
@@ -117,7 +103,7 @@ export default function DashboardPage() {
             <div
               style={{
                 background: "#ffffff",
-                border: "1px solid #ebebeb",
+                border: "1px solid #e3e8f2",
                 borderRadius: "12px",
                 height: "280px",
                 animation: "pulse 1.5s ease-in-out infinite",
@@ -187,7 +173,7 @@ export default function DashboardPage() {
                     key={key}
                     style={{
                       background: "#ffffff",
-                      border: "1px solid #ebebeb",
+                      border: "1px solid #e3e8f2",
                       borderRadius: "12px",
                       padding: "20px",
                       display: "flex",
@@ -207,7 +193,7 @@ export default function DashboardPage() {
                         style={{
                           fontSize: "11px",
                           fontWeight: 600,
-                          color: "#a3a3a3",
+                          color: "#5a6b89",
                           textTransform: "uppercase",
                           letterSpacing: "0.06em",
                         }}
@@ -239,7 +225,7 @@ export default function DashboardPage() {
                           fontWeight: 600,
                           lineHeight: 1,
                           letterSpacing: "-0.02em",
-                          color: urgent ? "#dc2626" : "#0a0a0a",
+                          color: urgent ? "#dc2626" : "#192952",
                         }}
                       >
                         {value}
@@ -248,7 +234,7 @@ export default function DashboardPage() {
                         style={{
                           fontSize: "12px",
                           marginTop: "6px",
-                          color: urgent ? "#dc2626" : "#a3a3a3",
+                          color: urgent ? "#dc2626" : "#5a6b89",
                         }}
                       >
                         {statSub[key]}
@@ -285,8 +271,8 @@ export default function DashboardPage() {
                     label: "Posted to Tally",
                     value: data.extraStats.postedVouchers ?? 0,
                     icon: Upload,
-                    color: "#5266eb",
-                    bg: "#eef0fd",
+                    color: "#2f52c4",
+                    bg: "#eaf0fb",
                     href: "/vouchers?status=posted_to_tally",
                     sub: "Synced entries",
                   },
@@ -305,7 +291,7 @@ export default function DashboardPage() {
                     onClick={() => router.push(href)}
                     style={{
                       background: "#ffffff",
-                      border: "1px solid #ebebeb",
+                      border: "1px solid #e3e8f2",
                       borderRadius: "12px",
                       padding: "16px 20px",
                       display: "flex",
@@ -333,13 +319,13 @@ export default function DashboardPage() {
                       <Icon size={18} color={color} strokeWidth={2} />
                     </div>
                     <div>
-                      <p style={{ fontSize: "22px", fontWeight: 700, color: "#0a0a0a", lineHeight: 1 }}>
+                      <p style={{ fontSize: "22px", fontWeight: 700, color: "#192952", lineHeight: 1 }}>
                         {value}
                       </p>
                       <p style={{ fontSize: "12px", fontWeight: 600, color: "#525252", marginTop: "3px" }}>
                         {label}
                       </p>
-                      <p style={{ fontSize: "11px", color: "#a3a3a3", marginTop: "1px" }}>
+                      <p style={{ fontSize: "11px", color: "#5a6b89", marginTop: "1px" }}>
                         {sub}
                       </p>
                     </div>
@@ -352,7 +338,7 @@ export default function DashboardPage() {
             <div
               style={{
                 background: "#ffffff",
-                border: "1px solid #ebebeb",
+                border: "1px solid #e3e8f2",
                 borderRadius: "12px",
                 boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
                 overflow: "hidden",
@@ -364,14 +350,14 @@ export default function DashboardPage() {
                   alignItems: "center",
                   justifyContent: "space-between",
                   padding: "16px 20px",
-                  borderBottom: "1px solid #ebebeb",
+                  borderBottom: "1px solid #e3e8f2",
                 }}
               >
                 <div>
-                  <h2 style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>
+                  <h2 style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>
                     Recent Activity
                   </h2>
-                  <p style={{ fontSize: "11px", color: "#a3a3a3", marginTop: "2px" }}>
+                  <p style={{ fontSize: "11px", color: "#5a6b89", marginTop: "2px" }}>
                     Latest updates across all clients
                   </p>
                 </div>
@@ -381,7 +367,7 @@ export default function DashboardPage() {
                     alignItems: "center",
                     gap: "4px",
                     fontSize: "12px",
-                    color: "#5266eb",
+                    color: "#2f52c4",
                     fontWeight: 500,
                     background: "none",
                     border: "none",
@@ -389,7 +375,7 @@ export default function DashboardPage() {
                     padding: "4px 8px",
                     borderRadius: "6px",
                   }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#eef0fd")}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = "#eaf0fb")}
                   onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
                 >
                   View all <ArrowUpRight size={12} />
@@ -401,7 +387,7 @@ export default function DashboardPage() {
                   style={{
                     padding: "48px 20px",
                     textAlign: "center",
-                    color: "#a3a3a3",
+                    color: "#5a6b89",
                     fontSize: "13px",
                   }}
                 >
@@ -418,12 +404,12 @@ export default function DashboardPage() {
                       padding: "12px 20px",
                       borderBottom:
                         i < data.recentActivity.length - 1
-                          ? "1px solid #ebebeb"
+                          ? "1px solid #e3e8f2"
                           : "none",
                       cursor: "pointer",
                     }}
                     onMouseEnter={(e) =>
-                      (e.currentTarget.style.background = "#fafafa")
+                      (e.currentTarget.style.background = "#f3f5fa")
                     }
                     onMouseLeave={(e) =>
                       (e.currentTarget.style.background = "transparent")
@@ -461,7 +447,7 @@ export default function DashboardPage() {
                           style={{
                             fontSize: "13px",
                             fontWeight: 500,
-                            color: "#0a0a0a",
+                            color: "#192952",
                             lineHeight: 1,
                           }}
                         >
@@ -470,7 +456,7 @@ export default function DashboardPage() {
                         <p
                           style={{
                             fontSize: "11px",
-                            color: "#a3a3a3",
+                            color: "#5a6b89",
                             marginTop: "3px",
                           }}
                         >
@@ -519,7 +505,7 @@ export default function DashboardPage() {
                       <span
                         style={{
                           fontSize: "11px",
-                          color: "#a3a3a3",
+                          color: "#5a6b89",
                           minWidth: "36px",
                           textAlign: "right",
                         }}

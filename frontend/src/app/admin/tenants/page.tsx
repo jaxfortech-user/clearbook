@@ -9,7 +9,7 @@ import { getAuthUser, clearToken } from "@/lib/auth";
 const PLANS = ["trial", "professional", "enterprise"];
 const PLAN_COLOR: Record<string, string> = {
   trial: "#f59e0b",
-  professional: "#5266eb",
+  professional: "#2f52c4",
   enterprise: "#7c3aed",
 };
 
@@ -62,17 +62,17 @@ export default function TenantsPage() {
 
   function handleLogout() { clearToken(); router.push("/login"); }
 
-  const inp: React.CSSProperties = { height: "36px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a", background: "#fff", width: "100%", outline: "none", fontFamily: "var(--font-family-sans)" };
+  const inp: React.CSSProperties = { height: "36px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", width: "100%", outline: "none", fontFamily: "var(--font-family-sans)" };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa", fontFamily: "var(--font-family-sans)" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa", fontFamily: "var(--font-family-sans)" }}>
       {/* Top bar */}
-      <div style={{ background: "#fff", borderBottom: "1px solid #ebebeb", padding: "0 32px", height: "56px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <div style={{ background: "#fff", borderBottom: "1px solid #e3e8f2", padding: "0 32px", height: "56px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <div style={{ width: "28px", height: "28px", background: "#5266eb", borderRadius: "7px", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div style={{ width: "28px", height: "28px", background: "#2f52c4", borderRadius: "7px", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <BookOpen size={14} color="#fff" strokeWidth={2.5} />
           </div>
-          <span style={{ fontSize: "14px", fontWeight: 700, color: "#0a0a0a" }}>Clearbook</span>
+          <span style={{ fontSize: "14px", fontWeight: 700, color: "#192952" }}>Clearbook</span>
           <span style={{ fontSize: "12px", color: "#a0a0a0", marginLeft: "4px" }}>/ Super Admin</span>
         </div>
         <button onClick={handleLogout} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", color: "#6b7280", background: "none", border: "none", cursor: "pointer" }}>
@@ -84,10 +84,10 @@ export default function TenantsPage() {
         {/* Header */}
         <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "24px" }}>
           <div>
-            <h1 style={{ fontSize: "20px", fontWeight: 700, color: "#0a0a0a", margin: 0 }}>CA Tenants</h1>
+            <h1 style={{ fontSize: "20px", fontWeight: 700, color: "#192952", margin: 0 }}>CA Tenants</h1>
             <p style={{ fontSize: "13px", color: "#6b7280", margin: "4px 0 0" }}>Manage CA firms on the Clearbook platform</p>
           </div>
-          <button onClick={() => setShowNew(true)} style={{ display: "flex", alignItems: "center", gap: "7px", height: "36px", padding: "0 16px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+          <button onClick={() => setShowNew(true)} style={{ display: "flex", alignItems: "center", gap: "7px", height: "36px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
             <Plus size={14} /> Add CA Firm
           </button>
         </div>
@@ -102,12 +102,12 @@ export default function TenantsPage() {
             { label: "Active Firms", value: tenants.filter(t => t.is_active).length, icon: CheckCircle },
             { label: "Total Clients", value: tenants.reduce((s, t) => s + t.client_count, 0), icon: Briefcase },
           ].map(({ label, value, icon: Icon }) => (
-            <div key={label} style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "10px", padding: "18px 20px", display: "flex", alignItems: "center", gap: "14px" }}>
-              <div style={{ width: "36px", height: "36px", background: "#eef0fd", borderRadius: "8px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                <Icon size={16} color="#5266eb" />
+            <div key={label} style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "10px", padding: "18px 20px", display: "flex", alignItems: "center", gap: "14px" }}>
+              <div style={{ width: "36px", height: "36px", background: "#eaf0fb", borderRadius: "8px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                <Icon size={16} color="#2f52c4" />
               </div>
               <div>
-                <div style={{ fontSize: "22px", fontWeight: 700, color: "#0a0a0a", lineHeight: 1 }}>{loading ? "—" : value}</div>
+                <div style={{ fontSize: "22px", fontWeight: 700, color: "#192952", lineHeight: 1 }}>{loading ? "—" : value}</div>
                 <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "3px" }}>{label}</div>
               </div>
             </div>
@@ -115,7 +115,7 @@ export default function TenantsPage() {
         </div>
 
         {/* Tenant table */}
-        <div style={{ background: "#fff", border: "1px solid #ebebeb", borderRadius: "10px", overflow: "hidden" }}>
+        <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "10px", overflow: "hidden" }}>
         <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable register"><div style={{ minWidth: 700 }}>
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) 90px 80px 80px 100px", padding: "10px 20px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
             <span>CA Firm</span><span>Contact</span><span>Plan</span><span>Users</span><span>Clients</span><span>Status</span>
@@ -129,7 +129,7 @@ export default function TenantsPage() {
           {tenants.map((t, i) => (
             <div key={t.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) 90px 80px 80px 100px", padding: "14px 20px", borderBottom: i < tenants.length - 1 ? "1px solid #f5f5f5" : "none", alignItems: "center" }}>
               <div>
-                <div style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>{t.name}</div>
+                <div style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>{t.name}</div>
                 <div style={{ fontSize: "11px", color: "#a0a0a0", marginTop: "2px" }}>{t.slug}</div>
               </div>
               <div style={{ fontSize: "12px", color: "#6b7280", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.contact_email || "—"}</div>
@@ -155,7 +155,7 @@ export default function TenantsPage() {
       {showNew && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }} onClick={() => setShowNew(false)}>
           <div style={{ maxWidth: "calc(100vw - 32px)",  background: "#fff", borderRadius: "12px", padding: "28px", width: "480px", maxHeight: "90vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
-            <h2 style={{ fontSize: "16px", fontWeight: 700, color: "#0a0a0a", margin: "0 0 20px" }}>Add CA Firm</h2>
+            <h2 style={{ fontSize: "16px", fontWeight: 700, color: "#192952", margin: "0 0 20px" }}>Add CA Firm</h2>
             <form onSubmit={handleCreate}>
               <div style={{ display: "grid", gap: "14px" }}>
                 <div>
@@ -195,7 +195,7 @@ export default function TenantsPage() {
               {error && <div style={{ marginTop: "12px", fontSize: "12px", color: "#dc2626" }}>{error}</div>}
               <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "10px", marginTop: "20px" }}>
                 <button type="button" onClick={() => setShowNew(false)} style={{ flex: 1, height: "36px", background: "#f5f5f5", border: "none", borderRadius: "8px", fontSize: "13px", cursor: "pointer" }}>Cancel</button>
-                <button type="submit" disabled={saving} style={{ flex: 2, height: "36px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer", opacity: saving ? 0.7 : 1 }}>
+                <button type="submit" disabled={saving} style={{ flex: 2, height: "36px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer", opacity: saving ? 0.7 : 1 }}>
                   {saving ? "Creating…" : "Create Tenant"}
                 </button>
               </div>

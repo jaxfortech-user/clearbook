@@ -2,13 +2,12 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Users,
   FileText,
   Receipt,
-  Settings,
   BookOpen,
   ChevronDown,
   LogOut,
@@ -21,7 +20,6 @@ import {
   Menu,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { clearToken, getAuthUser } from "@/lib/auth";
 
 const nav = [
@@ -55,310 +53,129 @@ const settingsNav = [
   { href: "/settings/connectors", label: "Tally PCs", icon: Monitor },
 ];
 
+type NavigationItem = (typeof nav)[number];
+
+function NavLinks({ items, pathname, onNavigate }: {
+  items: NavigationItem[];
+  pathname: string;
+  onNavigate: () => void;
+}) {
+  return items.map(({ href, label, icon: Icon }) => {
+    const active = pathname === href || (href !== "/reports" && pathname.startsWith(href + "/"));
+    return (
+      <Link key={href} href={href} className="sidebar-link"
+        aria-current={active ? (pathname === href ? "page" : "location") : undefined}
+        onClick={onNavigate}>
+        <Icon size={17} strokeWidth={1.8} aria-hidden />
+        <span>{label}</span>
+      </Link>
+    );
+  });
+}
+
+const financeLinks = [{ href: "/reports", label: "Financial Reports", icon: Landmark }, ...reportsNav];
+const adminLinks = [{ href: "/admin/tenants", label: "Tenants", icon: Building2 }];
+
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [userOpen, setUserOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [authUser, setAuthUser] = useState<ReturnType<typeof getAuthUser>>(null);
-  const isSuperAdmin = authUser?.role === "super_admin";
+  const inFinance = financeLinks.some(({ href }) => pathname === href || pathname.startsWith(href + "/"));
 
   useEffect(() => {
     setAuthUser(getAuthUser());
   }, []);
 
   useEffect(() => {
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileOpen(false); };
+    if (!mobileOpen && !userOpen) return;
+    function close(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (mobileOpen) {
+        setMobileOpen(false);
+        document.getElementById("mobile-navigation-toggle")?.focus();
+      }
+      if (userOpen) {
+        setUserOpen(false);
+        if (!mobileOpen) document.getElementById("sidebar-account-toggle")?.focus();
+      }
+    }
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, []);
+  }, [mobileOpen, userOpen]);
+
+  function closeNavigation() {
+    setMobileOpen(false);
+    setUserOpen(false);
+  }
 
   function handleLogout() {
     clearToken();
+    closeNavigation();
     router.push("/login");
   }
 
+  const accountName = authUser?.full_name || authUser?.email?.split("@")[0] || "User";
+  const linkProps = { pathname, onNavigate: closeNavigation };
 
   return (
     <>
-    <div className="mobile-navigation">
-      <button type="button" aria-label={mobileOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileOpen} aria-controls="app-sidebar" onClick={() => setMobileOpen(!mobileOpen)}>
-        {mobileOpen ? <X size={20} /> : <Menu size={20} />}
-      </button>
-      <span>Clearbook</span>
-    </div>
-    {mobileOpen && <button type="button" className="navigation-backdrop" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
-    <aside id="app-sidebar" className="app-sidebar" data-open={mobileOpen} onClick={event => { if ((event.target as HTMLElement).closest("a")) setMobileOpen(false); }} style={{
-      position: "fixed",
-      top: 0,
-      left: 0,
-      width: "236px",
-      height: "100vh",
-      background: "#ffffff",
-      borderRight: "1px solid #ebebeb",
-      display: "flex",
-      flexDirection: "column",
-      zIndex: 50,
-      fontFamily: "var(--font-family-sans)",
-    }}>
-
-      {/* Logo */}
-      <div style={{
-        height: "56px",
-        display: "flex",
-        alignItems: "center",
-        padding: "0 18px",
-        borderBottom: "1px solid #f0f0f0",
-        gap: "10px",
-        flexShrink: 0,
-      }}>
-        <div style={{
-          width: "28px",
-          height: "28px",
-          background: "#5266eb",
-          borderRadius: "7px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          flexShrink: 0,
-        }}>
-          <BookOpen size={14} color="#fff" strokeWidth={2.5} />
-        </div>
-        <div>
-          <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0a0a0a", letterSpacing: "-0.3px", lineHeight: 1 }}>
-            Clearbook
-          </div>
-          <div style={{ fontSize: "10px", color: "#a3a3a3", marginTop: "2px", fontWeight: 500 }}>
-            CA Platform
-          </div>
-        </div>
-      </div>
-
-      {/* Nav */}
-      <nav style={{ flex: 1, padding: "10px 10px", overflowY: "auto" }}>
-        <div style={{ marginBottom: "4px" }}>
-          <div style={{
-            fontSize: "10px",
-            fontWeight: 600,
-            color: "#c0c0c0",
-            letterSpacing: "0.07em",
-            textTransform: "uppercase",
-            padding: "8px 8px 4px",
-          }}>
-            Workspace
-          </div>
-        </div>
-
-        {nav.map(({ href, label, icon: Icon }) => {
-          const active = pathname === href || pathname.startsWith(href + "/");
-          return (
-            <Link
-              key={href}
-              href={href}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "9px",
-                padding: "7px 10px",
-                borderRadius: "7px",
-                marginBottom: "1px",
-                fontSize: "13px",
-                fontWeight: active ? 600 : 450,
-                color: active ? "#5266eb" : "#525252",
-                background: active ? "#eef0fd" : "transparent",
-                textDecoration: "none",
-                transition: "background 0.1s, color 0.1s",
-              }}
-              onMouseEnter={e => {
-                if (!active) {
-                  (e.currentTarget as HTMLElement).style.background = "#f5f5f5";
-                  (e.currentTarget as HTMLElement).style.color = "#0a0a0a";
-                }
-              }}
-              onMouseLeave={e => {
-                if (!active) {
-                  (e.currentTarget as HTMLElement).style.background = "transparent";
-                  (e.currentTarget as HTMLElement).style.color = "#525252";
-                }
-              }}
-            >
-              <Icon
-                size={15}
-                strokeWidth={active ? 2.2 : 1.8}
-                color={active ? "#5266eb" : "currentColor"}
-              />
-              {label}
-            </Link>
-          );
-        })}
-
-        <div style={{ marginTop: "12px", marginBottom: "4px" }}>
-          <div style={{
-            fontSize: "10px",
-            fontWeight: 600,
-            color: "#c0c0c0",
-            letterSpacing: "0.07em",
-            textTransform: "uppercase",
-            padding: "8px 8px 4px",
-          }}>
-            Finance
-          </div>
-        </div>
-
-        {reportsNav.map(({ href, label, icon: Icon }) => {
-          const active = pathname === href || pathname.startsWith(href + "/");
-          return (
-            <Link
-              key={href}
-              href={href}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "9px",
-                padding: "7px 10px",
-                borderRadius: "7px",
-                marginBottom: "1px",
-                fontSize: "13px",
-                fontWeight: active ? 600 : 450,
-                color: active ? "#5266eb" : "#525252",
-                background: active ? "#eef0fd" : "transparent",
-                textDecoration: "none",
-                transition: "background 0.1s, color 0.1s",
-              }}
-              onMouseEnter={e => {
-                if (!active) {
-                  (e.currentTarget as HTMLElement).style.background = "#f5f5f5";
-                  (e.currentTarget as HTMLElement).style.color = "#0a0a0a";
-                }
-              }}
-              onMouseLeave={e => {
-                if (!active) {
-                  (e.currentTarget as HTMLElement).style.background = "transparent";
-                  (e.currentTarget as HTMLElement).style.color = "#525252";
-                }
-              }}
-            >
-              <Icon
-                size={15}
-                strokeWidth={active ? 2.2 : 1.8}
-                color={active ? "#5266eb" : "currentColor"}
-              />
-              {label}
-            </Link>
-          );
-        })}
-
-        {isSuperAdmin && (
-          <>
-            <div style={{ marginTop: "12px", marginBottom: "4px" }}>
-              <div style={{ fontSize: "10px", fontWeight: 600, color: "#c0c0c0", letterSpacing: "0.07em", textTransform: "uppercase", padding: "8px 8px 4px" }}>
-                Platform Admin
-              </div>
-            </div>
-            {[{ href: "/admin/tenants", label: "Tenants", icon: Building2 }].map(({ href, label, icon: Icon }) => {
-              const active = pathname === href || pathname.startsWith(href + "/");
-              return (
-                <Link key={href} href={href} style={{ display: "flex", alignItems: "center", gap: "9px", padding: "7px 10px", borderRadius: "7px", marginBottom: "1px", fontSize: "13px", fontWeight: active ? 600 : 450, color: active ? "#5266eb" : "#525252", background: active ? "#eef0fd" : "transparent", textDecoration: "none", transition: "background 0.1s, color 0.1s" }}
-                  onMouseEnter={e => { if (!active) { (e.currentTarget as HTMLElement).style.background = "#f5f5f5"; (e.currentTarget as HTMLElement).style.color = "#0a0a0a"; } }}
-                  onMouseLeave={e => { if (!active) { (e.currentTarget as HTMLElement).style.background = "transparent"; (e.currentTarget as HTMLElement).style.color = "#525252"; } }}
-                >
-                  <Icon size={15} strokeWidth={active ? 2.2 : 1.8} color={active ? "#5266eb" : "currentColor"} />
-                  {label}
-                </Link>
-              );
-            })}
-          </>
-        )}
-      </nav>
-
-      {/* Bottom */}
-      <div style={{
-        borderTop: "1px solid #f0f0f0",
-        padding: "10px",
-        flexShrink: 0,
-      }}>
-        {settingsNav.map(({ href, label, icon: Icon }) => {
-          const active = pathname === href || pathname.startsWith(href + "/");
-          return (
-            <Link key={href} href={href} style={{ display: "flex", alignItems: "center", gap: "9px", padding: "7px 10px", borderRadius: "7px", fontSize: "13px", fontWeight: active ? 600 : 450, color: active ? "#5266eb" : "#525252", background: active ? "#eef0fd" : "transparent", textDecoration: "none", marginBottom: "2px", transition: "background 0.1s" }}
-              onMouseEnter={e => { if (!active) { (e.currentTarget as HTMLElement).style.background = "#f5f5f5"; (e.currentTarget as HTMLElement).style.color = "#0a0a0a"; } }}
-              onMouseLeave={e => { if (!active) { (e.currentTarget as HTMLElement).style.background = "transparent"; (e.currentTarget as HTMLElement).style.color = "#525252"; } }}
-            >
-              <Icon size={15} strokeWidth={active ? 2.2 : 1.8} color={active ? "#5266eb" : "currentColor"} />
-              {label}
-            </Link>
-          );
-        })}
-
-        <button
-          onClick={() => setUserOpen(o => !o)}
-          style={{
-            width: "100%",
-            display: "flex",
-            alignItems: "center",
-            gap: "9px",
-            padding: "8px 10px",
-            borderRadius: "8px",
-            background: "#fafafa",
-            border: "1px solid #ebebeb",
-            cursor: "pointer",
-            textAlign: "left",
-            transition: "background 0.1s",
-          }}
-          onMouseEnter={e => (e.currentTarget.style.background = "#f0f0f0")}
-          onMouseLeave={e => (e.currentTarget.style.background = "#fafafa")}
-        >
-          <div style={{
-            width: "24px",
-            height: "24px",
-            borderRadius: "50%",
-            background: "#5266eb",
-            color: "#fff",
-            fontSize: "10px",
-            fontWeight: 700,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-            letterSpacing: "0.02em",
-          }}>
-            {(authUser?.full_name || authUser?.email || "U").slice(0, 2).toUpperCase()}
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: "12px", fontWeight: 600, color: "#0a0a0a", lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {authUser?.full_name || authUser?.email?.split("@")[0] || "User"}
-            </div>
-            <div style={{ fontSize: "10.5px", color: "#a3a3a3", marginTop: "1px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {authUser?.email || ""}
-            </div>
-          </div>
-          <ChevronDown size={12} color="#c0c0c0" style={{ flexShrink: 0, transform: userOpen ? "rotate(180deg)" : "rotate(0deg)", transition: "transform 0.15s" }} />
+      <div className="mobile-navigation">
+        <button id="mobile-navigation-toggle" type="button"
+          aria-label={mobileOpen ? "Close navigation" : "Open navigation"}
+          aria-expanded={mobileOpen} aria-controls="app-sidebar"
+          onClick={() => mobileOpen ? closeNavigation() : setMobileOpen(true)}>
+          {mobileOpen ? <X size={20} /> : <Menu size={20} />}
         </button>
-
-        {userOpen && (
-          <div style={{
-            marginTop: "6px",
-            background: "#ffffff",
-            border: "1px solid #ebebeb",
-            borderRadius: "8px",
-            overflow: "hidden",
-            boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
-          }}>
-            <button onClick={handleLogout} style={{
-              width: "100%", display: "flex", alignItems: "center", gap: "8px",
-              padding: "9px 12px", fontSize: "13px", color: "#dc2626",
-              background: "none", border: "none", cursor: "pointer", textAlign: "left",
-              fontFamily: "var(--font-family-sans)",
-            }}
-              onMouseEnter={e => (e.currentTarget.style.background = "#fee2e2")}
-              onMouseLeave={e => (e.currentTarget.style.background = "none")}
-            >
-              <LogOut size={13} /> Sign out
+        <span>Clearbook</span>
+      </div>
+      {mobileOpen && <button type="button" className="navigation-backdrop" tabIndex={-1}
+        aria-label="Close navigation" onClick={closeNavigation} />}
+      <aside id="app-sidebar" className="app-sidebar" data-open={mobileOpen}>
+        <Link className="sidebar-brand" href="/dashboard" onClick={closeNavigation}>
+          <span className="brand-mark"><BookOpen size={21} strokeWidth={2} aria-hidden /></span>
+          <span><strong>Clearbook</strong><small>CA Practice Platform</small></span>
+        </Link>
+        <nav aria-label="Workspace navigation" className="sidebar-nav">
+          <div className="sidebar-group">
+            <p className="sidebar-label">Workspace</p>
+            <NavLinks items={nav} {...linkProps} />
+          </div>
+          <details className="sidebar-group sidebar-finance" key={String(inFinance)} open={inFinance}>
+            <summary className="sidebar-link">
+              <Landmark size={17} strokeWidth={1.8} aria-hidden />
+              <span>Finance</span>
+              <ChevronDown className="sidebar-chevron" size={15} aria-hidden />
+            </summary>
+            <div className="sidebar-nested"><NavLinks items={financeLinks} {...linkProps} /></div>
+          </details>
+          <div className="sidebar-group">
+            <p className="sidebar-label">Settings</p>
+            <NavLinks items={settingsNav} {...linkProps} />
+          </div>
+          {authUser?.role === "super_admin" && (
+            <div className="sidebar-group">
+              <p className="sidebar-label">Platform admin</p>
+              <NavLinks items={adminLinks} {...linkProps} />
+            </div>
+          )}
+        </nav>
+        <div className="sidebar-account">
+          <button id="sidebar-account-toggle" className="sidebar-account-toggle" type="button"
+            aria-expanded={userOpen} aria-controls="sidebar-account-actions"
+            onClick={() => setUserOpen(open => !open)}>
+            <span className="sidebar-avatar" aria-hidden>{accountName.slice(0, 2).toUpperCase()}</span>
+            <span className="sidebar-account-text"><strong>{accountName}</strong><small>{authUser?.email}</small></span>
+            <ChevronDown className="sidebar-chevron" size={15} aria-hidden />
+          </button>
+          <div id="sidebar-account-actions" hidden={!userOpen}>
+            <button className="sidebar-link sidebar-signout" type="button" onClick={handleLogout}>
+              <LogOut size={16} aria-hidden /> Sign out
             </button>
           </div>
-        )}
-      </div>
-    </aside>
+        </div>
+      </aside>
     </>
   );
 }

@@ -11,7 +11,7 @@ const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const inputStyle = {
   height: "36px", padding: "0 11px", borderRadius: "7px",
-  border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a",
+  border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952",
   background: "#ffffff", outline: "none", width: "100%",
   fontFamily: "var(--font-family-sans)", boxSizing: "border-box" as const,
 };
@@ -23,7 +23,7 @@ function Field({ label, hint, required, children }: { label: string; hint?: stri
         {label}{required && <span style={{ color: "#dc2626", marginLeft: "2px" }}>*</span>}
       </label>
       {children}
-      {hint && <p style={{ fontSize: "11.5px", color: "#a3a3a3", margin: 0 }}>{hint}</p>}
+      {hint && <p style={{ fontSize: "11.5px", color: "#5a6b89", margin: 0 }}>{hint}</p>}
     </div>
   );
 }
@@ -42,12 +42,12 @@ function CopyField({ label, value, mono }: { label: string; value: string; mono?
       <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "8px" }}>
         <div style={{
           flex: 1, height: "36px", padding: "0 11px", borderRadius: "7px",
-          border: "1px solid #e0e0e0", fontSize: "12.5px", color: "#0a0a0a",
+          border: "1px solid #e0e0e0", fontSize: "12.5px", color: "#192952",
           background: "#f5f5f5", fontFamily: mono ? "monospace" : "var(--font-family-sans)",
           display: "flex", alignItems: "center", overflow: "hidden",
           whiteSpace: "nowrap" as const, textOverflow: "ellipsis",
         }}>
-          {value || <span style={{ color: "#a3a3a3" }}>—</span>}
+          {value || <span style={{ color: "#5a6b89" }}>—</span>}
         </div>
         <button
           onClick={handleCopy}
@@ -71,7 +71,7 @@ const STATUS_STYLE: Record<string, { color: string; label: string }> = {
   connected:     { color: "#059669", label: "Tally PC online" },
   tally_offline: { color: "#f59e0b", label: "Tally PC running, Tally closed" },
   offline:       { color: "#f59e0b", label: "Tally PC offline" },
-  not_installed: { color: "#a3a3a3", label: "No Tally PC assigned" },
+  not_installed: { color: "#5a6b89", label: "No Tally PC assigned" },
 };
 
 type ConnectorOption = { id: string; name: string; status: string };
@@ -230,19 +230,19 @@ function TallySettingsInner() {
   const statusInfo = STATUS_STYLE[connectorStatus] ?? STATUS_STYLE["not_installed"];
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar title="Settings" subtitle="Tally Integration" />
 
-      <div style={{ padding: "24px 28px", maxWidth: "600px", display: "flex", flexDirection: "column", gap: "20px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", maxWidth: "600px", display: "flex", flexDirection: "column", gap: "20px" }}>
 
         {/* Header card */}
-        <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", gap: "14px" }}>
-          <div style={{ width: "40px", height: "40px", background: "#eef0fd", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-            <Plug size={18} color="#5266eb" />
+        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", gap: "14px" }}>
+          <div style={{ width: "40px", height: "40px", background: "#eaf0fb", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+            <Plug size={18} color="#2f52c4" />
           </div>
           <div>
-            <p style={{ fontSize: "14px", fontWeight: 650, color: "#0a0a0a", margin: 0 }}>Tally Integration</p>
-            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: "2px 0 0" }}>
+            <p style={{ fontSize: "14px", fontWeight: 650, color: "#192952", margin: 0 }}>Tally Integration</p>
+            <p style={{ fontSize: "12px", color: "#5a6b89", margin: "2px 0 0" }}>
               Configure your Tally connection to post approved vouchers directly into Tally.
             </p>
           </div>
@@ -264,12 +264,12 @@ function TallySettingsInner() {
 
         {/* Tally PC assignment */}
         {clientId && (
-          <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a", display: "flex", alignItems: "center", gap: "8px" }}>
-                <Monitor size={14} color="#5266eb" /> Tally PC
+          <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+            <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952", display: "flex", alignItems: "center", gap: "8px" }}>
+                <Monitor size={14} color="#2f52c4" /> Tally PC
               </span>
-              <Link href="/settings/connectors" style={{ fontSize: "12px", color: "#5266eb", fontWeight: 500, textDecoration: "none" }}>
+              <Link href="/settings/connectors" style={{ fontSize: "12px", color: "#2f52c4", fontWeight: 500, textDecoration: "none" }}>
                 Manage Tally PCs →
               </Link>
             </div>
@@ -278,7 +278,7 @@ function TallySettingsInner() {
                 The Tally PC where this client's books are open. Vouchers for this client are posted through that PC.
               </p>
               {loading ? (
-                <div style={{ color: "#a3a3a3", fontSize: "12.5px" }}>Loading…</div>
+                <div style={{ color: "#5a6b89", fontSize: "12.5px" }}>Loading…</div>
               ) : (
                 <select
                   value={connectorId}
@@ -293,7 +293,7 @@ function TallySettingsInner() {
               )}
               {connectors.length === 0 && !loading && (
                 <p style={{ fontSize: "12px", color: "#92400e", margin: 0 }}>
-                  No Tally PCs yet. <Link href="/settings/connectors" style={{ color: "#5266eb" }}>Add one</Link> first.
+                  No Tally PCs yet. <Link href="/settings/connectors" style={{ color: "#2f52c4" }}>Add one</Link> first.
                 </p>
               )}
             </div>
@@ -301,13 +301,13 @@ function TallySettingsInner() {
         )}
 
         {/* Config form */}
-        <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-          <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb" }}>
-            <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Connection Settings</span>
+        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+          <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
+            <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Connection Settings</span>
           </div>
           <div style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: "16px" }}>
             {loading && (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#a3a3a3", fontSize: "12.5px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#5a6b89", fontSize: "12.5px" }}>
                 <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> Loading settings…
               </div>
             )}
@@ -317,7 +317,7 @@ function TallySettingsInner() {
                 onChange={e => { setCompany(e.target.value); setTestError(""); }}
                 placeholder="e.g. ABC Trading LLC"
                 style={{ ...inputStyle, borderColor: testError ? "#dc2626" : "#e0e0e0" }}
-                onFocus={e => (e.target.style.borderColor = testError ? "#dc2626" : "#5266eb")}
+                onFocus={e => (e.target.style.borderColor = testError ? "#dc2626" : "#2f52c4")}
                 onBlur={e => (e.target.style.borderColor = testError ? "#dc2626" : "#e0e0e0")}
               />
               {testError && (
@@ -333,7 +333,7 @@ function TallySettingsInner() {
                   onChange={e => setHost(e.target.value)}
                   placeholder="localhost"
                   style={inputStyle}
-                  onFocus={e => (e.target.style.borderColor = "#5266eb")}
+                  onFocus={e => (e.target.style.borderColor = "#2f52c4")}
                   onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                 />
               </Field>
@@ -344,7 +344,7 @@ function TallySettingsInner() {
                   onChange={e => setPort(e.target.value)}
                   placeholder="9000"
                   style={{ ...inputStyle, fontFamily: "monospace" }}
-                  onFocus={e => (e.target.style.borderColor = "#5266eb")}
+                  onFocus={e => (e.target.style.borderColor = "#2f52c4")}
                   onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                 />
               </Field>
@@ -359,7 +359,7 @@ function TallySettingsInner() {
               </div>
             )}
           </div>
-          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 24px", borderTop: "1px solid #ebebeb" }}>
+          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 24px", borderTop: "1px solid #e3e8f2" }}>
             <button
               onClick={handleTest}
               disabled={testing}
@@ -373,9 +373,9 @@ function TallySettingsInner() {
             <button
               onClick={handleSave}
               disabled={!company.trim() || saving}
-              style={{ height: "34px", padding: "0 20px", background: !company.trim() ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: !company.trim() ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-              onMouseEnter={e => { if (company.trim()) e.currentTarget.style.background = "#4254d4"; }}
-              onMouseLeave={e => { if (company.trim()) e.currentTarget.style.background = "#5266eb"; }}
+              style={{ height: "34px", padding: "0 20px", background: !company.trim() ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: !company.trim() ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+              onMouseEnter={e => { if (company.trim()) e.currentTarget.style.background = "#2444a8"; }}
+              onMouseLeave={e => { if (company.trim()) e.currentTarget.style.background = "#2f52c4"; }}
             >
               {saving && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
               {saved && <CheckCircle size={12} />}
@@ -386,10 +386,10 @@ function TallySettingsInner() {
 
         {/* Push Ledgers card */}
         {clientId && (
-          <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-            <div style={{ padding: "14px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", gap: "10px" }}>
-              <Database size={14} color="#5266eb" />
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#0a0a0a" }}>Push Ledgers to Tally</span>
+          <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
+            <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", gap: "10px" }}>
+              <Database size={14} color="#2f52c4" />
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Push Ledgers to Tally</span>
             </div>
             <div style={{ padding: "16px 24px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
               <p style={{ fontSize: "12px", color: "#737373", margin: 0, lineHeight: "1.5" }}>
@@ -412,9 +412,9 @@ function TallySettingsInner() {
                 <button
                   onClick={handlePushLedgers}
                   disabled={pushingLedgers || !company.trim()}
-                  style={{ height: "34px", padding: "0 20px", background: pushingLedgers || !company.trim() ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: pushingLedgers || !company.trim() ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                  onMouseEnter={e => { if (!pushingLedgers && company.trim()) e.currentTarget.style.background = "#4254d4"; }}
-                  onMouseLeave={e => { if (!pushingLedgers && company.trim()) e.currentTarget.style.background = "#5266eb"; }}
+                  style={{ height: "34px", padding: "0 20px", background: pushingLedgers || !company.trim() ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: pushingLedgers || !company.trim() ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                  onMouseEnter={e => { if (!pushingLedgers && company.trim()) e.currentTarget.style.background = "#2444a8"; }}
+                  onMouseLeave={e => { if (!pushingLedgers && company.trim()) e.currentTarget.style.background = "#2f52c4"; }}
                 >
                   {pushingLedgers && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
                   {pushingLedgers ? "Pushing…" : "Push Ledgers to Tally"}
@@ -425,7 +425,7 @@ function TallySettingsInner() {
         )}
 
         {/* Help card */}
-        <div style={{ background: "#fafafa", border: "1px solid #ebebeb", borderRadius: "10px", padding: "14px 18px" }}>
+        <div style={{ background: "#f3f5fa", border: "1px solid #e3e8f2", borderRadius: "10px", padding: "14px 18px" }}>
           <p style={{ fontSize: "12px", fontWeight: 600, color: "#525252", margin: "0 0 6px" }}>How to enable Tally gateway</p>
           <ol style={{ margin: 0, paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "4px" }}>
             {[

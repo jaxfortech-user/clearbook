@@ -13,7 +13,7 @@ export const buttonVariants = cva(
         ghost:
           "bg-transparent text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-raised)] hover:text-[var(--color-text-primary)]",
         outline:
-          "border-indigo-200 bg-[var(--color-accent-soft)] text-[var(--color-accent-hover)] shadow-sm enabled:hover:border-indigo-300 enabled:hover:bg-indigo-100",
+          "border-[var(--color-border-strong)] bg-[var(--color-accent-soft)] text-[var(--color-accent-hover)] shadow-sm enabled:hover:border-[var(--color-accent)] enabled:hover:bg-[var(--color-surface-raised)]",
         danger:
           "bg-[var(--color-danger)] text-white hover:opacity-90 focus:ring-[var(--color-danger)]",
       },

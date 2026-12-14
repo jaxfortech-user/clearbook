@@ -13,7 +13,7 @@ function Bar({ value, max, color }: { value: number; max: number; color: string 
   return <div style={{ height: 8, background: `${color}20`, borderRadius: 4, overflow: "hidden", flex: 1 }}><div style={{ height: "100%", width: `${pct}%`, background: color, borderRadius: 4, transition: "width 0.5s" }} /></div>;
 }
 
-const CAT_COLORS = ["#5266eb", "#059669", "#b45309", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
+const CAT_COLORS = ["#2f52c4", "#059669", "#b45309", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
 
 export default function ExpenseAnalysisPage() {
   const [clients, setClients] = useState<Client[]>([]);
@@ -49,7 +49,7 @@ export default function ExpenseAnalysisPage() {
     <div style={{ minHeight: "100vh", background: COLORS.bg }}>
       <Topbar title="Expense Analysis" subtitle="Live Tally data · Spending breakdown by category"
         actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
@@ -88,7 +88,7 @@ export default function ExpenseAnalysisPage() {
           </div>
         )}
 
-        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #ebebeb", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Analysing expenses…</span></div>}
+        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #e3e8f2", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Analysing expenses…</span></div>}
         {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && rows.length > 0 && (

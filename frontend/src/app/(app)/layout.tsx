@@ -5,11 +5,12 @@ import { TallyQueueBanner } from "@/components/layout/tally-queue-banner";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
-      <Suspense fallback={<div style={{ width: "236px" }} />}>
+    <div className="app-shell">
+      <a className="skip-to-content" href="#workspace-content">Skip to content</a>
+      <Suspense>
         <Sidebar />
       </Suspense>
-      <div className="app-content">
+      <div className="app-content" id="workspace-content" tabIndex={-1}>
         <TallyQueueBanner />
         {children}
       </div>

@@ -113,25 +113,25 @@ export default function BankRecPage() {
   const matched = rec?.transactions.filter(t => t.matched) ?? [];
   const unmatched = rec?.transactions.filter(t => !t.matched) ?? [];
 
-  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#0a0a0a", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)", cursor: "pointer" as const };
+  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)", cursor: "pointer" as const };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#fafafa" }}>
+    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar title="Bank Reconciliation" subtitle="Upload statement · match transactions" />
       <div role="note" style={{ margin: "16px 28px", padding: 14, background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8 }}>
         Matching here reconciles the statement in Clearbook. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
       </div>
       {clientId && <label style={{margin:"12px 28px",display:"block"}}>Statement bank account <select value={bankLedger} onChange={e=>setBankLedger(e.target.value)}><option value="">Match the account printed on the statement</option>{bankAccounts.map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
       {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
-      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#4f46e5",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
+      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
 
-      <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
 
         {/* Upload card */}
-        <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <label style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
+              <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
               <select disabled={uploading} value={clientId} onChange={e => { setRec(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }} style={{ ...inputStyle, minWidth: "200px" }}>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
@@ -143,9 +143,9 @@ export default function BankRecPage() {
               <button
                 onClick={() => fileRef.current?.click()}
                 disabled={uploading || !clientId}
-                style={{ display: "flex", alignItems: "center", gap: "6px", height: "34px", padding: "0 16px", background: uploading || !clientId ? "#a5b0f5" : "#5266eb", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: uploading || !clientId ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}
-                onMouseEnter={e => { if (!uploading && clientId) e.currentTarget.style.background = "#4254d4"; }}
-                onMouseLeave={e => { if (!uploading && clientId) e.currentTarget.style.background = "#5266eb"; }}
+                style={{ display: "flex", alignItems: "center", gap: "6px", height: "34px", padding: "0 16px", background: uploading || !clientId ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: uploading || !clientId ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)" }}
+                onMouseEnter={e => { if (!uploading && clientId) e.currentTarget.style.background = "#2444a8"; }}
+                onMouseLeave={e => { if (!uploading && clientId) e.currentTarget.style.background = "#2f52c4"; }}
               >
                 {uploading
                   ? <><span style={{ width: "13px", height: "13px", border: "2px solid rgba(255,255,255,0.4)", borderTopColor: "#fff", borderRadius: "50%", animation: "spin 0.7s linear infinite", display: "inline-block" }} /> Uploading…</>
@@ -154,7 +154,7 @@ export default function BankRecPage() {
               </button>
             </div>
           </div>
-          <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Accepts PDF, CSV, XLSX — AI suggests matches to voucher bank movements. Completion requires verified postings and a balanced reconciliation.</p>
+          <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>Accepts PDF, CSV, XLSX — AI suggests matches to voucher bank movements. Completion requires verified postings and a balanced reconciliation.</p>
           <div style={{ display: "flex", alignItems: "end", gap: "10px", flexWrap: "wrap" }}>
             <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
               const selected = e.target.value;
@@ -185,14 +185,14 @@ export default function BankRecPage() {
             {/* Summary cards */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "12px" }}>
               {[
-                { label: "Total Transactions", value: rec.summary.total, unit: "txns", color: "#0a0a0a", bg: "#ffffff" },
+                { label: "Total Transactions", value: rec.summary.total, unit: "txns", color: "#192952", bg: "#ffffff" },
                 { label: "Matched", value: rec.summary.matched, unit: "txns", color: "#059669", bg: "#f0fdf4" },
                 { label: "Unmatched", value: rec.summary.unmatched, unit: "txns", color: "#b45309", bg: "#fef3c7" },
-                { label: "Closing Balance", value: fmt(rec.summary.closing_balance), unit: "AED", color: "#5266eb", bg: "#eef0fd" },
+                { label: "Closing Balance", value: fmt(rec.summary.closing_balance), unit: "AED", color: "#2f52c4", bg: "#eaf0fb" },
               ].map(({ label, value, unit, color, bg }) => (
-                <div key={label} style={{ padding: "14px 18px", background: bg, border: "1px solid #ebebeb", borderRadius: "12px" }}>
-                  <div style={{ fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "6px" }}>{label}</div>
-                  <div style={{ fontSize: "20px", fontWeight: 700, color, fontFamily: "monospace" }}>{value} <span style={{ fontSize: "12px", fontWeight: 500, color: "#a3a3a3" }}>{unit}</span></div>
+                <div key={label} style={{ padding: "14px 18px", background: bg, border: "1px solid #e3e8f2", borderRadius: "12px" }}>
+                  <div style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "6px" }}>{label}</div>
+                  <div style={{ fontSize: "20px", fontWeight: 700, color, fontFamily: "monospace" }}>{value} <span style={{ fontSize: "12px", fontWeight: 500, color: "#5a6b89" }}>{unit}</span></div>
                 </div>
               ))}
             </div>
@@ -215,16 +215,16 @@ export default function BankRecPage() {
 
             {/* Unmatched first */}
             {unmatched.length > 0 && (
-              <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-                <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", background: "#fef3c7", display: "flex", alignItems: "center", gap: "8px" }}>
+              <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+                <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#fef3c7", display: "flex", alignItems: "center", gap: "8px" }}>
                   <AlertCircle size={13} color="#b45309" />
                   <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309" }}>{unmatched.length} Transactions need review</span>
                 </div>
                 <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
-                    <tr style={{ borderBottom: "1px solid #ebebeb" }}>
+                    <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                       {["Date", "Description", "Debit", "Credit", "Status", "Voucher reference", ""].map(h => (
-                        <th key={h} style={{ padding: "9px 16px", textAlign: h === "Debit" || h === "Credit" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
+                        <th key={h} style={{ padding: "9px 16px", textAlign: h === "Debit" || h === "Credit" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                       ))}
                     </tr>
                   </thead>
@@ -232,7 +232,7 @@ export default function BankRecPage() {
                     {unmatched.map((txn, i) => (
                       <tr key={txn.id} style={{ borderBottom: i < unmatched.length - 1 ? "1px solid #f5f5f5" : "none" }}>
                         <td style={{ padding: "10px 16px", fontSize: "12px", color: "#525252", whiteSpace: "nowrap" }}>{txn.date}</td>
-                        <td style={{ padding: "10px 16px", fontSize: "13px", color: "#0a0a0a", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
+                        <td style={{ padding: "10px 16px", fontSize: "13px", color: "#192952", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
                         <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
                         <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                         <td style={{ padding: "10px 16px" }}><StatusPill matched={false} /></td>
@@ -244,7 +244,7 @@ export default function BankRecPage() {
                               onChange={e => setMatchInput(p => ({ ...p, [txn.id]: e.target.value }))}
                               onKeyDown={e => { if (e.key === "Enter") handleMatch(txn); if (e.key === "Escape") setMatchingId(null); }}
                               placeholder="e.g. PAY-2605-010 or voucher ID"
-                              style={{ height: "30px", padding: "0 10px", border: "1px solid #5266eb", borderRadius: "6px", fontSize: "12.5px", width: "220px", outline: "none" }}
+                              style={{ height: "30px", padding: "0 10px", border: "1px solid #2f52c4", borderRadius: "6px", fontSize: "12.5px", width: "220px", outline: "none" }}
                             />
                           ) : (
                             <span style={{ fontSize: "12px", color: txn.suggested ? "#b45309" : "#c0c0c0" }}>
@@ -260,14 +260,14 @@ export default function BankRecPage() {
                           {matchingId === txn.id ? (
                             <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px" }}>
                               <input aria-label="Reason for delayed bank clearance" placeholder="Reason for late clearance, if needed" value={matchReason[txn.id]||""} onChange={e=>setMatchReason(old=>({...old,[txn.id]:e.target.value}))} />
-                              <button onClick={() => handleMatch(txn)} style={{ height: "28px", padding: "0 10px", background: "#5266eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Save</button>
+                              <button onClick={() => handleMatch(txn)} style={{ height: "28px", padding: "0 10px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Save</button>
                               <button onClick={() => setMatchingId(null)} style={{ height: "28px", padding: "0 10px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>Cancel</button>
                               {matchError ? <span role="alert" style={{ flexBasis: "100%", color: "#dc2626", fontSize: 12, whiteSpace: "normal" }}>{matchError}</span> : null}
                             </div>
                           ) : (
                             <button onClick={() => { setMatchError(null); setMatchingId(txn.id); }}
                               style={{ display: "flex", alignItems: "center", gap: "5px", height: "28px", padding: "0 10px", background: "#f5f5f5", border: "1px solid #e0e0e0", borderRadius: "6px", fontSize: "12px", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-                              onMouseEnter={e => (e.currentTarget.style.background = "#ebebeb")}
+                              onMouseEnter={e => (e.currentTarget.style.background = "#e3e8f2")}
                               onMouseLeave={e => (e.currentTarget.style.background = "#f5f5f5")}
                             >
                               <Link2 size={11} /> Match
@@ -282,27 +282,27 @@ export default function BankRecPage() {
             )}
 
             {/* Matched transactions */}
-            <div style={{ background: "#ffffff", border: "1px solid #ebebeb", borderRadius: "12px", overflow: "hidden" }}>
-              <div style={{ padding: "12px 20px", borderBottom: "1px solid #ebebeb", display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+              <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", gap: "8px" }}>
                 <CheckCircle size={13} color="#059669" />
                 <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#059669" }}>{matched.length} Matched Transactions</span>
-                <span style={{ marginLeft: "auto", fontSize: "12px", color: "#a3a3a3" }}>{rec.filename}</span>
+                <span style={{ marginLeft: "auto", fontSize: "12px", color: "#5a6b89" }}>{rec.filename}</span>
               </div>
               <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
-                  <tr style={{ borderBottom: "1px solid #ebebeb" }}>
+                  <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                     {["Date", "Description", "Debit", "Credit", "Balance", "Status", "Voucher reference"].map(h => (
-                      <th key={h} style={{ padding: "9px 16px", textAlign: h === "Debit" || h === "Credit" || h === "Balance" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#a3a3a3", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
+                      <th key={h} style={{ padding: "9px 16px", textAlign: h === "Debit" || h === "Credit" || h === "Balance" ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {matched.map((txn, i) => (
                     <tr key={txn.id} style={{ borderBottom: i < matched.length - 1 ? "1px solid #f5f5f5" : "none" }}
-                      onMouseEnter={e => (e.currentTarget.style.background = "#fafafa")}
+                      onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
                       onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
                       <td style={{ padding: "10px 16px", fontSize: "12px", color: "#525252", whiteSpace: "nowrap" }}>{txn.date}</td>
-                      <td style={{ padding: "10px 16px", fontSize: "13px", color: "#0a0a0a", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
+                      <td style={{ padding: "10px 16px", fontSize: "13px", color: "#192952", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: "#525252" }}>{fmt(txn.balance)}</td>
@@ -320,7 +320,7 @@ export default function BankRecPage() {
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "10px", padding: "60px 20px" }}>
             <Upload size={28} color="#d4d4d4" />
             <p style={{ fontSize: "13px", fontWeight: 500, color: "#525252", margin: 0 }}>Upload a bank statement to begin reconciliation</p>
-            <p style={{ fontSize: "12px", color: "#a3a3a3", margin: 0 }}>Upload a statement to review voucher matches and outstanding bank items.</p>
+            <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>Upload a statement to review voucher matches and outstanding bank items.</p>
           </div>
         )}
       </div>

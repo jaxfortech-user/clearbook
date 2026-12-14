@@ -1,6 +1,6 @@
-.workspace { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; align-items:start; }
-.monthGroup { margin:10px 0 16px; overflow:hidden; border:1px solid #e2e8f0; border-radius:12px; background:#fff; }
-.monthHeader { display:grid; width:100%; min-width:0; grid-template-columns:26px minmax(0,1fr); align-items:center; gap:10px 12px; padding:14px 12px; text-align:left; border:0; border-bottom:1px solid #e2e8f0; background:#f8fafc; color:#0f172a; cursor:pointer; }
+.workspace { display:grid; grid-template-columns:minmax(0,1fr); gap:24px; align-items:start; }
+.monthGroup { margin:10px 0 16px; overflow:hidden; border:1px solid #e2e8f0; border-radius:14px; background:var(--color-surface); }
+.monthHeader { display:grid; width:100%; min-width:0; grid-template-columns:26px minmax(0,1fr); align-items:center; gap:10px 12px; padding:16px; text-align:left; border:0; border-bottom:1px solid #e2e8f0; background:#f8fafc; color:#0f172a; cursor:pointer; }
 .monthHeader:hover { background:#f1f5f9; }
 .monthChevron { display:grid; width:26px; height:26px; place-items:center; border-radius:7px; background:#e2e8f0; color:#334155; font-size:20px; }
 .monthTitle { display:flex; min-width:150px; flex-direction:column; gap:3px; font-weight:650; }
@@ -8,18 +8,34 @@
 .monthStates { display:flex; min-width:0; grid-column:2; justify-content:flex-start; gap:4px 8px; flex-wrap:wrap; color:#64748b; font-size:12px; }
 .monthStates span { min-width:0; overflow-wrap:anywhere; }
 .monthGroup > div { padding-left:14px !important; padding-right:14px !important; }
-.documentGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr)); gap:10px; padding:14px 0; }
-.documentCard { min-width:0; padding:14px; border:1px solid #e2e8f0; border-radius:10px; background:white; transition:border-color .15s,box-shadow .15s,background .15s; }
-.documentCard:hover { border-color:#a5b4fc; box-shadow:0 3px 12px #0f172a0c; }
-.documentCardActive { border-color:#6366f1; background:#eef2ff; box-shadow:0 0 0 1px #6366f133; }
+.documentGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr)); gap:14px; padding:16px 0; }
+.documentCard { min-width:0; padding:16px; border:1px solid #e2e8f0; border-radius:10px; background:white; transition:border-color .15s,box-shadow .15s,background .15s; }
+.documentCard:hover { border-color:#aabce7; box-shadow:0 3px 12px #0f172a0c; }
+.documentCardActive { border-color:#2f52c4; background:#eaf0fb; box-shadow:0 0 0 1px #2f52c433; }
 .documentSelect { min-width:0; flex:1; border:0; background:transparent; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
 .documentParty { margin-top:6px; color:#475569; font-size:13px; }
 .documentMeta { margin-top:8px; color:#64748b; font-size:12px; }
 .comparison { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; }
 .workspace button:disabled { opacity:.5; cursor:default; }
 .comparison iframe { min-height:620px; }
-.workspace > section[aria-label="Source and proposed entry"] { scroll-margin-top:230px; }
+.workspace > section[aria-label="Source and proposed entry"] { scroll-margin-top:80px; }
 @media(max-width:1250px) {
   .comparison { grid-template-columns:minmax(0,1fr); }
 }
 @media(max-width:600px) { .monthHeader { align-items:start; } }
+
+.page { max-width: 1800px; margin-inline: auto; padding: var(--workspace-block) var(--workspace-gutter); }
+.toolbar {
+  display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px;
+  padding: clamp(16px, 2vw, 24px); margin-bottom: 20px; background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+}
+.companyField { display: grid; gap: 5px; font-weight: 600; }
+.companyField select { width: 100%; min-height: 40px; }
+.toolbar > button { min-height: 40px; }
+.uploadHint { flex-basis: 100%; color: var(--color-text-muted); font-size: 13px; }
+.panel {
+  min-width: 0; padding: clamp(14px, 2vw, 24px);
+  background: var(--color-surface); border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}

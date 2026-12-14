@@ -267,7 +267,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
   const sourceCard = (source: ChatEvidence) => (
     <a key={source.id} href={source.href || "#"} onClick={(event) => { if (!source.href) event.preventDefault(); else { event.preventDefault(); router.push(source.href); onClose?.(); } }}
       style={{ display: "block", minWidth: compact ? 200 : 240, maxWidth: compact ? 260 : 340, textDecoration: "none", border: "1px solid #e6e8f3", background: "#fff", borderRadius: 9, padding: "8px 10px", color: "#333" }}>
-      <div style={{ fontSize: 11, color: "#5266eb", fontWeight: 700 }}>{source.citation} · {source.type.replaceAll("_", " ")}</div>
+      <div style={{ fontSize: 11, color: "#2f52c4", fontWeight: 700 }}>{source.citation} · {source.type.replaceAll("_", " ")}</div>
       <div style={{ fontSize: 12, fontWeight: 650, marginTop: 3 }}>{source.label}</div>
       {source.detail && <div style={{ fontSize: 11, color: "#727782", marginTop: 3, lineHeight: 1.4 }}>{source.detail}</div>}
       {source.date && <div style={{ fontSize: 10, color: "#9297a1", marginTop: 4 }}>{source.date}</div>}
@@ -275,8 +275,8 @@ export function AssistantChat({ compact = false, onClose }: Props) {
   );
 
   const header = (
-    <div style={{ padding: compact ? "12px 14px" : "0 28px", minHeight: compact ? 56 : 64, display: "flex", alignItems: "center", gap: 10, background: "#fff", borderBottom: "1px solid #ebebeb", flexShrink: 0 }}>
-      <div style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "#eef0fd" }}><Sparkles size={15} color="#5266eb" /></div>
+    <div style={{ padding: compact ? "12px 14px" : "0 28px", minHeight: compact ? 56 : 64, display: "flex", alignItems: "center", gap: 10, background: "#fff", borderBottom: "1px solid #e3e8f2", flexShrink: 0 }}>
+      <div style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "#eaf0fb" }}><Sparkles size={15} color="#2f52c4" /></div>
       <div style={{ minWidth: 100, flex: 1 }}>
         <div style={{ fontWeight: 700, fontSize: 13.5, color: "#111" }}>Clearbook Assistant</div>
         <div style={{ fontSize: 10.5, color: "#8a8f99", marginTop: 2 }}>{selectedClient?.name || "Choose client context"}{selectedPeriod ? ` · ${selectedPeriod.label || selectedPeriod.period_start}` : ""}</div>
@@ -285,7 +285,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
         <option value="">New chat</option>
         {conversations.map((thread) => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
       </select>
-      <button type="button" onClick={beginNewConversation} title="Start a new conversation" style={{ background: "#f3f4ff", color: "#5266eb", border: 0, borderRadius: 8, padding: 8, display: "grid", placeItems: "center", cursor: "pointer" }}><MessageSquarePlus size={15} /></button>
+      <button type="button" onClick={beginNewConversation} title="Start a new conversation" style={{ background: "#f0f3f9", color: "#2f52c4", border: 0, borderRadius: 8, padding: 8, display: "grid", placeItems: "center", cursor: "pointer" }}><MessageSquarePlus size={15} /></button>
       {!compact && conversationId && <button type="button" onClick={archiveCurrent} title="Archive this conversation" style={{ border: 0, background: "transparent", color: "#8b9099", cursor: "pointer", fontSize: 11 }}>Archive</button>}
     </div>
   );
@@ -326,11 +326,11 @@ export function AssistantChat({ compact = false, onClose }: Props) {
           </div>)}
           <form onSubmit={(event) => { event.preventDefault(); void saveNextStep(); }} style={{ display: "flex", gap: 7, marginTop: 8 }}>
             <input value={nextStepDraft} onChange={(event) => setNextStepDraft(event.target.value)} maxLength={300} aria-label="Add a next step" placeholder="Add an agreed next step…" style={{ flex: 1, minWidth: 0, border: "1px solid #e2e4ea", borderRadius: 7, padding: "7px 9px", fontSize: 11 }} />
-            <button type="submit" disabled={!nextStepDraft.trim()} style={{ border: 0, borderRadius: 7, padding: "7px 10px", background: nextStepDraft.trim() ? "#5266eb" : "#e6e8ee", color: "white", cursor: nextStepDraft.trim() ? "pointer" : "not-allowed", fontSize: 10.5 }}>Save</button>
+            <button type="submit" disabled={!nextStepDraft.trim()} style={{ border: 0, borderRadius: 7, padding: "7px 10px", background: nextStepDraft.trim() ? "#2f52c4" : "#e6e8ee", color: "white", cursor: nextStepDraft.trim() ? "pointer" : "not-allowed", fontSize: 10.5 }}>Save</button>
           </form>
         </section>}
         {!messages.length && !contextBusy && <div style={{ maxWidth: 650, width: "100%", margin: "auto", textAlign: "center", padding: compact ? "12px 0" : "40px 0" }}>
-          <div style={{ width: 48, height: 48, borderRadius: 15, background: "#eef0fd", display: "grid", placeItems: "center", margin: "0 auto 14px" }}><Bot size={23} color="#5266eb" /></div>
+          <div style={{ width: 48, height: 48, borderRadius: 15, background: "#eaf0fb", display: "grid", placeItems: "center", margin: "0 auto 14px" }}><Bot size={23} color="#2f52c4" /></div>
           <div style={{ fontWeight: 700, fontSize: compact ? 14 : 17, color: "#17191d" }}>What should we work through?</div>
           <p style={{ color: "#858b96", fontSize: 12, lineHeight: 1.5, margin: "7px auto 16px", maxWidth: 490 }}>Choose a client and period for evidence-backed close support. Answers show the Clearbook records used; proposed work stays in draft until you review it.</p>
           <div style={{ display: "flex", flexDirection: "column", gap: 7, maxWidth: 520, margin: "0 auto" }}>
@@ -338,22 +338,22 @@ export function AssistantChat({ compact = false, onClose }: Props) {
           </div>
         </div>}
         {messages.map((message) => <div key={message.id} style={{ display: "flex", gap: 9, alignItems: "flex-start", flexDirection: message.role === "user" ? "row-reverse" : "row" }}>
-          <div style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 50, background: message.role === "user" ? "#5266eb" : "#eef0fd", display: "grid", placeItems: "center" }}>{message.role === "user" ? <User size={12} color="#fff" /> : <Bot size={13} color="#5266eb" />}</div>
+          <div style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 50, background: message.role === "user" ? "#2f52c4" : "#eaf0fb", display: "grid", placeItems: "center" }}>{message.role === "user" ? <User size={12} color="#fff" /> : <Bot size={13} color="#2f52c4" />}</div>
           <div style={{ maxWidth: compact ? "88%" : "82%", minWidth: 0 }}>
-            <div style={{ padding: "10px 13px", borderRadius: message.role === "user" ? "13px 4px 13px 13px" : "4px 13px 13px 13px", background: message.role === "user" ? "#5266eb" : "#fff", border: message.role === "assistant" ? "1px solid #e9eaf0" : "none", color: message.role === "user" ? "#fff" : "#252830", fontSize: compact ? 12 : 13, lineHeight: 1.6, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.content}</div>
+            <div style={{ padding: "10px 13px", borderRadius: message.role === "user" ? "13px 4px 13px 13px" : "4px 13px 13px 13px", background: message.role === "user" ? "#2f52c4" : "#fff", border: message.role === "assistant" ? "1px solid #e9eaf0" : "none", color: message.role === "user" ? "#fff" : "#252830", fontSize: compact ? 12 : 13, lineHeight: 1.6, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.content}</div>
             {message.role === "assistant" && !!message.sources?.length && <div style={{ display: "flex", gap: 7, overflowX: "auto", padding: "8px 2px 3px" }}>{message.sources.map(sourceCard)}</div>}
             {message.role === "assistant" && !!message.actions?.length && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 6 }}>{message.actions.map((action) => <button key={action.id} type="button" onClick={() => performAction(action)} style={{ border: "1px solid #dce1ff", borderRadius: 8, padding: "7px 9px", background: "#f6f7ff", color: "#485bd7", fontSize: 10.5, fontWeight: 650, cursor: "pointer" }}>{action.label}</button>)}</div>}
           </div>
         </div>)}
         {loading && <div style={{ padding: "10px 13px", background: "#fff", border: "1px solid #e9eaf0", borderRadius: 10, color: "#7b8190", fontSize: 12, alignSelf: "flex-start" }}>Checking the selected Clearbook records…</div>}
         {error && <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, background: "#fff5f5", color: "#bd3434", border: "1px solid #f2cccc", padding: "9px 11px", borderRadius: 8, fontSize: 11 }}><AlertCircle size={14} />{error}</div>}
-        {draft && <div style={{ border: "1px solid #cfd5ff", borderRadius: 10, background: "#fff", padding: 12 }}><div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12, color: "#303545" }}><FileText size={14} color="#5266eb" /> Draft for your review</div><textarea aria-label="Draft client request" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} style={{ width: "100%", marginTop: 8, border: "1px solid #e2e4ea", borderRadius: 8, padding: 9, font: "inherit", fontSize: 11, lineHeight: 1.5, resize: "vertical" }} /><button type="button" onClick={copyDraft} style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 6, border: 0, borderRadius: 7, padding: "7px 10px", background: "#5266eb", color: "white", cursor: "pointer", fontSize: 11 }}><Copy size={12} />Copy draft</button>{copyNotice && <div style={{ marginTop: 7, fontSize: 10.5, color: "#737a89" }}>{copyNotice}</div>}</div>}
+        {draft && <div style={{ border: "1px solid #cfd5ff", borderRadius: 10, background: "#fff", padding: 12 }}><div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12, color: "#303545" }}><FileText size={14} color="#2f52c4" /> Draft for your review</div><textarea aria-label="Draft client request" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} style={{ width: "100%", marginTop: 8, border: "1px solid #e2e4ea", borderRadius: 8, padding: 9, font: "inherit", fontSize: 11, lineHeight: 1.5, resize: "vertical" }} /><button type="button" onClick={copyDraft} style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 6, border: 0, borderRadius: 7, padding: "7px 10px", background: "#2f52c4", color: "white", cursor: "pointer", fontSize: 11 }}><Copy size={12} />Copy draft</button>{copyNotice && <div style={{ marginTop: 7, fontSize: 10.5, color: "#737a89" }}>{copyNotice}</div>}</div>}
         <div ref={bottomRef} />
       </div>
       <div style={{ flexShrink: 0, padding: compact ? "10px 12px 7px" : "13px 24px 16px", background: "#fff", borderTop: "1px solid #e9e9e9" }}>
         <div style={{ display: "flex", gap: 8, alignItems: "flex-end", maxWidth: 900, margin: "0 auto" }}>
-          <textarea ref={inputRef} aria-label="Message the Clearbook Assistant" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Clearbook, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#5266eb", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
-          <button type="button" onClick={() => void handleSend()} disabled={!input.trim() || loading || contextBusy} aria-label="Send message" style={{ width: 39, height: 39, display: "grid", placeItems: "center", flexShrink: 0, border: 0, borderRadius: 10, background: input.trim() && !loading && !contextBusy ? "#5266eb" : "#e6e8ee", cursor: input.trim() && !loading && !contextBusy ? "pointer" : "not-allowed" }}><Send size={15} color={input.trim() && !loading && !contextBusy ? "#fff" : "#999"} /></button>
+          <textarea ref={inputRef} aria-label="Message the Clearbook Assistant" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Clearbook, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#2f52c4", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
+          <button type="button" onClick={() => void handleSend()} disabled={!input.trim() || loading || contextBusy} aria-label="Send message" style={{ width: 39, height: 39, display: "grid", placeItems: "center", flexShrink: 0, border: 0, borderRadius: 10, background: input.trim() && !loading && !contextBusy ? "#2f52c4" : "#e6e8ee", cursor: input.trim() && !loading && !contextBusy ? "pointer" : "not-allowed" }}><Send size={15} color={input.trim() && !loading && !contextBusy ? "#fff" : "#999"} /></button>
         </div>
         {copyNotice && !draft && <div style={{ textAlign: "center", fontSize: 10, color: "#6e7480", marginTop: 5 }}>{copyNotice}</div>}
         <div style={{ textAlign: "center", fontSize: 9.5, color: "#a0a5ad", marginTop: 6 }}>Clearbook evidence is shown with answers. Review work before saving; approvals, Tally posting, and filing remain separate.</div>
