@@ -1,208 +1,207 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Building2, Users, Briefcase, CheckCircle, XCircle, LogOut, BookOpen } from "lucide-react";
-import { getTenants, createTenant, updateTenant, TenantSummary, CreateTenantPayload } from "@/lib/api";
-import { getAuthUser, clearToken } from "@/lib/auth";
+import { BookOpen, Briefcase, Building2, CheckCircle, LogOut, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { createTenant, getTenants, updateTenant, type CreateTenantPayload, type TenantSummary } from "@/lib/api";
+import { clearToken, getAuthUser } from "@/lib/auth";
+import styles from "./tenants.module.css";
 
 const PLANS = ["trial", "professional", "enterprise"];
-const PLAN_COLOR: Record<string, string> = {
-  trial: "#f59e0b",
-  professional: "#2f52c4",
-  enterprise: "#7c3aed",
+const emptyForm: CreateTenantPayload = {
+  name: "", contact_email: "", contact_phone: "", plan: "trial",
+  admin_email: "", admin_password: "", admin_full_name: "",
 };
 
 export default function TenantsPage() {
   const router = useRouter();
-  const user = typeof window !== "undefined" ? getAuthUser() : null;
+  const dialog = useRef<HTMLDialogElement>(null);
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showNew, setShowNew] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [updating, setUpdating] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [form, setForm] = useState<CreateTenantPayload>(emptyForm);
 
-  const [form, setForm] = useState<CreateTenantPayload>({
-    name: "", contact_email: "", contact_phone: "", plan: "trial",
-    admin_email: "", admin_password: "", admin_full_name: "",
-  });
-
-  useEffect(() => {
-    if (user?.role !== "super_admin") { router.push("/dashboard"); return; }
-    load();
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setTenants(await getTenants());
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not load CA firms.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  async function load() {
-    setLoading(true);
-    try { setTenants(await getTenants()); }
-    catch (e) { setError(e instanceof Error ? e.message : "Failed to load"); }
-    finally { setLoading(false); }
-  }
+  useEffect(() => {
+    if (getAuthUser()?.role !== "super_admin") {
+      router.replace("/dashboard");
+      return;
+    }
+    void load();
+  }, [load, router]);
 
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true); setError(null); setSuccess(null);
+  async function handleCreate(event: React.FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setFormError(null);
+    setSuccess(null);
     try {
-      const res = await createTenant(form);
-      setSuccess(res.message);
-      setShowNew(false);
-      setForm({ name: "", contact_email: "", contact_phone: "", plan: "trial", admin_email: "", admin_password: "", admin_full_name: "" });
+      const result = await createTenant(form);
+      setForm(emptyForm);
+      dialog.current?.close();
+      setSuccess(result.message);
       await load();
-    } catch (e) { setError(e instanceof Error ? e.message : "Failed to create"); }
-    finally { setSaving(false); }
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not create the firm.");
+    } finally {
+      setSaving(false);
+    }
   }
 
-  async function toggleActive(t: TenantSummary) {
+  async function toggleActive(tenant: TenantSummary) {
+    setUpdating(tenant.id);
+    setError(null);
+    setSuccess(null);
     try {
-      await updateTenant(t.id, { is_active: !t.is_active });
+      await updateTenant(tenant.id, { is_active: !tenant.is_active });
       await load();
-    } catch {}
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not update the firm status.");
+    } finally {
+      setUpdating(null);
+    }
   }
 
-  function handleLogout() { clearToken(); router.push("/login"); }
+  function openForm() {
+    setFormError(null);
+    dialog.current?.showModal();
+  }
 
-  const inp: React.CSSProperties = { height: "36px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", width: "100%", outline: "none", fontFamily: "var(--font-family-sans)" };
+  function handleLogout() {
+    clearToken();
+    router.push("/login");
+  }
+
+  const summary = [
+    { label: "Total firms", value: tenants.length, icon: Building2 },
+    { label: "Active firms", value: tenants.filter(tenant => tenant.is_active).length, icon: CheckCircle },
+    { label: "Total clients", value: tenants.reduce((total, tenant) => total + tenant.client_count, 0), icon: Briefcase },
+  ];
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa", fontFamily: "var(--font-family-sans)" }}>
-      {/* Top bar */}
-      <div style={{ background: "#fff", borderBottom: "1px solid #e3e8f2", padding: "0 32px", height: "56px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <div style={{ width: "28px", height: "28px", background: "#2f52c4", borderRadius: "7px", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <BookOpen size={14} color="#fff" strokeWidth={2.5} />
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div className={styles.headerInner}>
+          <div className={styles.brand}>
+            <span className="brand-mark"><BookOpen size={21} aria-hidden /></span>
+            <div><strong>Clearbook</strong><span>Super Admin</span></div>
           </div>
-          <span style={{ fontSize: "14px", fontWeight: 700, color: "#192952" }}>Clearbook</span>
-          <span style={{ fontSize: "12px", color: "#a0a0a0", marginLeft: "4px" }}>/ Super Admin</span>
-        </div>
-        <button onClick={handleLogout} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", color: "#6b7280", background: "none", border: "none", cursor: "pointer" }}>
-          <LogOut size={14} /> Sign out
-        </button>
-      </div>
-
-      <div style={{ maxWidth: "1100px", margin: "0 auto", padding: "32px 24px" }}>
-        {/* Header */}
-        <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "24px" }}>
-          <div>
-            <h1 style={{ fontSize: "20px", fontWeight: 700, color: "#192952", margin: 0 }}>CA Tenants</h1>
-            <p style={{ fontSize: "13px", color: "#6b7280", margin: "4px 0 0" }}>Manage CA firms on the Clearbook platform</p>
-          </div>
-          <button onClick={() => setShowNew(true)} style={{ display: "flex", alignItems: "center", gap: "7px", height: "36px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-            <Plus size={14} /> Add CA Firm
+          <button className={styles.signOut} type="button" onClick={handleLogout}>
+            <LogOut size={16} aria-hidden /> Sign out
           </button>
         </div>
+      </header>
 
-        {success && <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", padding: "10px 14px", fontSize: "13px", color: "#166534", marginBottom: "16px" }}>{success}</div>}
-        {error && <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px", fontSize: "13px", color: "#991b1b", marginBottom: "16px" }}>{error}</div>}
+      <main className={styles.content}>
+        <div className={styles.heading}>
+          <div>
+            <h1>CA Firms</h1>
+            <p>Manage firms, plans, and access to Clearbook.</p>
+          </div>
+          <Button type="button" onClick={openForm}><Plus aria-hidden /> Add CA firm</Button>
+        </div>
 
-        {/* Summary cards */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "16px", marginBottom: "24px" }}>
-          {[
-            { label: "Total Tenants", value: tenants.length, icon: Building2 },
-            { label: "Active Firms", value: tenants.filter(t => t.is_active).length, icon: CheckCircle },
-            { label: "Total Clients", value: tenants.reduce((s, t) => s + t.client_count, 0), icon: Briefcase },
-          ].map(({ label, value, icon: Icon }) => (
-            <div key={label} style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "10px", padding: "18px 20px", display: "flex", alignItems: "center", gap: "14px" }}>
-              <div style={{ width: "36px", height: "36px", background: "#eaf0fb", borderRadius: "8px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                <Icon size={16} color="#2f52c4" />
-              </div>
-              <div>
-                <div style={{ fontSize: "22px", fontWeight: 700, color: "#192952", lineHeight: 1 }}>{loading ? "—" : value}</div>
-                <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "3px" }}>{label}</div>
-              </div>
+        {success && <p className={styles.success} role="status">{success}</p>}
+        {error && <p className={styles.error} role="alert">{error}</p>}
+
+        <dl className={styles.summary} aria-label="Firm overview" aria-busy={loading}>
+          {summary.map(({ label, value, icon: Icon }) => (
+            <div key={label} className={styles.metric}>
+              <span className={styles.metricIcon}><Icon size={19} aria-hidden /></span>
+              <dt>{label}</dt>
+              <dd>{loading || (error && !tenants.length) ? "—" : value}</dd>
             </div>
           ))}
-        </div>
+        </dl>
 
-        {/* Tenant table */}
-        <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "10px", overflow: "hidden" }}>
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable register"><div style={{ minWidth: 700 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) 90px 80px 80px 100px", padding: "10px 20px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-            <span>CA Firm</span><span>Contact</span><span>Plan</span><span>Users</span><span>Clients</span><span>Status</span>
+        <section className={styles.directory} aria-labelledby="firm-directory">
+          <h2 id="firm-directory">Firm directory</h2>
+          <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="firm-directory">
+            <table className={styles.table} aria-labelledby="firm-directory" aria-busy={loading}>
+              <thead>
+                <tr>{["Firm", "Contact", "Plan", "Users", "Clients", "Status"].map(label => (
+                  <th key={label} scope="col">{label}</th>
+                ))}</tr>
+              </thead>
+              <tbody>
+                {loading && !tenants.length && <tr><td className={styles.empty} colSpan={6}><span role="status">Loading firms…</span></td></tr>}
+                {!loading && !error && !tenants.length && <tr><td className={styles.empty} colSpan={6}>No firms yet. Add a CA firm to get started.</td></tr>}
+                {!loading && error && !tenants.length && (
+                  <tr><td className={styles.empty} colSpan={6}>
+                    <Button type="button" variant="secondary" onClick={() => void load()}>Retry loading firms</Button>
+                  </td></tr>
+                )}
+                {tenants.map(tenant => (
+                  <tr key={tenant.id}>
+                    <th scope="row"><strong>{tenant.name}</strong><small>{tenant.slug}</small></th>
+                    <td>{tenant.contact_email || "—"}</td>
+                    <td><span className={styles.plan} data-plan={tenant.plan}>{tenant.plan}</span></td>
+                    <td>{tenant.user_count}</td>
+                    <td>{tenant.client_count}</td>
+                    <td>
+                      <span className={styles.status} data-active={tenant.is_active}>{tenant.is_active ? "Active" : "Inactive"}</span>
+                      <button type="button" className={styles.statusAction} disabled={updating !== null}
+                        aria-label={`${tenant.is_active ? "Deactivate" : "Activate"} ${tenant.name}`}
+                        onClick={() => void toggleActive(tenant)}>
+                        {updating === tenant.id ? "Updating…" : tenant.is_active ? "Deactivate" : "Activate"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          {loading && <div style={{ padding: "32px", textAlign: "center", color: "#a0a0a0", fontSize: "13px" }}>Loading…</div>}
-          {!loading && tenants.length === 0 && (
-            <div style={{ padding: "48px", textAlign: "center", color: "#a0a0a0", fontSize: "13px" }}>
-              No CA firms yet. Add your first tenant.
-            </div>
-          )}
-          {tenants.map((t, i) => (
-            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) 90px 80px 80px 100px", padding: "14px 20px", borderBottom: i < tenants.length - 1 ? "1px solid #f5f5f5" : "none", alignItems: "center" }}>
-              <div>
-                <div style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>{t.name}</div>
-                <div style={{ fontSize: "11px", color: "#a0a0a0", marginTop: "2px" }}>{t.slug}</div>
-              </div>
-              <div style={{ fontSize: "12px", color: "#6b7280", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.contact_email || "—"}</div>
-              <div>
-                <span style={{ fontSize: "11px", fontWeight: 600, color: PLAN_COLOR[t.plan] ?? "#6b7280", background: `${PLAN_COLOR[t.plan] ?? "#6b7280"}15`, padding: "3px 8px", borderRadius: "5px", textTransform: "capitalize" }}>{t.plan}</span>
-              </div>
-              <div style={{ fontSize: "13px", color: "#374151", display: "flex", alignItems: "center", gap: "5px" }}><Users size={12} color="#a0a0a0" />{t.user_count}</div>
-              <div style={{ fontSize: "13px", color: "#374151", display: "flex", alignItems: "center", gap: "5px" }}><Briefcase size={12} color="#a0a0a0" />{t.client_count}</div>
-              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "8px" }}>
-                <button onClick={() => toggleActive(t)} title={t.is_active ? "Deactivate" : "Activate"} style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}>
-                  {t.is_active
-                    ? <CheckCircle size={16} color="#16a34a" />
-                    : <XCircle size={16} color="#dc2626" />}
-                </button>
-                <span style={{ fontSize: "11px", color: t.is_active ? "#16a34a" : "#dc2626" }}>{t.is_active ? "Active" : "Inactive"}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div></div></div>
+        </section>
+      </main>
 
-      {/* New tenant modal */}
-      {showNew && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }} onClick={() => setShowNew(false)}>
-          <div style={{ maxWidth: "calc(100vw - 32px)",  background: "#fff", borderRadius: "12px", padding: "28px", width: "480px", maxHeight: "90vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
-            <h2 style={{ fontSize: "16px", fontWeight: 700, color: "#192952", margin: "0 0 20px" }}>Add CA Firm</h2>
-            <form onSubmit={handleCreate}>
-              <div style={{ display: "grid", gap: "14px" }}>
-                <div>
-                  <label style={{ fontSize: "12px", fontWeight: 600, color: "#374151", display: "block", marginBottom: "5px" }}>Firm Name *</label>
-                  <input style={inp} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} required placeholder="Al Farooq & Associates CA" />
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "12px", fontWeight: 600, color: "#374151", display: "block", marginBottom: "5px" }}>Contact Email</label>
-                    <input style={inp} type="email" value={form.contact_email} onChange={e => setForm(f => ({ ...f, contact_email: e.target.value }))} placeholder="info@cafirm.ae" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "12px", fontWeight: 600, color: "#374151", display: "block", marginBottom: "5px" }}>Plan</label>
-                    <select style={inp} value={form.plan} onChange={e => setForm(f => ({ ...f, plan: e.target.value }))}>
-                      {PLANS.map(p => <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div style={{ borderTop: "1px solid #f0f0f0", paddingTop: "14px" }}>
-                  <p style={{ fontSize: "12px", fontWeight: 600, color: "#374151", margin: "0 0 10px" }}>CA Admin Account</p>
-                  <div style={{ display: "grid", gap: "10px" }}>
-                    <div>
-                      <label style={{ fontSize: "12px", color: "#6b7280", display: "block", marginBottom: "4px" }}>Full Name</label>
-                      <input style={inp} value={form.admin_full_name} onChange={e => setForm(f => ({ ...f, admin_full_name: e.target.value }))} placeholder="CA Ahmed Al Mansouri" />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: "12px", color: "#6b7280", display: "block", marginBottom: "4px" }}>Email *</label>
-                      <input style={inp} type="email" value={form.admin_email} onChange={e => setForm(f => ({ ...f, admin_email: e.target.value }))} required placeholder="ahmed@cafirm.ae" />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: "12px", color: "#6b7280", display: "block", marginBottom: "4px" }}>Password *</label>
-                      <input style={inp} type="password" value={form.admin_password} onChange={e => setForm(f => ({ ...f, admin_password: e.target.value }))} required placeholder="Min 8 characters" />
-                    </div>
-                  </div>
-                </div>
-              </div>
-              {error && <div style={{ marginTop: "12px", fontSize: "12px", color: "#dc2626" }}>{error}</div>}
-              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "10px", marginTop: "20px" }}>
-                <button type="button" onClick={() => setShowNew(false)} style={{ flex: 1, height: "36px", background: "#f5f5f5", border: "none", borderRadius: "8px", fontSize: "13px", cursor: "pointer" }}>Cancel</button>
-                <button type="submit" disabled={saving} style={{ flex: 2, height: "36px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: "pointer", opacity: saving ? 0.7 : 1 }}>
-                  {saving ? "Creating…" : "Create Tenant"}
-                </button>
-              </div>
-            </form>
+      <dialog ref={dialog} className={styles.dialog} aria-labelledby="add-firm-title"
+        onCancel={event => { if (saving) event.preventDefault(); }}
+        onClick={event => { if (!saving && event.target === event.currentTarget) dialog.current?.close(); }}>
+        <form className={styles.form} onSubmit={handleCreate} aria-busy={saving}>
+          <h2 id="add-firm-title">Add CA firm</h2>
+          <fieldset disabled={saving}>
+            <label>Firm name <input required value={form.name}
+              onChange={event => setForm({ ...form, name: event.target.value })} /></label>
+            <div className={styles.formRow}>
+              <label>Contact email <input type="email" value={form.contact_email}
+                onChange={event => setForm({ ...form, contact_email: event.target.value })} /></label>
+              <label>Plan <select value={form.plan} onChange={event => setForm({ ...form, plan: event.target.value })}>
+                {PLANS.map(plan => <option key={plan} value={plan}>{plan[0].toUpperCase() + plan.slice(1)}</option>)}
+              </select></label>
+            </div>
+          </fieldset>
+          <fieldset disabled={saving}>
+            <legend>CA admin account</legend>
+            <label>Full name <input value={form.admin_full_name}
+              onChange={event => setForm({ ...form, admin_full_name: event.target.value })} /></label>
+            <label>Admin email <input type="email" required value={form.admin_email}
+              onChange={event => setForm({ ...form, admin_email: event.target.value })} /></label>
+            <label>Password <input type="password" autoComplete="new-password" minLength={8} required
+              value={form.admin_password} onChange={event => setForm({ ...form, admin_password: event.target.value })} /></label>
+          </fieldset>
+          {formError && <p className={styles.error} role="alert">{formError}</p>}
+          <div className={styles.formActions}>
+            <Button type="button" variant="secondary" disabled={saving} onClick={() => dialog.current?.close()}>Cancel</Button>
+            <Button type="submit" disabled={saving}>{saving ? "Creating…" : "Create firm"}</Button>
           </div>
-        </div>
-      )}
+        </form>
+      </dialog>
     </div>
   );
 }
