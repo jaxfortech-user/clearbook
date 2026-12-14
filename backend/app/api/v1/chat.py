@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Literal
 import json
+import logging
 import uuid
 import asyncio
 import re
@@ -23,6 +24,7 @@ from app.models import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class ConversationCreate(BaseModel):
@@ -819,6 +821,20 @@ def _fallback_reply(message: str, facts: dict, sources: list[dict]) -> str:
 
 
 async def _answer(message: str, history: list[ChatMessage], facts: dict, sources: list[dict]):
+    lower_message = message.casefold().replace("’", "'").replace("‘", "'")
+    is_close_question = any(phrase in lower_message for phrase in (
+        "what's left", "what is left", "what remains", "remaining", "pending",
+        "checklist", "month-end", "month end", "close tasks", "period close",
+    ))
+    if is_close_question:
+        if not facts.get("client"):
+            return "I don’t have a client selected for this chat yet. Choose the client in the Client selector, then ask again."
+        if not facts.get("period"):
+            return f"I have {facts['client'].get('name', 'the client')} selected, but no accounting period is attached to this chat. Select the period you mean, such as June 2026, and ask again."
+        # Checklist status is structured Clearbook data. Return it directly so the
+        # answer cannot become a generic model response or omit its evidence.
+        return _fallback_reply(message, facts, sources)
+
     # Report totals and review proposals are composed deterministically from verified data.
     if facts.get("detailed_report") or facts.get("vat_analysis_preview"):
         return _fallback_reply(message, facts, sources)
@@ -843,8 +859,9 @@ async def _answer(message: str, history: list[ChatMessage], facts: dict, sources
         return reply
     except ImportError:
         return _fallback_reply(message, facts, sources)
-    except Exception:
+    except Exception as exc:
         # A grounded, useful response is preferable to exposing provider errors or losing the user's question.
+        logger.warning("Chat completion failed; using deterministic fallback (error_type=%s)", type(exc).__name__)
         return _fallback_reply(message, facts, sources)
 
 
@@ -968,6 +985,14 @@ async def send_conversation_message(conversation_id: str, payload: UserMessage, 
     facts["current_screen"] = conversation.route_context
     facts["screen_guidance"] = _screen_guidance(conversation.route_context, conversation.screen_context, payload.content)
     sources = [{**source, "citation": f"[E{index}]"} for index, source in enumerate(sources, 1)]
+    logger.info(
+        "Chat context loaded (conversation=%s client_selected=%s period_selected=%s checklist_pending=%d evidence_count=%d)",
+        conversation.id,
+        bool(client),
+        bool(period),
+        len((facts.get("period") or {}).get("checklist_pending", [])),
+        len(sources),
+    )
     recent = (await db.execute(select(ChatMessage).where(ChatMessage.conversation_id == conversation.id,
         ChatMessage.role.in_(["user", "assistant"])).order_by(desc(ChatMessage.created_at)).limit(12))).scalars().all()
     history = list(reversed(recent))
