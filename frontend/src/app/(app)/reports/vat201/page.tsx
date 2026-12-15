@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { fmt, reportFetch } from "@/lib/report-utils";
 import { AlertCircle, RefreshCw } from "lucide-react";
@@ -73,11 +74,6 @@ export default function Vat201Page() {
 
   useEffect(() => { if (clientId) fetchReport(); }, [clientId]);
 
-  const inputStyle = {
-    height: "34px", padding: "0 10px", borderRadius: "7px",
-    border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952",
-    background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)",
-  };
 
   const sectionColor: Record<string, string> = {
     Output: "#2f52c4",
@@ -87,7 +83,7 @@ export default function Vat201Page() {
   const setupMissing = report?.blocking_issues.some(issue => issue.startsWith("Prepare the complete return")) ?? false;
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+    <div className={finance.page}>
       <Topbar
         title="VAT Form 201"
         subtitle="Live Tally values · Clearbook stores reviewed box classifications"
@@ -98,22 +94,22 @@ export default function Vat201Page() {
         }
       />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div className={finance.workspace}>
         {/* Controls */}
-        <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>From</label>
-            <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} style={inputStyle} />
+            <label htmlFor="finance-from">From</label>
+            <input id="finance-from" type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>To</label>
-            <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} style={inputStyle} />
+            <label htmlFor="finance-to">To</label>
+            <input id="finance-to" type="date" value={toDate} onChange={e => setToDate(e.target.value)} />
           </div>
           <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
             Load
@@ -135,7 +131,8 @@ export default function Vat201Page() {
         )}
 
         {!loading && report && (
-          <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+          <div className={finance.panel}>
+            <header className={finance.panelHeader}><h2 className={finance.panelTitle}>Return review</h2></header>
             <div style={{ padding: "16px 20px", background: setupMissing ? "#fff7ed" : "#fffbeb", borderBottom: "1px solid #fde68a", color: "#7c2d12", fontSize: "13px", lineHeight: 1.55 }}>
               <strong style={{ display: "block", fontSize: "15px", marginBottom: "4px" }}>
                 {setupMissing ? "This VAT return has not been set up yet" : report.ready_for_ca_review ? "Draft ready for CA review" : "This draft still needs review"}
@@ -171,12 +168,12 @@ export default function Vat201Page() {
               </div>
             ) : <>
             {/* Table */}
-            <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
               <thead>
                 <tr style={{ background: "#f3f5fa", borderBottom: "1px solid #e3e8f2" }}>
-                  <th style={{ padding: "9px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "60px" }}>Box</th>
-                  <th style={{ padding: "9px 16px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Description</th>
-                  <th style={{ padding: "9px 20px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em", width: "160px" }}>Amount (AED)</th>
+                  <th scope="col" style={{ textAlign: "left", width: "60px" }}>Box</th>
+                  <th scope="col" style={{ textAlign: "left" }}>Description</th>
+                  <th scope="col" style={{ textAlign: "right", width: "160px" }}>Amount (AED)</th>
                 </tr>
               </thead>
               <tbody>
@@ -199,7 +196,7 @@ export default function Vat201Page() {
                       <td style={{ padding: "9px 16px", fontSize: "13px", color: total || highlight ? "#192952" : "#525252", fontWeight: total || highlight ? 600 : 400 }}>
                         {label}
                       </td>
-                      <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: highlight ? 700 : total ? 600 : 400, color: val == null ? "#b45309" : highlight ? (val >= 0 ? "#b45309" : "#059669") : val === 0 ? "#c0c0c0" : "#192952" }}>
+                      <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontWeight: highlight ? 700 : total ? 600 : 400, color: val == null ? "#b45309" : highlight ? (val >= 0 ? "#b45309" : "#059669") : val === 0 ? "#c0c0c0" : "#192952" }}>
                         {val == null ? "Not calculated" : val === 0 ? "—" : fmt(val)}
                       </td>
                     </tr>
@@ -211,8 +208,8 @@ export default function Vat201Page() {
             <div style={{ padding: "14px 20px", borderTop: "1px solid #e3e8f2" }}>
               <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "8px" }}>Source vouchers and documents ({report.source_vouchers.length})</div>
               <div style={{ maxHeight: "260px", overflow: "auto" }}>
-                <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
-                  <thead><tr style={{ textAlign: "left", color: "#737373", fontSize: "11px" }}><th>Date</th><th>Type / reference</th><th>Party</th><th>Source document</th><th style={{ textAlign: "right" }}>Amount</th><th>Read-back</th></tr></thead>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
+                  <thead><tr style={{ textAlign: "left", color: "#737373", fontSize: "11px" }}><th>Date</th><th>Type / reference</th><th>Party</th><th>Source document</th><th scope="col" style={{ textAlign: "right" }}>Amount</th><th>Read-back</th></tr></thead>
                   <tbody>{report.source_vouchers.map(v => <tr key={v.voucher_id} style={{ borderTop: "1px solid #f0f0f0", fontSize: "12px" }}>
                     <td style={{ padding: "7px 4px" }}>{v.date ?? "—"}</td>
                     <td style={{ padding: "7px 4px" }}>{v.voucher_type} · {v.voucher_number || v.tally_voucher_id || v.voucher_id.slice(0, 8)}</td>
@@ -231,7 +228,7 @@ export default function Vat201Page() {
               <span style={{ fontSize: "14px", fontWeight: 700, color: "#192952" }}>
                 Net VAT {report.boxes["14"] == null ? "position" : report.boxes["14"] >= 0 ? "Payable" : "Refundable"} to FTA
               </span>
-              <span style={{ fontSize: "20px", fontWeight: 700, fontFamily: "monospace", color: (report.boxes["14"] ?? 0) >= 0 ? "#b45309" : "#059669" }}>
+              <span style={{ fontSize: "20px", fontWeight: 700, color: (report.boxes["14"] ?? 0) >= 0 ? "#b45309" : "#059669" }}>
                 {report.boxes["14"] == null ? "Not calculated" : `AED ${fmt(Math.abs(report.boxes["14"]))}`}
               </span>
             </div>

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
@@ -25,10 +26,10 @@ function CashFlowChart({ report }: { report: CashFlowReport }) {
   ];
 
   return (
-    <section aria-label="Cash flow by activity" style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-      <div style={{ padding: "14px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+    <section aria-label="Cash flow by activity" className={finance.panel}>
+      <div className={finance.panelHeader}>
         <div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.text }}>Cash Flow by Activity</div>
+          <h2 className={finance.panelTitle}>Cash flow by activity</h2>
           <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 3 }}>Inflows and outflows for the selected period</div>
         </div>
         <div style={{ fontSize: 11, color: COLORS.muted }}>Shared scale · AED</div>
@@ -46,14 +47,14 @@ function CashFlowChart({ report }: { report: CashFlowReport }) {
                     <div role="meter" aria-label={`${label} ${barLabel.toLowerCase()}`} aria-valuemin={0} aria-valuemax={maxMovement} aria-valuenow={value} style={{ height: 8, borderRadius: 5, overflow: "hidden", background: `${color}20` }}>
                       <div style={{ width: `${Math.min(100, (value / maxMovement) * 100)}%`, height: "100%", borderRadius: 5, background: color, transition: "width 0.4s ease" }} />
                     </div>
-                    <span style={{ fontSize: 11.5, textAlign: "right", fontFamily: "monospace", fontWeight: 600, color }}>{fmt(value)}</span>
+                    <span style={{ fontSize: 11.5, textAlign: "right", fontWeight: 600, color }}>{fmt(value)}</span>
                   </div>
                 );
               })}
             </div>
             <div style={{ textAlign: "right" }}>
               <div style={{ fontSize: 10, color: COLORS.muted, marginBottom: 3 }}>Net activity</div>
-              <div style={{ fontSize: 13, fontFamily: "monospace", fontWeight: 700, color: section.net >= 0 ? COLORS.green : COLORS.red }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: section.net >= 0 ? COLORS.green : COLORS.red }}>
                 {section.net < 0 ? "−" : "+"}{fmt(Math.abs(section.net))}
               </div>
             </div>
@@ -65,33 +66,33 @@ function CashFlowChart({ report }: { report: CashFlowReport }) {
 }
 
 function CFBlock({ title, section, inColor, outColor }: { title: string; section: CFSection; inColor: string; outColor: string }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   return (
-    <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-      <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }} onClick={() => setOpen(o => !o)}>
-        <span style={{ fontSize: 13, fontWeight: 700 }}>{title}</span>
-        <div style={{ flexWrap: "wrap",  display: "flex", gap: 20, alignItems: "center" }}>
-          <span style={{ fontSize: 13, fontFamily: "monospace", color: inColor }}>+{fmt(section.total_inflows)}</span>
-          <span style={{ fontSize: 13, fontFamily: "monospace", color: outColor }}>−{fmt(section.total_outflows)}</span>
-          <span style={{ fontSize: 14, fontFamily: "monospace", fontWeight: 700, color: section.net >= 0 ? COLORS.green : COLORS.red }}>Net: {fmt(section.net)}</span>
+    <div className={finance.panel}>
+      <button type="button" className={`${finance.panelHeader} ${finance.toggleHeader}`} aria-expanded={open} onClick={() => setOpen(o => !o)}>
+        <span className={finance.panelTitle}>{title}</span>
+        <span style={{ flexWrap: "wrap", display: "flex", gap: 14, alignItems: "center" }}>
+          <span style={{ fontSize: 13, color: inColor }}>+{fmt(section.total_inflows)}</span>
+          <span style={{ fontSize: 13, color: outColor }}>−{fmt(section.total_outflows)}</span>
+          <span style={{ fontSize: 14, fontWeight: 700, color: section.net >= 0 ? COLORS.green : COLORS.red }}>Net: {fmt(section.net)}</span>
           <span style={{ fontSize: 11, color: COLORS.muted }}>{open ? "▲" : "▼"}</span>
-        </div>
-      </div>
+        </span>
+      </button>
       {open && (
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
           <tbody>
             {section.inflows.map((r, i) => (
               <tr key={`in-${i}`} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}>
                 <td style={{ padding: "8px 20px", fontSize: 12, color: COLORS.muted, width: 100 }}>{r.date}</td>
                 <td style={{ padding: "8px 16px", fontSize: 13, color: COLORS.text }}>{r.description}</td>
-                <td style={{ padding: "8px 20px", textAlign: "right" as const, fontFamily: "monospace", fontSize: 13, color: inColor, fontWeight: 500 }}>+{fmt(r.amount)}</td>
+                <td style={{ padding: "8px 20px", textAlign: "right" as const, fontSize: 13, color: inColor, fontWeight: 500 }}>+{fmt(r.amount)}</td>
               </tr>
             ))}
             {section.outflows.map((r, i) => (
               <tr key={`out-${i}`} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}>
                 <td style={{ padding: "8px 20px", fontSize: 12, color: COLORS.muted }}>{r.date}</td>
                 <td style={{ padding: "8px 16px", fontSize: 13, color: COLORS.text }}>{r.description}</td>
-                <td style={{ padding: "8px 20px", textAlign: "right" as const, fontFamily: "monospace", fontSize: 13, color: outColor, fontWeight: 500 }}>−{fmt(r.amount)}</td>
+                <td style={{ padding: "8px 20px", textAlign: "right" as const, fontSize: 13, color: outColor, fontWeight: 500 }}>−{fmt(r.amount)}</td>
               </tr>
             ))}
             {section.inflows.length + section.outflows.length === 0 && (
@@ -99,7 +100,7 @@ function CFBlock({ title, section, inColor, outColor }: { title: string; section
             )}
             <tr style={{ background: COLORS.subtle, borderTop: `2px solid ${COLORS.border}` }}>
               <td colSpan={2} style={{ padding: "10px 20px", fontWeight: 700, fontSize: 13 }}>Net {title}</td>
-              <td style={{ padding: "10px 20px", textAlign: "right" as const, fontFamily: "monospace", fontWeight: 700, fontSize: 14, color: section.net >= 0 ? COLORS.green : COLORS.red }}>{fmt(section.net)}</td>
+              <td style={{ padding: "10px 20px", textAlign: "right" as const, fontWeight: 700, fontSize: 14, color: section.net >= 0 ? COLORS.green : COLORS.red }}>{fmt(section.net)}</td>
             </tr>
           </tbody>
         </table></div>
@@ -133,27 +134,26 @@ export default function CashFlowPage() {
   };
 
   useEffect(() => { if (clientId && fromDate) load(); }, [clientId]);
-  const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
 
   return (
-    <div style={{ minHeight: "100vh", background: COLORS.bg }}>
+    <div className={finance.page}>
       <Topbar title="Cash Flow Statement" subtitle="Live Tally data · Operating · Investing · Financing"
-        actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inp, minWidth: 180 }}>
+        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+      <div className={finance.workspace}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           {[["From", fromDate, setFromDate], ["To", toDate, setToDate]].map(([lbl, val, set]) => (
             <div key={lbl as string} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{lbl as string}</label>
-              <input type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} style={inp} />
+              <label htmlFor={`finance-${lbl}`}>{lbl as string}</label>
+              <input id={`finance-${lbl}`} type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} />
             </div>
           ))}
-          <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
+          <button onClick={load} className={finance.action}>Load</button>
         </div>
 
         {report && (
@@ -165,8 +165,8 @@ export default function CashFlowPage() {
               { label: "Net Change in Cash", value: report.net_change, big: true },
             ].map(({ label, value, big }) => (
               <div key={label} style={{ flex: 1, padding: "18px 20px", background: big ? (value >= 0 ? "#f0fdf4" : "#fef2f2") : COLORS.card, border: `1px solid ${big ? (value >= 0 ? "#bbf7d0" : "#fecaca") : COLORS.border}`, borderRadius: 12 } as React.CSSProperties}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
-                <div style={{ fontSize: big ? 24 : 20, fontWeight: 700, fontFamily: "monospace", color: value >= 0 ? COLORS.green : COLORS.red }}>{value >= 0 ? "+" : "−"}AED {fmt(Math.abs(value))}</div>
+                <div className={finance.metricLabel}>{label}</div>
+                <div style={{ fontSize: big ? 24 : 20, fontWeight: 700, color: value >= 0 ? COLORS.green : COLORS.red }}>{value >= 0 ? "+" : "−"}AED {fmt(Math.abs(value))}</div>
               </div>
             ))}
           </div>

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { fmt, reportFetch, COLORS, STATUS_PILL } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
@@ -45,41 +46,40 @@ export default function VoucherRegisterPage() {
     !search || r.party.toLowerCase().includes(search.toLowerCase()) || r.ref.toLowerCase().includes(search.toLowerCase()) || r.type.toLowerCase().includes(search.toLowerCase())
   );
 
-  const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
-  const th = { padding: "9px 14px", textAlign: "left" as const, fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em", whiteSpace: "nowrap" as const };
+  const th = { textAlign: "left" as const };
 
   return (
-    <div style={{ minHeight: "100vh", background: COLORS.bg }}>
+    <div className={finance.page}>
       <Topbar title="Voucher Register" subtitle="Live Tally vouchers · Clearbook approval status is not included"
-        actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inp, minWidth: 180 }}>
+        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+      <div className={finance.workspace}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           {[["From", fromDate, setFromDate], ["To", toDate, setToDate]].map(([lbl, val, set]) => (
             <div key={lbl as string} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{lbl as string}</label>
-              <input type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} style={inp} />
+              <label htmlFor={`finance-${lbl}`}>{lbl as string}</label>
+              <input id={`finance-${lbl}`} type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} />
             </div>
           ))}
-          <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
+          <button onClick={load} className={finance.action}>Load</button>
           <span style={{ marginLeft: "auto", padding: "7px 10px", borderRadius: 7, background: "#eaf0fb", color: COLORS.primary, fontSize: 12, fontWeight: 600 }}>Live Tally data</span>
-          <input placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)} style={{ ...inp, width: 180 }} />
+          <input placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)} style={{ width: 180 }} />
         </div>
 
         {report && (
           <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
-            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Vouchers</div>
+            <div className={finance.metric}>
+              <div className={finance.metricLabel}>Total Vouchers</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.primary }}>{report.summary.total_vouchers}</div>
             </div>
-            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Amount</div>
-              <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "monospace", color: COLORS.text }}>AED {fmt(report.summary.total_amount)}</div>
+            <div className={finance.metric}>
+              <div className={finance.metricLabel}>Total Amount</div>
+              <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.text }}>AED {fmt(report.summary.total_amount)}</div>
             </div>
             <div style={{ flex: 2, padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 10 }}>By Type</div>
@@ -98,30 +98,29 @@ export default function VoucherRegisterPage() {
         {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && (
-          <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-            <div style={{ overflowX: "auto" as const }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div className={finance.panel}>
+            <header className={finance.panelHeader}><h2 className={finance.panelTitle}>Voucher entries</h2></header>
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable report table">
+              <table className={finance.table}>
                 <thead>
                   <tr style={{ background: COLORS.bg, borderBottom: `1px solid ${COLORS.border}` }}>
-                    <th style={th}>Date</th><th style={th}>Type</th><th style={th}>Reference</th>
-                    <th style={th}>Party</th><th style={th}>Narration</th>
-                    <th style={{ ...th, textAlign: "right" as const }}>Amount (AED)</th>
-                    <th style={th}>Status</th><th style={th}>Approved By</th>
+                    <th scope="col">Date</th><th scope="col">Type</th><th scope="col">Reference</th>
+                    <th scope="col">Party</th><th scope="col">Narration</th>
+                    <th scope="col" style={{ ...th, textAlign: "right" as const }}>Amount (AED)</th>
+                    <th scope="col">Status</th><th scope="col">Approved By</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((r, i) => {
                     const pill = STATUS_PILL[r.status] ?? { bg: "#f5f5f5", color: "#737373" };
                     return (
-                      <tr key={i} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}
-                        onMouseEnter={e => (e.currentTarget.style.background = COLORS.subtle)}
-                        onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+                      <tr key={i} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}>
                         <td style={{ padding: "9px 14px", fontSize: 12, color: COLORS.muted, whiteSpace: "nowrap" as const }}>{r.date}</td>
                         <td style={{ padding: "9px 14px", fontSize: 12 }}>{r.type.replace(/_/g, " ")}</td>
-                        <td style={{ padding: "9px 14px", fontSize: 12, fontFamily: "monospace", color: COLORS.primary }}>{r.ref}</td>
+                        <td style={{ padding: "9px 14px", fontSize: 12, color: COLORS.primary }}>{r.ref}</td>
                         <td style={{ padding: "9px 14px", fontSize: 13, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{r.party}</td>
                         <td style={{ padding: "9px 14px", fontSize: 12, color: COLORS.muted, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{r.narration}</td>
-                        <td style={{ padding: "9px 14px", textAlign: "right" as const, fontFamily: "monospace", fontSize: 13, fontWeight: 500 }}>{fmt(r.amount)}</td>
+                        <td style={{ padding: "9px 14px", textAlign: "right" as const, fontSize: 13, fontWeight: 500 }}>{fmt(r.amount)}</td>
                         <td style={{ padding: "9px 14px" }}><span style={{ padding: "2px 8px", borderRadius: 4, fontSize: 11, fontWeight: 600, background: pill.bg, color: pill.color }}>{r.status.replace(/_/g, " ")}</span></td>
                         <td style={{ padding: "9px 14px", fontSize: 12, color: COLORS.muted }}>{r.approved_by}</td>
                       </tr>

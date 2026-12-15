@@ -5,6 +5,7 @@ import { Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, CalendarDays, Landma
 import { Topbar } from "@/components/layout/topbar";
 import { Button } from "@/components/ui/button";
 import { api, getClients, type Client } from "@/lib/api";
+import finance from "@/components/finance-report.module.css";
 import styles from "./trading-dashboard.module.css";
 
 type Side = "sales" | "purchases";
@@ -56,7 +57,7 @@ function errorMessage(error: unknown) {
 
 function Panel({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
   return <section className={styles.panel}>
-    <header className={styles.panelHeading}><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</header>
+    <header className={styles.panelHeading}><h2 className={finance.panelTitle}>{title}</h2>{subtitle && <p>{subtitle}</p>}</header>
     {children}
   </section>;
 }
@@ -218,7 +219,7 @@ export default function TradingDashboardPage() {
 
   return <>
     <Topbar title="Trading dashboards" />
-    <main className={styles.workspace}>
+    <main className={`${finance.workspace} ${styles.workspace}`}>
       <div className={styles.toolbar}>
         <nav className={styles.views} aria-label="Trading dashboard views">
           {(["overview", "sales", "purchases"] as const).map(item => <button key={item} type="button"

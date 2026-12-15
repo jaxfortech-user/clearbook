@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { RefreshCw } from "lucide-react";
 
@@ -40,12 +41,12 @@ interface VatReport {
 function EntryTable({ entries, label, color }: { entries: VatEntry[]; label: string; color: string }) {
   if (!entries.length) return null;
   return (
-    <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
-      <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#f3f5fa" }}>
-        <span style={{ fontSize: "12px", fontWeight: 600, color, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{label}</span>
+    <div className={finance.panel}>
+      <div className={finance.panelHeader}>
+        <h2 className={finance.panelTitle}>{label}</h2>
         <span style={{ marginLeft: "8px", fontSize: "12px", color: "#5a6b89" }}>{entries.length} lines</span>
       </div>
-      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
         <thead>
           <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
             {["Date", "Type", "Narration", "Ledger", "Amount"].map(h => (
@@ -60,7 +61,7 @@ function EntryTable({ entries, label, color }: { entries: VatEntry[]; label: str
               <td style={{ padding: "8px 16px", fontSize: "12px", color: "#525252" }}>{e.voucher_type}</td>
               <td style={{ padding: "8px 16px", fontSize: "12px", color: "#192952", maxWidth: "280px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.narration}</td>
               <td style={{ padding: "8px 16px", fontSize: "12px", color: "#525252" }}>{e.ledger}</td>
-              <td style={{ padding: "8px 16px", fontSize: "13px", fontFamily: "monospace", fontWeight: 600, color, textAlign: "right" }}>{fmt(e.amount)}</td>
+              <td style={{ padding: "8px 16px", fontSize: "13px", fontWeight: 600, color, textAlign: "right" }}>{fmt(e.amount)}</td>
             </tr>
           ))}
         </tbody>
@@ -102,10 +103,9 @@ export default function VatWorkingsPage() {
 
   useEffect(() => { if (clientId) fetchReport(); }, [clientId]);
 
-  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+    <div className={finance.page}>
       <Topbar
         title="VAT Workings"
         subtitle="Live Tally voucher ledger entries · Output and input VAT"
@@ -116,16 +116,16 @@ export default function VatWorkingsPage() {
         }
       />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div className={finance.workspace}>
         {/* Filters */}
-        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
+        <div className={finance.filters}>
           {[
-            { label: "Client", node: <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> },
-            { label: "From", node: <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} style={inputStyle} /> },
-            { label: "To", node: <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} style={inputStyle} /> },
+            { label: "Client", node: <select value={clientId} onChange={e => setClientId(e.target.value)}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> },
+            { label: "From", node: <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} /> },
+            { label: "To", node: <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} /> },
           ].map(({ label, node }) => (
             <div key={label} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</label>
+              <label className={finance.fieldLabel}>{label}</label>
               {node}
             </div>
           ))}
@@ -146,7 +146,7 @@ export default function VatWorkingsPage() {
               ].map(({ label, value, color, bg }) => (
                 <div key={label} style={{ background: bg, border: `1px solid ${color}30`, borderRadius: "12px", padding: "18px 20px" }}>
                   <div style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "8px" }}>{label}</div>
-                  <div style={{ fontSize: "22px", fontWeight: 700, fontFamily: "monospace", color }}>AED {fmt(Math.abs(value))}</div>
+                  <div style={{ fontSize: "22px", fontWeight: 700, color }}>AED {fmt(Math.abs(value))}</div>
                   <div style={{ fontSize: "11px", color: "#5a6b89", marginTop: "4px" }}>{report.from_date} – {report.to_date}</div>
                 </div>
               ))}

@@ -1,10 +1,3 @@
-.workspace {
-  display: grid;
-  gap: 24px;
-  min-width: 0;
-  padding: var(--workspace-block) var(--workspace-gutter);
-}
-
 .toolbar, .panel, .metric {
   min-width: 0;
   border: 1px solid var(--color-border);
@@ -49,7 +42,6 @@
 .panels { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
 .panel { padding: clamp(16px, 2vw, 24px); }
 .panelHeading { margin-bottom: 14px; }
-.panelHeading h2 { color: var(--sidebar-navy); font-size: 17px; font-weight: 650; }
 .panelHeading p, .muted { margin-top: 4px; color: var(--color-text-secondary); font-size: 13px; }
 .amountList { margin: 0; }
 .amountList > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; border-top: 1px solid var(--color-border); padding: 9px 0; font-size: 14px; }
@@ -78,7 +70,6 @@
 
 @media (max-width: 1100px) { .panels { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 560px) {
-  .workspace { gap: 16px; }
   .toolbar { padding: 12px; }
   .filters label { flex: 1 1 125px; }
   .filters .companyFilter { flex-basis: 100%; }

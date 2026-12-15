@@ -18,16 +18,16 @@ export async function reportFetch<T>(path: string): Promise<T> {
 }
 
 export const COLORS = {
-  primary: "#5266eb",
+  primary: "#2f52c4",
   green: "#059669",
   red: "#dc2626",
   amber: "#b45309",
-  bg: "#fafafa",
+  bg: "#f3f5fa",
   card: "#ffffff",
-  border: "#ebebeb",
-  text: "#0a0a0a",
-  muted: "#a3a3a3",
-  subtle: "#f5f5f5",
+  border: "#e3e8f2",
+  text: "#192952",
+  muted: "#455675",
+  subtle: "#f0f3f9",
 };
 
 export const STATUS_PILL: Record<string, { bg: string; color: string }> = {

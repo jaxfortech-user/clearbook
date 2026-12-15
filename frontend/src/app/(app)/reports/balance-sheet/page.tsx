@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle, TrendingUp } from "lucide-react";
@@ -15,8 +16,8 @@ interface BalanceSheet {
 function KPI({ label, value, color }: { label: string; value: number; color: string }) {
   return (
     <div style={{ padding: "20px 24px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, flex: "1 1 180px" }}>
-      <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
-      <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "monospace", color }}>{fmt(value)}</div>
+      <div className={finance.metricLabel}>{label}</div>
+      <div style={{ fontSize: 24, fontWeight: 700, color }}>{fmt(value)}</div>
       <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4 }}>AED</div>
     </div>
   );
@@ -24,18 +25,16 @@ function KPI({ label, value, color }: { label: string; value: number; color: str
 
 function Section({ title, rows, color }: { title: string; rows: BSRow[]; color: string }) {
   return (
-    <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-      <div style={{ padding: "12px 20px", background: `${color}10`, borderBottom: `1px solid ${color}25` }}>
-        <span style={{ fontSize: 12, fontWeight: 700, color, textTransform: "uppercase" as const, letterSpacing: "0.06em" }}>{title}</span>
+    <div className={finance.panel}>
+      <div className={finance.panelHeader}>
+        <h2 className={finance.panelTitle}>{title}</h2>
       </div>
-      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={i} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}
-              onMouseEnter={e => (e.currentTarget.style.background = COLORS.subtle)}
-              onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+            <tr key={i} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}>
               <td style={{ padding: "10px 20px", fontSize: 13, color: COLORS.text }}>{r.name}</td>
-              <td style={{ padding: "10px 20px", textAlign: "right" as const, fontFamily: "monospace", fontSize: 13, fontWeight: 500, color: COLORS.text }}>{fmt(r.amount)}</td>
+              <td style={{ padding: "10px 20px", textAlign: "right" as const, fontSize: 13, fontWeight: 500, color: COLORS.text }}>{fmt(r.amount)}</td>
             </tr>
           ))}
           {rows.length === 0 && (
@@ -43,7 +42,7 @@ function Section({ title, rows, color }: { title: string; rows: BSRow[]; color: 
           )}
           <tr style={{ background: `${color}08`, borderTop: `2px solid ${color}30` }}>
             <td style={{ padding: "12px 20px", fontWeight: 700, fontSize: 13, color }}>Total {title}</td>
-            <td style={{ padding: "12px 20px", textAlign: "right" as const, fontFamily: "monospace", fontWeight: 700, fontSize: 14, color }}>{fmt(rows.reduce((s, r) => s + r.amount, 0))}</td>
+            <td style={{ padding: "12px 20px", textAlign: "right" as const, fontWeight: 700, fontSize: 14, color }}>{fmt(rows.reduce((s, r) => s + r.amount, 0))}</td>
           </tr>
         </tbody>
       </table></div>
@@ -74,26 +73,25 @@ export default function BalanceSheetPage() {
 
   useEffect(() => { if (clientId && asOfDate) load(); }, [clientId]);
 
-  const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
 
   return (
-    <div style={{ minHeight: "100vh", background: COLORS.bg }}>
+    <div className={finance.page}>
       <Topbar title="Balance Sheet" subtitle="Live Tally data · Assets · Liabilities · Equity"
-        actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: 16 }}>
+        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+      <div className={finance.workspace}>
         {/* Controls */}
-        <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inp, minWidth: 200 }}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>As of Date</label>
-            <input type="date" value={asOfDate} onChange={e => setAsOfDate(e.target.value)} style={inp} />
+            <label htmlFor="finance-as-of">As of Date</label>
+            <input id="finance-as-of" type="date" value={asOfDate} onChange={e => setAsOfDate(e.target.value)} />
           </div>
-          <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
+          <button onClick={load} className={finance.action}>Load</button>
         </div>
 
         {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #e3e8f2", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Computing Balance Sheet…</span></div>}
@@ -106,7 +104,7 @@ export default function BalanceSheetPage() {
             <KPI label="Total Liabilities" value={report.total_liabilities} color={COLORS.red} />
             <KPI label="Total Equity" value={report.total_equity} color={COLORS.green} />
             <div style={{ padding: "20px 24px", background: report.balanced ? "#f0fdf4" : "#fef2f2", border: `1px solid ${report.balanced ? "#bbf7d0" : "#fecaca"}`, borderRadius: 12, flex: "1 1 180px", display: "flex", flexDirection: "column", justifyContent: "center" }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Balance Check</div>
+              <div className={finance.metricLabel}>Balance Check</div>
               <div style={{ fontSize: 20, fontWeight: 700, color: report.balanced ? COLORS.green : COLORS.red }}>{report.balanced ? "✓ Balanced" : "⚠ Out of balance"}</div>
             </div>
           </div>

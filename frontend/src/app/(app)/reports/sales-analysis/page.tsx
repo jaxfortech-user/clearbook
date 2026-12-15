@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
@@ -45,28 +46,27 @@ export default function SalesAnalysisPage() {
 
   const rows = view === "month" ? report?.by_month ?? [] : report?.by_customer ?? [];
   const maxVal = Math.max(...rows.map(r => r.amount), 1);
-  const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
   const tab = (active: boolean) => ({ padding: "5px 14px", borderRadius: 6, fontSize: 12.5, fontWeight: 600, cursor: "pointer" as const, border: "none", background: active ? COLORS.primary : "transparent", color: active ? "#fff" : COLORS.text });
 
   return (
-    <div style={{ minHeight: "100vh", background: COLORS.bg }}>
+    <div className={finance.page}>
       <Topbar title="Sales Analysis" subtitle="Live Tally data · Net revenue by customer and period (excluding VAT)"
-        actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inp, minWidth: 180 }}>
+        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+      <div className={finance.workspace}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           {[["From", fromDate, setFromDate], ["To", toDate, setToDate]].map(([lbl, val, set]) => (
             <div key={lbl as string} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{lbl as string}</label>
-              <input type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} style={inp} />
+              <label htmlFor={`finance-${lbl}`}>{lbl as string}</label>
+              <input id={`finance-${lbl}`} type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} />
             </div>
           ))}
-          <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
+          <button onClick={load} className={finance.action}>Load</button>
           <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
             <button onClick={() => setView("month")} style={tab(view === "month")}>By Month</button>
             <button onClick={() => setView("customer")} style={tab(view === "customer")}>By Customer</button>
@@ -81,9 +81,9 @@ export default function SalesAnalysisPage() {
               { label: "Avg. Net per Document", value: report.invoice_count > 0 ? report.total_sales / report.invoice_count : 0, color: COLORS.amber },
               { label: "Top Customer", value: report.by_customer[0]?.amount ?? 0, label2: report.by_customer[0]?.customer, color: COLORS.primary },
             ].map(({ label, value, color, isCount, label2 }) => (
-              <div key={label} style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>{label}</div>
-                <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "monospace", color }}>{isCount ? value : `AED ${fmt(value as number)}`}</div>
+              <div key={label} className={finance.metric}>
+                <div className={finance.metricLabel}>{label}</div>
+                <div className={finance.metricValue}>{isCount ? value : `AED ${fmt(value as number)}`}</div>
                 {label2 && <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{label2}</div>}
               </div>
             ))}
@@ -94,20 +94,18 @@ export default function SalesAnalysisPage() {
         {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && rows.length > 0 && (
-          <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-            <div style={{ padding: "12px 20px", borderBottom: `1px solid ${COLORS.border}` }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{view === "month" ? "Monthly Net Revenue Trend" : "Top Customers by Net Revenue"}</span>
+          <div className={finance.panel}>
+            <div className={finance.panelHeader}>
+              <h2 className={finance.panelTitle}>{view === "month" ? "Monthly Net Revenue Trend" : "Top Customers by Net Revenue"}</h2>
             </div>
             <div style={{ padding: "12px 0" }}>
               {rows.map((r, i) => {
                 const label = "month" in r ? (r as { month: string }).month : (r as { customer: string }).customer;
                 return (
-                  <div key={i} className="layout-grid" style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "180px 1fr 140px", gap: 16, alignItems: "center" }}
-                    onMouseEnter={e => (e.currentTarget.style.background = COLORS.subtle)}
-                    onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+                  <div key={i} className="layout-grid" style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "180px 1fr 140px", gap: 16, alignItems: "center" }}>
                     <span style={{ fontSize: 13, color: COLORS.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{label}</span>
                     <Bar value={r.amount} max={maxVal} color={COLORS.green} />
-                    <span style={{ fontSize: 13, fontFamily: "monospace", fontWeight: 600, textAlign: "right" as const, color: COLORS.green }}>AED {fmt(r.amount)}</span>
+                    <span style={{ fontSize: 13, fontWeight: 600, textAlign: "right" as const, color: COLORS.green }}>AED {fmt(r.amount)}</span>
                   </div>
                 );
               })}

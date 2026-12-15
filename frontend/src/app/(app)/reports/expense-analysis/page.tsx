@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
 import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
@@ -43,46 +44,45 @@ export default function ExpenseAnalysisPage() {
 
   const rows = report?.by_category ?? [];
   const maxVal = Math.max(...rows.map(r => r.amount), 1);
-  const inp = { height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${COLORS.border}`, fontSize: 13, background: "#fff", outline: "none" } as const;
 
   return (
-    <div style={{ minHeight: "100vh", background: COLORS.bg }}>
+    <div className={finance.page}>
       <Topbar title="Expense Analysis" subtitle="Live Tally data · Spending breakdown by category"
-        actions={<button onClick={load} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 14px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><RefreshCw size={12} /> Refresh</button>} />
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: "16px 20px", display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" as const }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inp, minWidth: 180 }}>
+        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+      <div className={finance.workspace}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           {[["From", fromDate, setFromDate], ["To", toDate, setToDate]].map(([lbl, val, set]) => (
             <div key={lbl as string} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>{lbl as string}</label>
-              <input type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} style={inp} />
+              <label htmlFor={`finance-${lbl}`}>{lbl as string}</label>
+              <input id={`finance-${lbl}`} type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} />
             </div>
           ))}
-          <button onClick={load} style={{ height: 34, padding: "0 16px", background: COLORS.primary, color: "#fff", border: "none", borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Load</button>
+          <button onClick={load} className={finance.action}>Load</button>
         </div>
 
         {report && (
           <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
-            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Expenses</div>
-              <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "monospace", color: COLORS.red }}>AED {fmt(report.total_expenses)}</div>
+            <div className={finance.metric}>
+              <div className={finance.metricLabel}>Total Expenses</div>
+              <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.red }}>AED {fmt(report.total_expenses)}</div>
             </div>
-            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Categories</div>
+            <div className={finance.metric}>
+              <div className={finance.metricLabel}>Categories</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.primary }}>{rows.length}</div>
             </div>
-            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Largest Category</div>
+            <div className={finance.metric}>
+              <div className={finance.metricLabel}>Largest Category</div>
               <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{rows[0]?.category ?? "—"}</div>
               {rows[0] && <div style={{ fontSize: 12, color: COLORS.muted, marginTop: 4 }}>AED {fmt(rows[0].amount)} · {report.total_expenses > 0 ? ((rows[0].amount / report.total_expenses) * 100).toFixed(1) : 0}%</div>}
             </div>
-            <div style={{ flex: "1 1 180px", padding: "18px 20px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.muted, textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 8 }}>Total Transactions</div>
+            <div className={finance.metric}>
+              <div className={finance.metricLabel}>Total Transactions</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.text }}>{report.transaction_count}</div>
             </div>
           </div>
@@ -92,24 +92,22 @@ export default function ExpenseAnalysisPage() {
         {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 
         {!loading && report && rows.length > 0 && (
-          <div style={{ background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, overflow: "hidden" }}>
-            <div style={{ padding: "14px 20px", borderBottom: `1px solid ${COLORS.border}` }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>Expenses by Category</span>
+          <div className={finance.panel}>
+            <div className={finance.panelHeader}>
+              <h2 className={finance.panelTitle}>Expenses by Category</h2>
             </div>
             <div style={{ padding: "8px 0" }}>
               {rows.map((r, i) => {
                 const color = CAT_COLORS[i % CAT_COLORS.length];
                 const pct = report.total_expenses > 0 ? ((r.amount / report.total_expenses) * 100).toFixed(1) : "0.0";
                 return (
-                  <div key={r.category} className="layout-grid" style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "200px 1fr 140px 60px 80px", gap: 16, alignItems: "center" }}
-                    onMouseEnter={e => (e.currentTarget.style.background = COLORS.subtle)}
-                    onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+                  <div key={r.category} className="layout-grid" style={{ padding: "10px 20px", display: "grid", gridTemplateColumns: "200px 1fr 140px 60px 80px", gap: 16, alignItems: "center" }}>
                     <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 8 }}>
                       <div style={{ width: 10, height: 10, borderRadius: "50%", background: color, flexShrink: 0 }} />
                       <span style={{ fontSize: 13, color: COLORS.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{r.category}</span>
                     </div>
                     <Bar value={r.amount} max={maxVal} color={color} />
-                    <span style={{ fontSize: 13, fontFamily: "monospace", fontWeight: 600, textAlign: "right" as const, color: COLORS.red }}>AED {fmt(r.amount)}</span>
+                    <span style={{ fontSize: 13, fontWeight: 600, textAlign: "right" as const, color: COLORS.red }}>AED {fmt(r.amount)}</span>
                     <span style={{ fontSize: 12, color: COLORS.muted, textAlign: "right" as const }}>{pct}%</span>
                     <span style={{ fontSize: 12, color: COLORS.muted, textAlign: "right" as const }}>{r.count} txn{r.count !== 1 ? "s" : ""}</span>
                   </div>
@@ -118,7 +116,7 @@ export default function ExpenseAnalysisPage() {
             </div>
             <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderTop: `2px solid ${COLORS.border}`, background: COLORS.subtle, display: "flex", justifyContent: "space-between" }}>
               <span style={{ fontSize: 13, fontWeight: 700 }}>Total</span>
-              <span style={{ fontSize: 14, fontFamily: "monospace", fontWeight: 700, color: COLORS.red }}>AED {fmt(report.total_expenses)}</span>
+              <span style={{ fontSize: 14, fontWeight: 700, color: COLORS.red }}>AED {fmt(report.total_expenses)}</span>
             </div>
           </div>
         )}

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import {
   getClients, getTrialBalance, getPLReport,
   type Client, type TrialBalanceReport, type PLReport,
@@ -17,7 +18,7 @@ function fmt(n: number) {
 function AmountCell({ value, dim }: { value: number | null | undefined; dim?: boolean }) {
   const unavailable = value == null;
   return (
-    <td title={unavailable ? "This movement was not returned by the current Tally report." : undefined} style={{ padding: "9px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: unavailable || value === 0 ? "#c0c0c0" : dim ? "#525252" : "#192952" }}>
+    <td title={unavailable ? "This movement was not returned by the current Tally report." : undefined} style={{ padding: "9px 16px", textAlign: "right", fontSize: "13px", color: unavailable || value === 0 ? "#c0c0c0" : dim ? "#525252" : "#192952" }}>
       {unavailable ? "N/A" : value === 0 ? "—" : fmt(value)}
     </td>
   );
@@ -28,40 +29,39 @@ function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
     Object.fromEntries(report.groups.map(g => [g.name, true]))
   );
   return (
-    <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
-      <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "14px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+    <div className={finance.panel}>
+      <div className={finance.panelHeader}>
         <div>
-          <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Trial Balance</span>
+          <h2 className={finance.panelTitle}>Trial balance</h2>
           <span style={{ marginLeft: "10px", fontSize: "12px", color: "#5a6b89" }}>{report.period}</span>
         </div>
         <span style={{ fontSize: "12px", color: "#059669", fontWeight: 600 }}>Live from Tally · AED</span>
       </div>
-      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
         <thead>
           <tr style={{ borderBottom: "1px solid #e3e8f2", background: "#f3f5fa" }}>
-            <th style={{ padding: "9px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Ledger</th>
-            <th style={{ padding: "9px 16px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Opening Dr</th>
-            <th style={{ padding: "9px 16px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Opening Cr</th>
-            <th style={{ padding: "9px 16px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Txn Dr</th>
-            <th style={{ padding: "9px 16px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Txn Cr</th>
-            <th style={{ padding: "9px 16px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Closing Dr</th>
-            <th style={{ padding: "9px 16px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Closing Cr</th>
+            <th scope="col" style={{ textAlign: "left" }}>Ledger</th>
+            <th scope="col" style={{ textAlign: "right" }}>Opening Dr</th>
+            <th scope="col" style={{ textAlign: "right" }}>Opening Cr</th>
+            <th scope="col" style={{ textAlign: "right" }}>Txn Dr</th>
+            <th scope="col" style={{ textAlign: "right" }}>Txn Cr</th>
+            <th scope="col" style={{ textAlign: "right" }}>Closing Dr</th>
+            <th scope="col" style={{ textAlign: "right" }}>Closing Cr</th>
           </tr>
         </thead>
         <tbody>
           {report.groups.map(group => (
-            <>
-              <tr key={group.name} onClick={() => setExpanded(p => ({ ...p, [group.name]: !p[group.name] }))}
-                style={{ background: "#f9fafb", cursor: "pointer", borderBottom: "1px solid #e3e8f2" }}>
-                <td colSpan={7} style={{ padding: "8px 20px", fontSize: "12px", fontWeight: 600, color: "#525252", display: "flex", alignItems: "center", gap: "6px" }}>
-                  <ChevronDown size={12} style={{ transition: "transform 0.15s", transform: expanded[group.name] ? "rotate(0deg)" : "rotate(-90deg)" }} />
-                  {group.name}
+            <Fragment key={group.name}>
+              <tr className={finance.groupRow}>
+                <td colSpan={7}>
+                  <button type="button" className={finance.groupToggle} aria-expanded={!!expanded[group.name]} onClick={() => setExpanded(p => ({ ...p, [group.name]: !p[group.name] }))}>
+                    <ChevronDown aria-hidden size={13} style={{ transform: expanded[group.name] ? undefined : "rotate(-90deg)" }} />
+                    {group.name}
+                  </button>
                 </td>
               </tr>
               {expanded[group.name] && group.entries.map((entry, i) => (
-                <tr key={i} style={{ borderBottom: "1px solid #f5f5f5" }}
-                  onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
-                  onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+                <tr key={i} style={{ borderBottom: "1px solid #f5f5f5" }}>
                   <td style={{ padding: "9px 20px 9px 36px", fontSize: "13px", color: "#192952" }}>{entry.ledger}</td>
                   <AmountCell value={entry.opening_dr} dim />
                   <AmountCell value={entry.opening_cr} dim />
@@ -71,14 +71,14 @@ function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
                   <AmountCell value={entry.closing_cr ?? 0} />
                 </tr>
               ))}
-            </>
+            </Fragment>
           ))}
           {/* Totals row */}
           <tr style={{ borderTop: "2px solid #e3e8f2", background: "#f3f5fa" }}>
             <td style={{ padding: "11px 20px", fontSize: "12px", fontWeight: 700, color: "#192952" }}>Total</td>
             <td colSpan={4} />
-            <td style={{ padding: "11px 16px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#1d4ed8" }}>{fmt(report.totals.debit)}</td>
-            <td style={{ padding: "11px 16px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#16a34a" }}>{fmt(report.totals.credit)}</td>
+            <td style={{ padding: "11px 16px", textAlign: "right", fontSize: "13px", fontWeight: 700, color: "#1d4ed8" }}>{fmt(report.totals.debit)}</td>
+            <td style={{ padding: "11px 16px", textAlign: "right", fontSize: "13px", fontWeight: 700, color: "#16a34a" }}>{fmt(report.totals.credit)}</td>
           </tr>
         </tbody>
       </table></div>
@@ -107,42 +107,42 @@ function PLView({ report }: { report: PLReport }) {
       {/* Income + Expense tables side by side */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
         {/* Income */}
-        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
-          <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#f0fdf4" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#059669", textTransform: "uppercase", letterSpacing: "0.05em" }}>Income</span>
+        <div className={finance.panel}>
+          <div className={finance.panelHeader}>
+            <h2 className={finance.panelTitle}>Income</h2>
           </div>
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
             <tbody>
               {report.income.map((item, i) => (
                 <tr key={i} style={{ borderBottom: i < report.income.length - 1 ? "1px solid #f5f5f5" : "none" }}>
                   <td style={{ padding: "9px 20px", fontSize: "13px", color: "#192952" }}>{item.name}</td>
-                  <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: 500, color: "#059669" }}>{fmt(item.amount)}</td>
+                  <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontWeight: 500, color: "#059669" }}>{fmt(item.amount)}</td>
                 </tr>
               ))}
               <tr style={{ borderTop: "2px solid #e3e8f2", background: "#f0fdf4" }}>
                 <td style={{ padding: "10px 20px", fontSize: "12px", fontWeight: 700 }}>Total Income</td>
-                <td style={{ padding: "10px 20px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#059669" }}>{fmt(report.total_income)}</td>
+                <td style={{ padding: "10px 20px", textAlign: "right", fontSize: "13px", fontWeight: 700, color: "#059669" }}>{fmt(report.total_income)}</td>
               </tr>
             </tbody>
           </table></div>
         </div>
 
         {/* Expenses */}
-        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
-          <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#fef2f2" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#dc2626", textTransform: "uppercase", letterSpacing: "0.05em" }}>Expenses</span>
+        <div className={finance.panel}>
+          <div className={finance.panelHeader}>
+            <h2 className={finance.panelTitle}>Expenses</h2>
           </div>
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={finance.table}>
             <tbody>
               {report.expenses.map((item, i) => (
                 <tr key={i} style={{ borderBottom: i < report.expenses.length - 1 ? "1px solid #f5f5f5" : "none" }}>
                   <td style={{ padding: "9px 20px", fontSize: "13px", color: "#192952" }}>{item.name}</td>
-                  <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", fontWeight: 500, color: "#dc2626" }}>{fmt(item.amount)}</td>
+                  <td style={{ padding: "9px 20px", textAlign: "right", fontSize: "13px", fontWeight: 500, color: "#dc2626" }}>{fmt(item.amount)}</td>
                 </tr>
               ))}
               <tr style={{ borderTop: "2px solid #e3e8f2", background: "#fef2f2" }}>
                 <td style={{ padding: "10px 20px", fontSize: "12px", fontWeight: 700 }}>Total Expenses</td>
-                <td style={{ padding: "10px 20px", textAlign: "right", fontSize: "13px", fontWeight: 700, fontFamily: "monospace", color: "#dc2626" }}>{fmt(report.total_expenses)}</td>
+                <td style={{ padding: "10px 20px", textAlign: "right", fontSize: "13px", fontWeight: 700, color: "#dc2626" }}>{fmt(report.total_expenses)}</td>
               </tr>
             </tbody>
           </table></div>
@@ -152,7 +152,7 @@ function PLView({ report }: { report: PLReport }) {
       {/* Net profit row */}
       <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 24px", background: profit ? "#f0fdf4" : "#fef2f2", border: `1px solid ${profit ? "#bbf7d0" : "#fecaca"}`, borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span style={{ fontSize: "14px", fontWeight: 600, color: profit ? "#059669" : "#dc2626" }}>{profit ? "Net Profit" : "Net Loss"} — {report.period}</span>
-        <span style={{ fontSize: "20px", fontWeight: 700, fontFamily: "monospace", color: profit ? "#059669" : "#dc2626" }}>AED {fmt(Math.abs(report.net_profit))}</span>
+        <span style={{ fontSize: "20px", fontWeight: 700, color: profit ? "#059669" : "#dc2626" }}>AED {fmt(Math.abs(report.net_profit))}</span>
       </div>
     </div>
   );
@@ -195,10 +195,9 @@ export default function ReportsPage() {
 
   useEffect(() => { if (clientId) fetchReport(); }, [clientId, reportType]);
 
-  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)", cursor: "pointer" as const };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+    <div className={finance.page}>
       <Topbar
         title="Financial Reports"
         subtitle="Tally-sourced reports"
@@ -212,18 +211,18 @@ export default function ReportsPage() {
         }
       />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div className={finance.workspace}>
         {/* Controls */}
-        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Report Type</label>
-            <select value={reportType} onChange={e => setReportType(e.target.value as ReportType)} style={inputStyle}>
+            <label htmlFor="finance-report-type">Report Type</label>
+            <select id="finance-report-type" value={reportType} onChange={e => setReportType(e.target.value as ReportType)}>
               <option value="profit_loss">Profit & Loss</option>
               <option value="trial_balance">Trial Balance</option>
             </select>

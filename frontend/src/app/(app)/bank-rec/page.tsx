@@ -4,6 +4,7 @@ import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, deleteReconciliation, refreshReconciliationMatches, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
 import { Upload, CheckCircle, AlertCircle, Link2, Trash2, RefreshCw } from "lucide-react";
 
@@ -113,29 +114,31 @@ export default function BankRecPage() {
   const matched = rec?.transactions.filter(t => t.matched) ?? [];
   const unmatched = rec?.transactions.filter(t => !t.matched) ?? [];
 
-  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)", cursor: "pointer" as const };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+    <div className={finance.page}>
       <Topbar title="Bank Reconciliation" subtitle="Upload statement · match transactions" />
-      <div role="note" style={{ margin: "16px 28px", padding: 14, background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8 }}>
-        Matching here reconciles the statement in Clearbook. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
-      </div>
-      {clientId && <label style={{margin:"12px 28px",display:"block"}}>Statement bank account <select value={bankLedger} onChange={e=>setBankLedger(e.target.value)}><option value="">Match the account printed on the statement</option>{bankAccounts.map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
-      {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
-      {rec && <div style={{ margin: "0 28px" }}>Clearbook reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
-
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div className={finance.workspace}>
+        <div className={finance.notice} role="note">
+          Matching here reconciles the statement in Clearbook. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
+        </div>
 
         {/* Upload card */}
-        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div className={`${finance.filters} ${finance.upload}`}>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
-              <select disabled={uploading} value={clientId} onChange={e => { setRec(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }} style={{ ...inputStyle, minWidth: "200px" }}>
+            <div className={`${finance.field} ${finance.companyField}`}>
+              <label htmlFor="bank-reconciliation-client">Client</label>
+              <select id="bank-reconciliation-client" disabled={uploading} value={clientId} onChange={e => { setRec(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }}>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
+            {clientId && <div className={finance.field}>
+              <label htmlFor="statement-bank-account">Statement bank account</label>
+              <select id="statement-bank-account" value={bankLedger} onChange={event => setBankLedger(event.target.value)}>
+                <option value="">Match the account printed on the statement</option>
+                {bankAccounts.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </div>}
             <div style={{ marginTop: "auto" }}>
               <input ref={fileRef} type="file" accept=".pdf,.csv,.xlsx,.xls" style={{ display: "none" }}
                 onChange={e => { if (e.target.files?.[0]) handleUpload(e.target.files[0]); e.target.value = ""; }}
@@ -161,7 +164,7 @@ export default function BankRecPage() {
               if (!selected) { setRec(null); return; }
               setUploading(true); setUploadError(null);
               try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
-            }} style={inputStyle}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
+            }}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
             {rec && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <Button type="button" size="sm" disabled={uploading || rec.status !== "in_progress"} onClick={handleRefreshMatches}>
                 <RefreshCw size={14} /> Refresh matches
@@ -173,7 +176,10 @@ export default function BankRecPage() {
             </div>}
           </div>
 
-          {uploadError && (
+          {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
+        {rec && <div className={`${finance.notice} ${finance.reconcileActions}`}>Clearbook reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
+
+        {uploadError && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px", fontSize: "12.5px", color: "#dc2626" }}>
               <AlertCircle size={13} /> {uploadError}
             </div>
@@ -197,7 +203,7 @@ export default function BankRecPage() {
               ))}
             </div>
 
-            <section aria-label="Book and statement balance check" style={{ background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, padding: "16px 20px" }}>
+            <section aria-label="Book and statement balance check" className={finance.panel} style={{ padding: "16px 20px" }}>
               <strong>Statement and book reconciliation</strong>
               {rec.statement_balance_check && <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 10, fontSize: 13 }}>
                 <span>Opening: AED {fmt(rec.statement_balance_check.opening)}</span>
@@ -215,12 +221,12 @@ export default function BankRecPage() {
 
             {/* Unmatched first */}
             {unmatched.length > 0 && (
-              <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+              <div className={finance.panel}>
                 <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", background: "#fef3c7", display: "flex", alignItems: "center", gap: "8px" }}>
                   <AlertCircle size={13} color="#b45309" />
-                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309" }}>{unmatched.length} Transactions need review</span>
+                  <h2 className={finance.panelTitle}>{unmatched.length} transactions need review</h2>
                 </div>
-                <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={`${finance.table} action-table`}>
                   <thead>
                     <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                       {["Date", "Description", "Debit", "Credit", "Status", "Voucher reference", ""].map(h => (
@@ -233,8 +239,8 @@ export default function BankRecPage() {
                       <tr key={txn.id} style={{ borderBottom: i < unmatched.length - 1 ? "1px solid #f5f5f5" : "none" }}>
                         <td style={{ padding: "10px 16px", fontSize: "12px", color: "#525252", whiteSpace: "nowrap" }}>{txn.date}</td>
                         <td style={{ padding: "10px 16px", fontSize: "13px", color: "#192952", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
-                        <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
-                        <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
+                        <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
+                        <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                         <td style={{ padding: "10px 16px" }}><StatusPill matched={false} /></td>
                         <td style={{ padding: "10px 16px" }}>
                           {matchingId === txn.id ? (
@@ -282,13 +288,13 @@ export default function BankRecPage() {
             )}
 
             {/* Matched transactions */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+            <div className={finance.panel}>
               <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", gap: "8px" }}>
                 <CheckCircle size={13} color="#059669" />
-                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#059669" }}>{matched.length} Matched Transactions</span>
+                <h2 className={finance.panelTitle}>{matched.length} matched transactions</h2>
                 <span style={{ marginLeft: "auto", fontSize: "12px", color: "#5a6b89" }}>{rec.filename}</span>
               </div>
-              <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+              <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className={`${finance.table} action-table`}>
                 <thead>
                   <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
                     {["Date", "Description", "Debit", "Credit", "Balance", "Status", "Voucher reference"].map(h => (
@@ -298,14 +304,12 @@ export default function BankRecPage() {
                 </thead>
                 <tbody>
                   {matched.map((txn, i) => (
-                    <tr key={txn.id} style={{ borderBottom: i < matched.length - 1 ? "1px solid #f5f5f5" : "none" }}
-                      onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
-                      onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+                    <tr key={txn.id} style={{ borderBottom: i < matched.length - 1 ? "1px solid #f5f5f5" : "none" }}>
                       <td style={{ padding: "10px 16px", fontSize: "12px", color: "#525252", whiteSpace: "nowrap" }}>{txn.date}</td>
                       <td style={{ padding: "10px 16px", fontSize: "13px", color: "#192952", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={txn.reference || undefined}>{txn.description}{txn.reference ? <span style={{ display: "block", fontSize: "10px", color: "#737373" }}>Ref: {txn.reference}</span> : null}</td>
-                      <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
-                      <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
-                      <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", fontFamily: "monospace", color: "#525252" }}>{fmt(txn.balance)}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: txn.debit > 0 ? "#dc2626" : "#c0c0c0" }}>{txn.debit > 0 ? fmt(txn.debit) : "—"}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: "#525252" }}>{fmt(txn.balance)}</td>
                       <td style={{ padding: "10px 16px" }}><StatusPill matched={true} /></td>
                       <td style={{ padding: "10px 16px", fontSize: "12.5px", color: "#525252" }}>{txn.suggested_voucher ? <>{txn.suggested_voucher.reference || txn.tally_ref || "Tally voucher"}<span style={{ display: "block", fontSize: 11, color: "#737373" }}>{txn.suggested_voucher.party} · {txn.suggested_voucher.date} · AED {fmt(txn.suggested_voucher.amount)}</span></> : txn.tally_ref ?? "—"}</td>
                     </tr>

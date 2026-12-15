@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import finance from "@/components/finance-report.module.css";
 import { getClients, getChecklist, updateChecklistItem, type Client, type Checklist, type ChecklistItem } from "@/lib/api";
 import { CheckCircle, Circle, MinusCircle, AlertCircle, ChevronDown, ChevronRight } from "lucide-react";
 
@@ -88,31 +89,30 @@ export default function ChecklistPage() {
 
   const categories = Object.keys(grouped);
 
-  const inputStyle = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)", cursor: "pointer" as const };
 
   const [monthOptions, setMonthOptions] = useState<{ val: string; label: string }[]>([]);
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+    <div className={finance.page}>
       <Topbar
         title="Accounting period checklist"
         subtitle={checklist ? `${checklist.summary.complete}/${checklist.summary.total} complete` : "Month-end closing tasks"}
       />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div className={finance.workspace}>
 
         <a href={clientId ? `/clients/${clientId}?tab=periods` : "/clients"} style={{ color: "#2f52c4" }}>Open or review the company accounting period</a>
         {/* Controls */}
-        <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Client</label>
-            <select value={clientId} onChange={e => setClientId(e.target.value)} style={{ ...inputStyle, minWidth: "200px" }}>
+        <div className={finance.filters}>
+          <div className={`${finance.field} ${finance.companyField}`}>
+            <label htmlFor="finance-client">Client</label>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Period</label>
-            <select value={period} onChange={e => setPeriod(e.target.value)} style={inputStyle}>
+            <label htmlFor="finance-period">Period</label>
+            <select id="finance-period" value={period} onChange={e => setPeriod(e.target.value)}>
               {monthOptions.map(o => <option key={o.val} value={o.val}>{o.label}</option>)}
             </select>
           </div>
@@ -151,8 +151,8 @@ export default function ChecklistPage() {
                 { label: "Complete", value: checklist.summary.complete, color: "#059669", bg: "#f0fdf4" },
                 { label: "Pending", value: checklist.summary.pending, color: "#b45309", bg: "#fef3c7" },
                 { label: "Not Applicable", value: checklist.summary.na, color: "#525252", bg: "#f5f5f5" },
-              ].map(({ label, value, color, bg }) => (
-                <div key={label} style={{ padding: "14px 18px", background: bg, border: "1px solid #e3e8f2", borderRadius: "12px" }}>
+              ].map(({ label, value, color }) => (
+                <div key={label} className={finance.metric}>
                   <div style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "4px" }}>{label}</div>
                   <div style={{ fontSize: "24px", fontWeight: 700, color }}>{value}</div>
                 </div>
@@ -160,7 +160,7 @@ export default function ChecklistPage() {
             </div>
 
             {/* Legend */}
-            <div style={{ display: "flex", alignItems: "center", gap: "16px", padding: "10px 16px", background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "10px", fontSize: "12px", color: "#525252" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", padding: "10px 16px", background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "10px", fontSize: "12px", color: "#525252" }}>
               <span style={{ fontWeight: 600, color: "#5a6b89", fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.06em" }}>Click to toggle:</span>
               <span style={{ display: "flex", alignItems: "center", gap: "5px" }}><Circle size={13} color="#d4d4d4" /> Pending</span>
               <span style={{ display: "flex", alignItems: "center", gap: "5px" }}><CheckCircle size={13} color="#059669" /> Complete</span>
@@ -174,13 +174,15 @@ export default function ChecklistPage() {
               const catComplete = items.filter(i => i.status === "complete").length;
               const catPending = items.filter(i => i.status === "pending").length;
               return (
-                <div key={cat} style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
+                <div key={cat} className={finance.panel}>
                   <button
+                    type="button"
+                    aria-expanded={isOpen}
                     onClick={() => setCollapsed(p => ({ ...p, [cat]: !isOpen }))}
                     style={{ width: "100%", display: "flex", alignItems: "center", gap: "10px", padding: "13px 20px", background: "none", border: "none", cursor: "pointer", textAlign: "left", borderBottom: isOpen ? "1px solid #e3e8f2" : "none" }}
                   >
                     {isOpen ? <ChevronDown size={14} color="#5a6b89" /> : <ChevronRight size={14} color="#5a6b89" />}
-                    <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952", flex: 1 }}>{cat}</span>
+                    <span className={finance.panelTitle} style={{ flex: 1 }}>{cat}</span>
                     <span style={{ fontSize: "11.5px", color: catPending > 0 ? "#b45309" : "#059669" }}>
                       {catComplete}/{items.length} done
                     </span>
