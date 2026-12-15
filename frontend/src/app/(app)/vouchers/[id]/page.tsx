@@ -2,8 +2,11 @@
 
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
+import styles from "./voucher-detail.module.css";
 import { Topbar } from "@/components/layout/topbar";
-import { AlertCircle, ArrowLeft, CheckCircle, Loader2, RefreshCw, Send, Plus, Trash2, Save, Download } from "lucide-react";
+import { AlertCircle, ArrowLeft, CheckCircle, Loader2, RefreshCw, Send, Plus, Trash2, Save, Download, Receipt, BookOpen, FileText, Link2 } from "lucide-react";
 import { approveVoucher, getLedgers, type Ledger } from "@/lib/api";
 import { TradingEditor } from "@/components/trading-editor";
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -13,7 +16,18 @@ function authH(): Record<string, string> {
   return t ? { Authorization: `Bearer ${t}` } : {};
 }
 
+const statusLabels: Record<string, string> = {
+  posted_to_tally: "Posted to Tally",
+  synced_to_tally: "Posted to Tally",
+  queued_for_tally: "Queued for Tally",
+  posting_to_tally: "Posting to Tally",
+  pending_approval: "Pending approval",
+  cancelled_in_tally: "Cancelled in Tally",
+  verification_failed: "Verification failed",
+};
 const statusStyle: Record<string, { bg: string; color: string }> = {
+  posted_to_tally: { bg: "var(--color-success-soft)", color: "#166534" },
+  synced_to_tally: { bg: "var(--color-success-soft)", color: "#166534" },
   queued_for_tally: { bg: "#fef3c7", color: "#b45309" },
   approved:         { bg: "#d1fae5", color: "#059669" },
   pending:          { bg: "#fef3c7", color: "#b45309" },
@@ -28,9 +42,9 @@ const fallbackStyle = { bg: "#f5f5f5", color: "#737373" };
 
 function FieldRow({ label, value }: { label: string; value?: string | number | null }) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-      <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
-      <span style={{ fontSize: "13.5px", color: "#192952" }}>{value ?? "—"}</span>
+    <div className={styles.field}>
+      <dt>{label}</dt>
+      <dd>{value ?? "—"}</dd>
     </div>
   );
 }
@@ -60,6 +74,8 @@ function VoucherDetailPage() {
   const [clients, setClients] = useState<any[]>([]);
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [loading, setLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
   const [error, setError] = useState("");
   const [approving, setApproving] = useState(false);
   const [approveSuccess, setApproveSuccess] = useState(false);
@@ -389,53 +405,49 @@ function VoucherDetailPage() {
   const clientObj = clients.find((c: any) => c.id === clientId);
   const clientName = voucher?.client_name || clientObj?.name || clientId || "—";
 
-  const formattedAmount = voucher?.amount
+  const formattedAmount = voucher?.amount != null
     ? Number(voucher.amount).toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     : "—";
+  const reference = voucher?.reference_number || voucher?.voucher_number || voucher?.reference;
+  const sourceId = voucher?.document_id || voucher?.source_document_id;
+
+  async function downloadPdf() {
+    if (!voucher || downloading) return;
+    setDownloading(true);
+    setDownloadError("");
+    try {
+      const response = await fetch(`${API}/api/v1/vouchers/${voucher.id}/pdf`, { headers: authH() });
+      if (!response.ok) throw new Error("Could not download the voucher PDF. Please try again.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `voucher_${voucher.id.slice(0, 8)}.pdf`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : "Could not download the voucher PDF.");
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   return (
-    <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+    <div className={styles.page}>
       <Topbar
         title="Voucher Detail"
-        subtitle={voucher?.id ? `#${voucher.id.slice(0, 8)}…` : "Loading…"}
-        actions={
-          <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
-            {voucher && (
-              <a
-                href={`${API}/vouchers/${voucher.id}/pdf`}
-                target="_blank"
-                rel="noreferrer"
-                onClick={e => {
-                  e.preventDefault();
-                  const token = typeof window !== "undefined" ? (localStorage.getItem("clearbook_token") || localStorage.getItem("access_token")) : null;
-                  fetch(`${API}/vouchers/${voucher.id}/pdf`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-                    .then(r => r.blob()).then(blob => {
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement("a");
-                      a.href = url; a.download = `voucher_${voucher.id.slice(0, 8)}.pdf`; a.click();
-                      URL.revokeObjectURL(url);
-                    });
-                }}
-                style={{ height: "32px", padding: "0 14px", background: "#2f52c4", border: "none", borderRadius: "8px", fontSize: "12.5px", color: "#fff", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px", textDecoration: "none" }}
-              >
-                <Download size={13} />
-                Download PDF
-              </a>
-            )}
-            <button
-              onClick={() => router.push("/vouchers")}
-              style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "8px", fontSize: "12.5px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-              onMouseEnter={e => (e.currentTarget.style.background = "#f5f5f5")}
-              onMouseLeave={e => (e.currentTarget.style.background = "none")}
-            >
-              <ArrowLeft size={13} />
-              Back to Vouchers
-            </button>
-          </div>
-        }
+        subtitle={reference || (voucher?.id ? `#${voucher.id.slice(0, 8)}…` : loading ? "Loading…" : undefined)}
+        actions={<>
+          <Link href="/vouchers" className={buttonVariants({ variant: "secondary" })}>
+            <ArrowLeft aria-hidden /> Back to Vouchers
+          </Link>
+          {voucher && <Button type="button" onClick={downloadPdf} disabled={downloading}>
+            <Download aria-hidden /> {downloading ? "Downloading…" : "Download PDF"}
+          </Button>}
+        </>}
       />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px", maxWidth: "900px" }}>
+      <main className={styles.content}>
+        {downloadError && <p role="alert" className={styles.error}>{downloadError}</p>}
 
         {loading && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "80px 0", gap: "10px" }}>
@@ -490,16 +502,16 @@ function VoucherDetailPage() {
         {!loading && !error && voucher && (
           <>
             {/* Header card — status + action buttons */}
-            <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "20px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div className={styles.statusBar}>
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                 <span style={{ fontSize: "12px", color: "#5a6b89", fontWeight: 500 }}>Status</span>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "13px", fontWeight: 600, padding: "4px 10px", borderRadius: "9999px", background: statusSt.bg, color: statusSt.color }}>
                   <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: statusSt.color, flexShrink: 0 }} />
-                  {voucher.status.replace(/_/g, " ")}
+                  {statusLabels[voucher.status] || voucher.status.replaceAll("_", " ")}
                 </span>
               </div>
 
-              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: "10px" }}>
+              <div className={styles.statusActions}>
                 {isDraft && !approveSuccess && (
                   <button onClick={handleSubmit} disabled={approving || tradingDirty || entriesDirty || savingEntries}
                     style={{ height: "36px", padding: "0 20px", background: approving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "13px", fontWeight: 600, cursor: approving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
@@ -612,25 +624,25 @@ function VoucherDetailPage() {
             )}
 
             {/* Voucher Info */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Voucher Information</span>
+            <div className={styles.panel}>
+              <div className={styles.sectionHeader}>
+                  <h2><Receipt size={17} aria-hidden /> Voucher Information</h2>
               </div>
-              <div style={{ padding: "20px 24px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "20px" }}>
-                <FieldRow label="Voucher ID" value={voucher.id} />
+              <dl className={styles.fields}>
                 <FieldRow label="Client" value={clientName} />
                 <FieldRow label="Type" value={voucher.voucher_type || voucher.type} />
-                <FieldRow label="Amount (AED)" value={formattedAmount} />
+                <FieldRow label={`Amount (${voucher.currency || "AED"})`} value={formattedAmount} />
                 <FieldRow label="Date" value={voucher.voucher_date || voucher.date} />
-                <FieldRow label="Reference No." value={voucher.reference_number || voucher.reference} />
-              </div>
+                <FieldRow label="Reference No." value={reference} />
+                <FieldRow label="Voucher ID" value={voucher.id} />
+              </dl>
               {voucher.narration && (
-                <div style={{ padding: "0 24px 20px" }}>
+                <div className={styles.narration}>
                   {!editingNarration ? <>
-                    <FieldRow label="Narration" value={voucher.narration} />
-                    {!["cancelled_in_tally", "rejected"].includes(voucher.status) && <button onClick={() => setEditingNarration(true)} style={{ marginTop: "8px", border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "5px 10px", cursor: "pointer" }}>Edit narration</button>}
+                    <dl><FieldRow label="Narration" value={voucher.narration} /></dl>
+                    {!["cancelled_in_tally", "rejected"].includes(voucher.status) && <Button type="button" size="sm" variant="secondary" className="mt-2" onClick={() => setEditingNarration(true)}>Edit narration</Button>}
                   </> : <div style={{ display: "grid", gap: "8px" }}>
-                    <textarea value={narrationDraft} onChange={e => setNarrationDraft(e.target.value)} rows={3} style={{ width: "100%", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "8px", font: "inherit" }} />
+                    <textarea aria-label="Narration" value={narrationDraft} onChange={e => setNarrationDraft(e.target.value)} rows={3} style={{ width: "100%", border: "1px solid #e5e5e5", borderRadius: "7px", padding: "8px", font: "inherit" }} />
                     <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
                       <button onClick={saveNarration} disabled={savingNarration} style={{ border: "none", background: "#2f52c4", color: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>{savingNarration ? "Saving…" : "Save narration"}</button>
                       <button onClick={() => { setEditingNarration(false); setNarrationDraft(voucher.narration || ""); }} style={{ border: "1px solid #e5e5e5", background: "#fff", borderRadius: "6px", padding: "7px 12px", cursor: "pointer" }}>Cancel</button>
@@ -644,9 +656,9 @@ function VoucherDetailPage() {
 
             {/* Credit note: link to the invoice it reverses */}
             {(voucher.voucher_type || voucher.type || "").toLowerCase().includes("credit note") && (
-              <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-                <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Credit Note Reference</span>
+              <div className={styles.panel}>
+                <div className={styles.sectionHeader}>
+                  <h2><Link2 size={17} aria-hidden /> Credit Note Reference</h2>
                 </div>
                 <div style={{ padding: "20px 24px", display: "flex", gap: "10px", alignItems: "flex-end", flexWrap: "wrap" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px", flex: 1, minWidth: "220px" }}>
@@ -689,10 +701,10 @@ function VoucherDetailPage() {
             )}
 
             {/* Ledger Entries */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ padding: "14px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Ledger Entries</span>
+            <div className={styles.panel}>
+              <div className={styles.sectionHeader}>
+                <div className={styles.ledgerHeading}>
+                  <h2><BookOpen size={17} aria-hidden /> Ledger Entries</h2>
                   {entries.length > 0 && (
                     <span style={{
                       fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "9999px",
@@ -740,7 +752,7 @@ function VoucherDetailPage() {
               )}
 
               <div style={{ padding: "16px 20px", minWidth: 0 }}>
-                <div style={{ width: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Ledger entries">
                 <div style={{ minWidth: 800 }}>
                 {/* Table header */}
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginBottom: "6px", padding: "0 4px" }}>
@@ -879,24 +891,20 @@ function VoucherDetailPage() {
 
             <TradingEditor key={voucher.id} voucher={voucher} onSaved={setVoucher} onDirtyChange={setTradingDirty} />
 
-            {/* Source document link */}
-            {(voucher.document_id || voucher.source_document_id) && (
-              <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <div>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Source Document</span>
-                  <p style={{ fontSize: "12px", color: "#5a6b89", marginTop: "2px" }}>This voucher was created from an extracted document</p>
+            {sourceId && (
+              <section className={styles.panel} aria-labelledby="voucher-source-title">
+                <div className={styles.sectionHeader}>
+                  <h2 id="voucher-source-title"><FileText size={17} aria-hidden /> Source Document</h2>
                 </div>
-                <button
-                  onClick={() => router.push(`/documents/${voucher.document_id || voucher.source_document_id}`)}
-                  style={{ height: "32px", padding: "0 14px", background: "#eaf0fb", color: "#2f52c4", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-                  onMouseEnter={e => (e.currentTarget.style.background = "#dde0fb")}
-                  onMouseLeave={e => (e.currentTarget.style.background = "#eaf0fb")}
-                >View Document</button>
-              </div>
+                <div className={styles.source}>
+                  <p>Open the document used to create this voucher.</p>
+                  <Link href={`/documents/${sourceId}`} className={buttonVariants({ variant: "outline" })}>View Document</Link>
+                </div>
+              </section>
             )}
           </>
         )}
-      </div>
+      </main>
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>
