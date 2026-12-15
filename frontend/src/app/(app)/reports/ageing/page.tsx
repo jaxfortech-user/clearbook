@@ -2,10 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
-import { getClients, type Client } from "@/lib/api";
+import { api, getClients, type Client } from "@/lib/api";
 import { AlertCircle, RefreshCw } from "lucide-react";
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 function fmt(n: number) {
   return n.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -28,6 +26,7 @@ interface AgeingLedger {
 interface AgeingReport {
   client_id: string;
   as_of_date: string;
+  source: string;
   ar: AgeingLedger;
   ap: AgeingLedger;
 }
@@ -115,34 +114,46 @@ export default function AgeingPage() {
   const [asOfDate, setAsOfDate] = useState("");
   const [report, setReport] = useState<AgeingReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [clientsError, setClientsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"ar" | "ap" | "both">("both");
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     setAsOfDate(new Date().toISOString().slice(0, 10));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    let cancelled = false;
+    getClients().then(rows => {
+      if (cancelled) return;
+      setClients(rows);
+      setClientId(rows[0]?.id ?? "");
+      if (!rows.length) setClientsError("Add a client before generating the ageing report.");
+    }).catch(error => {
+      if (!cancelled) setClientsError(error instanceof Error ? error.message : "Could not load clients.");
+    });
+    return () => { cancelled = true; };
   }, []);
 
-  const fetchReport = async () => {
-    if (!clientId) return;
-    setLoading(true);
+  useEffect(() => {
+    setReport(null);
     setError(null);
-    try {
-      const token = localStorage.getItem("clearbook_token");
-      const res = await fetch(
-        `${API}/reports/ageing?client_id=${clientId}&as_of_date=${asOfDate}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (!res.ok) throw new Error(await res.text());
-      setReport(await res.json());
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Failed to load report");
-    } finally {
+    if (!clientId || !asOfDate) {
       setLoading(false);
+      return;
     }
-  };
-
-  useEffect(() => { if (clientId) fetchReport(); }, [clientId]);
+    let cancelled = false;
+    setLoading(true);
+    const query = new URLSearchParams({ client_id: clientId, as_of_date: asOfDate });
+    void api.get<AgeingReport>(`/api/v1/reports/ageing?${query}`).then(result => {
+      if (cancelled) return;
+      if (result.source !== "tally_live") throw new Error("The ageing report could not confirm a live Tally source.");
+      setReport(result);
+    }).catch(error => {
+      if (!cancelled) setError(error instanceof Error ? error.message : "Could not load the ageing report.");
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [clientId, asOfDate, refreshKey]);
 
   const inputStyle = {
     height: "34px", padding: "0 10px", borderRadius: "7px",
@@ -163,7 +174,7 @@ export default function AgeingPage() {
         title="AR / AP Ageing"
         subtitle="Live Tally bill allocations · Outstanding balances by age"
         actions={
-          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
+          <button onClick={() => setRefreshKey(key => key + 1)} disabled={loading || !clientId || !asOfDate} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
             <RefreshCw size={12} /> Refresh
           </button>
         }
@@ -182,9 +193,6 @@ export default function AgeingPage() {
             <label style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase" as const, letterSpacing: "0.05em" }}>As of Date</label>
             <input type="date" value={asOfDate} onChange={e => setAsOfDate(e.target.value)} style={inputStyle} />
           </div>
-          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-            Load
-          </button>
           <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: "4px", background: "#f5f5f5", borderRadius: "8px", padding: "3px" }}>
             <button onClick={() => setView("both")} style={tabStyle(view === "both")}>Both</button>
             <button onClick={() => setView("ar")} style={tabStyle(view === "ar")}>AR</button>
@@ -199,14 +207,14 @@ export default function AgeingPage() {
           </div>
         )}
 
-        {!loading && error && (
-          <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
+        {(clientsError || (!loading && error)) && (
+          <div role="alert" style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: "10px", padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px" }}>
             <AlertCircle size={14} color="#dc2626" />
-            <span style={{ fontSize: "13px", color: "#dc2626" }}>{error}</span>
+            <span style={{ fontSize: "13px", color: "#dc2626" }}>{clientsError || error}</span>
           </div>
         )}
 
-        {!loading && report && (
+        {!loading && report?.client_id === clientId && report.as_of_date === asOfDate && (
           <>
             {(view === "ar" || view === "both") && (
               <AgeingTable title="Accounts Receivable (AR) — Debtors" data={report.ar} color="#2f52c4" />
