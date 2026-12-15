@@ -23,7 +23,7 @@ import {
 import { clearToken, getAuthUser } from "@/lib/auth";
 
 const nav = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { href: "/clients", label: "Clients", icon: Users },
   { href: "/documents", label: "Documents", icon: FileText },
   { href: "/review", label: "Accounting review", icon: ClipboardCheck },
@@ -146,7 +146,7 @@ export function Sidebar() {
           <details className="sidebar-group sidebar-finance" key={String(inFinance)} open={inFinance}>
             <summary className="sidebar-link">
               <Landmark size={17} strokeWidth={1.8} aria-hidden />
-              <span>Finance</span>
+              <span>Dashboard</span>
               <ChevronDown className="sidebar-chevron" size={15} aria-hidden />
             </summary>
             <div className="sidebar-nested"><NavLinks items={financeLinks} {...linkProps} /></div>

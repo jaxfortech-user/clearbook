@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
 import { Topbar } from "@/components/layout/topbar";
-import { Users, FileText, Receipt, AlertCircle, ArrowUpRight, RefreshCw, Clock, CheckCircle, Upload, Wifi } from "lucide-react";
+import { Users, FileText, Receipt, AlertCircle, ArrowUpRight, RefreshCw, Clock, CheckCircle, Upload, Wifi, ChevronDown } from "lucide-react";
 import { getDashboard, type DashboardData } from "@/lib/api";
 
 const statConfig = [
@@ -69,7 +69,7 @@ export default function DashboardPage() {
   return (
     <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar
-        title="Dashboard"
+        title="Overview"
         subtitle={today}
         actions={
           <Link className={buttonVariants({ size: "md" })} href="/clients">
@@ -105,7 +105,7 @@ export default function DashboardPage() {
                 background: "#ffffff",
                 border: "1px solid #e3e8f2",
                 borderRadius: "12px",
-                height: "280px",
+                height: "54px",
                 animation: "pulse 1.5s ease-in-out infinite",
               }}
             />
@@ -335,7 +335,7 @@ export default function DashboardPage() {
             )}
 
             {/* Recent Activity */}
-            <div
+            <details className="group"
               style={{
                 background: "#ffffff",
                 border: "1px solid #e3e8f2",
@@ -344,43 +344,10 @@ export default function DashboardPage() {
                 overflow: "hidden",
               }}
             >
-              <div
-                style={{ flexWrap: "wrap", minWidth: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "16px 20px",
-                  borderBottom: "1px solid #e3e8f2",
-                }}
-              >
-                <div>
-                  <h2 style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>
-                    Recent Activity
-                  </h2>
-                  <p style={{ fontSize: "11px", color: "#5a6b89", marginTop: "2px" }}>
-                    Latest updates across all clients
-                  </p>
-                </div>
-                <button
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "4px",
-                    fontSize: "12px",
-                    color: "#2f52c4",
-                    fontWeight: 500,
-                    background: "none",
-                    border: "none",
-                    cursor: "pointer",
-                    padding: "4px 8px",
-                    borderRadius: "6px",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#eaf0fb")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
-                >
-                  View all <ArrowUpRight size={12} />
-                </button>
-              </div>
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 text-[13px] font-semibold text-text-primary hover:bg-background-soft focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent group-open:border-b group-open:border-border [&::-webkit-details-marker]:hidden">
+                Recent Activity with timeline
+                <ChevronDown size={17} aria-hidden className="shrink-0 group-open:rotate-180" />
+              </summary>
 
               {data.recentActivity.length === 0 ? (
                 <div
@@ -516,7 +483,7 @@ export default function DashboardPage() {
                   </div>
                 ))
               )}
-            </div>
+            </details>
           </>
         )}
       </div>
