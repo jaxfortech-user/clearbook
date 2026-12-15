@@ -1,23 +1,25 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import styles from "./vouchers.module.css";
 import { Topbar } from "@/components/layout/topbar";
-import { AlertCircle, CheckCircle, Loader2, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Loader2, Plus, Receipt, Trash2, X } from "lucide-react";
 import { getVouchers, getClients, createVoucher, approveVoucher, deleteVoucher, type Voucher, type Client } from "@/lib/api";
 
-const statusStyle: Record<string, { bg: string; color: string }> = {
-  approved:         { bg: "#d1fae5", color: "#059669" },
-  pending:          { bg: "#fef3c7", color: "#b45309" },
-  pending_approval: { bg: "#fef3c7", color: "#b45309" },
-  rejected:         { bg: "#fee2e2", color: "#dc2626" },
-  draft:            { bg: "#f5f5f5", color: "#737373" },
-  cancelled:        { bg: "#fee2e2", color: "#dc2626" },
+const cols = ["Reference", "Client", "Description", "Amount", "Type", "Status", "Actions"];
+const statusLabels: Record<string, string> = {
+  pending: "Pending approval",
+  pending_approval: "Pending approval",
+  posted_to_tally: "Posted to Tally",
+  queued_for_tally: "Queued for Tally",
+  cancelled_in_tally: "Cancelled in Tally",
 };
 
-const fallbackStyle = { bg: "#f5f5f5", color: "#737373" };
-
-const cols = ["ID", "Client", "Description", "Amount", "Type", "Status", "Actions"];
+function voucherDescription(voucher: Voucher) {
+  return voucher.narration?.trim() || voucher.description?.trim() || voucher.party_name?.trim() || "—";
+}
 
 const VOUCHER_TYPES = ["Expense", "Income", "Journal", "Payment", "Receipt", "Contra"];
 
@@ -40,14 +42,14 @@ function Field({ label, required, children }: { label: string; required?: boolea
 }
 
 export default function VouchersPage() {
-  const router = useRouter();
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [showVoided, setShowVoided] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   // Modal state
   const [showModal, setShowModal] = useState(false);
@@ -67,7 +69,7 @@ export default function VouchersPage() {
     ])
       .then(([vouchersData, clientsData]) => {
         setVouchers(vouchersData);
-        setClients(Array.isArray(clientsData) ? clientsData : (clientsData as any)?.items ?? []);
+        setClients(clientsData);
       })
       .catch(e => setLoadError(e.message || "Failed to load vouchers"))
       .finally(() => setLoading(false));
@@ -103,13 +105,13 @@ export default function VouchersPage() {
     setSaveError("");
     setSaving(true);
     try {
+      const narration = [form.description.trim(), form.reference.trim() && `Reference: ${form.reference.trim()}`, form.narration.trim()].filter(Boolean).join("\n");
       const created = await createVoucher({
-        client: form.clientId,
-        description: form.description.trim(),
+        client_id: form.clientId,
         amount: Number(form.amount),
         voucher_type: form.type,
         voucher_date: form.date,
-        narration: form.narration.trim() || undefined,
+        narration,
       });
       setVouchers(prev => [created, ...prev]);
       setShowModal(false);
@@ -121,43 +123,36 @@ export default function VouchersPage() {
   }
 
   async function handleApprove(id: string) {
+    setApprovingId(id);
+    setActionError("");
     try {
-      const updated = await approveVoucher(id);
-      setVouchers(prev => prev.map(v => v.id === id ? updated : v));
-    } catch {
-      setVouchers(prev => prev.map(v => v.id === id ? { ...v, status: "approved" as const } : v));
+      const result = await approveVoucher(id);
+      setVouchers(prev => prev.map(v => v.id === id ? { ...v, status: result.status, raw_status: result.status } : v));
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not approve voucher.");
+    } finally {
+      setApprovingId(null);
     }
   }
 
   async function handleDeleteVoucher(v: Voucher) {
-    const reference = v.description || v.narration || v.id;
+    const reference = v.reference_number || v.narration || v.description || v.id;
     if (!confirm(`Remove this voucher from the active list?\n\n${reference}\n\nThis voids it before Tally posting and keeps the audit/source record. Vouchers already posted to Tally cannot be deleted.`)) return;
     setDeletingId(v.id);
-    setDeleteError("");
+    setActionError("");
     try {
       await deleteVoucher(v.id);
       setVouchers(prev => prev.filter(item => item.id !== v.id));
     } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : "Could not remove voucher.");
+      setActionError(e instanceof Error ? e.message : "Could not remove voucher.");
     } finally {
       setDeletingId(null);
     }
   }
 
-  // Resolve a voucher's client UUID → display name
-  function resolveClientName(v: Voucher): string {
-    const vAny = v as any;
-    // If backend already returns a name field, use it
-    if (vAny.client_name) return vAny.client_name;
-    // Otherwise look up in the clients list by UUID
-    const clientId = vAny.client_id || v.client;
-    if (clientId) {
-      const match = clients.find(c => c.id === clientId);
-      if (match) return match.name;
-      // Last resort: show a truncated UUID so it's clear something is there
-      return clientId.length > 8 ? `${clientId.substring(0, 8)}…` : clientId;
-    }
-    return "—";
+  function resolveClientName(v: Voucher) {
+    const id = v.client_id || v.client;
+    return v.client_name || clients.find(client => client.id === id)?.name || (id ? `${id.slice(0, 8)}…` : "—");
   }
 
   return (
@@ -166,12 +161,7 @@ export default function VouchersPage() {
         title="Vouchers"
         subtitle={loading ? "Loading…" : `${vouchers.length} voucher${vouchers.length !== 1 ? "s" : ""}`}
         actions={
-          <button
-            onClick={openModal}
-            style={{ height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-            onMouseEnter={e => (e.currentTarget.style.background = "#2444a8")}
-            onMouseLeave={e => (e.currentTarget.style.background = "#2f52c4")}
-          >+ New Voucher</button>
+          <Button type="button" onClick={openModal}><Plus aria-hidden /> New Voucher</Button>
         }
       />
 
@@ -206,99 +196,56 @@ export default function VouchersPage() {
               </div>
             )}
 
-            {/* Table */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #e3e8f2" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>All Vouchers</span>
-                <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", alignItems: "center", gap: 16 }}>
-                  <button onClick={() => { const next = !showVoided; setShowVoided(next); fetchData(next); }} style={{ border: "none", background: "none", color: "#2f52c4", cursor: "pointer", fontSize: 12, fontFamily: "var(--font-family-sans)" }}>{showVoided ? "Hide removed" : "Show removed"}</button>
-                  <span style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "#5a6b89" }}><CheckCircle size={12} color="#059669" />{vouchers.filter(v => v.status === "approved").length} approved</span>
-                </div>
+            <section className={styles.register} aria-labelledby="voucher-register-title">
+              <header className={styles.registerHeader}>
+                <h2 id="voucher-register-title"><Receipt size={18} aria-hidden /> Voucher register</h2>
+              </header>
+              <div className={styles.toolbar}>
+                <span>{vouchers.filter(v => v.status === "approved").length} approved</span>
+                <Button type="button" variant="secondary" size="sm" aria-pressed={showVoided} onClick={() => {
+                  const next = !showVoided;
+                  setShowVoided(next);
+                  fetchData(next);
+                }}>{showVoided ? "Hide removed" : "Show removed"}</Button>
               </div>
-
-              {deleteError && <div role="alert" style={{ margin: "12px 20px 0", padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 7, color: "#b91c1c", fontSize: 12 }}>{deleteError}</div>}
-
+              {actionError && <p className={styles.error} role="alert">{actionError}</p>}
               {vouchers.length === 0 ? (
-                <div style={{ padding: "60px 20px", textAlign: "center" }}>
-                  <p style={{ fontSize: "13px", fontWeight: 500, color: "#5a6b89" }}>No vouchers yet. Create your first voucher to get started.</p>
-                </div>
+                <p className={styles.empty}>No vouchers yet. Create your first voucher to get started.</p>
               ) : (
-                <div style={{ width: "100%", overflowX: "auto" }}>
-                <table className="action-table" style={{ width: "100%", minWidth: 1120, tableLayout: "fixed", borderCollapse: "collapse" }}>
-                  <colgroup>
-                    <col style={{ width: "18%" }} /><col style={{ width: "22%" }} /><col style={{ width: "15%" }} />
-                    <col style={{ width: "11%" }} /><col style={{ width: "8%" }} /><col style={{ width: "14%" }} /><col style={{ width: "12%" }} />
-                  </colgroup>
-                  <thead>
-                    <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
-                      {cols.map(h => <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {vouchers.map((v, i) => {
-                      const style = statusStyle[v.status] ?? fallbackStyle;
-                      const vAny = v as any;
-                      const rawStatus = vAny.raw_status || v.status;
-                      const linkedPosting = vAny.tally_linked_posting;
-                      const hasLinkedPosting = linkedPosting && (typeof linkedPosting !== "object" || Object.keys(linkedPosting).length > 0);
-                      const canDelete = ["draft", "pending_approval", "approved", "rejected"].includes(rawStatus)
-                        && !["posted_to_tally", "synced_to_tally", "cancelled_in_tally"].includes(rawStatus)
-                        && !hasLinkedPosting && !vAny.tally_voucher_id;
-                      const displayClient = resolveClientName(v);
-                      return (
-                        <tr key={v.id} style={{ borderBottom: i < vouchers.length - 1 ? "1px solid #e3e8f2" : "none", transition: "background 0.1s" }}
-                          onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
-                          onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
-                        >
-                          <td title={v.id} style={{ padding: "12px 14px", fontSize: "11px", fontFamily: "monospace", color: "#5a6b89", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{v.id}</td>
-                          <td title={displayClient} style={{ padding: "12px 14px", fontSize: "13px", fontWeight: 500, color: "#192952", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                            {displayClient}
-                          </td>
-                          <td style={{ padding: "12px 14px", fontSize: "13px", color: "#525252", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {v.description || "—"}
-                          </td>
-                          <td style={{ padding: "12px 14px", fontSize: "13px", fontWeight: 600, color: "#192952", whiteSpace: "nowrap" }}>
-                            {Number(v.amount).toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </td>
-                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap" }}>
-                            <span style={{ display: "inline-flex", fontSize: "11px", fontWeight: 500, padding: "2px 8px", borderRadius: "9999px", background: vAny.type === "Income" ? "#eaf0fb" : "#f5f5f5", color: vAny.type === "Income" ? "#2f52c4" : "#525252" }}>
-                              {vAny.type || "—"}
-                            </span>
-                          </td>
-                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 500, padding: "2px 8px", borderRadius: "9999px", background: style.bg, color: style.color }}>
-                              <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: style.color, flexShrink: 0 }} />
-                              {v.status.replace(/_/g, " ")}
-                            </span>
-                          </td>
-                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap", textAlign: "right", overflow: "visible" }}>
-                            <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                            {(v.status === "pending" || v.status === "pending_approval") ? (
-                              <button onClick={() => handleApprove(v.id)} style={{ height: "28px", padding: "0 12px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-                                onMouseEnter={e => (e.currentTarget.style.background = "#2444a8")}
-                                onMouseLeave={e => (e.currentTarget.style.background = "#2f52c4")}
-                              >Approve</button>
-                            ) : (
-                              <button
-                                onClick={() => router.push(`/vouchers/${v.id}`)}
-                                style={{ height: "28px", padding: "0 12px", background: "none", border: "1px solid #e3e8f2", borderRadius: "6px", fontSize: "12px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-                                onMouseEnter={e => { e.currentTarget.style.background = "#f5f5f5"; e.currentTarget.style.borderColor = "#d4d4d4"; }}
-                                onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#e3e8f2"; }}
-                              >View</button>
-                            )}
-                            {canDelete && (
-                              <button aria-label="Delete voucher" title="Delete voucher" disabled={deletingId === v.id} onClick={() => handleDeleteVoucher(v)} style={{ height: 28, padding: "0 9px", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, color: "#b91c1c", background: "#fff", border: "1px solid #fecaca", borderRadius: 6, cursor: deletingId === v.id ? "wait" : "pointer", opacity: deletingId === v.id ? .6 : 1, fontSize: 12, fontWeight: 600 }}><Trash2 size={13} />Delete</button>
-                            )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="voucher-register-title">
+                  <table className={styles.table}>
+                    <thead><tr>{cols.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+                    <tbody>
+                      {vouchers.map(v => {
+                        const rawStatus = v.raw_status || v.status;
+                        const canDelete = ["draft", "pending_approval", "approved", "rejected"].includes(rawStatus)
+                          && !Object.keys(v.tally_linked_posting || {}).length && !v.tally_voucher_id;
+                        const reference = v.reference_number || v.voucher_number || v.id.slice(0, 8);
+                        const type = v.voucher_type?.trim() || v.type?.trim();
+                        const pending = v.status === "pending" || v.status === "pending_approval";
+                        return (
+                          <tr key={v.id}>
+                            <th scope="row" title={v.id}><Link className={styles.reference} href={`/vouchers/${v.id}`}>{reference}</Link></th>
+                            <td>{resolveClientName(v)}</td>
+                            <td className={styles.description}>{voucherDescription(v)}</td>
+                            <td className={styles.amount}>{Number(v.amount).toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td>{type ? <span className={styles.type}>{type}</span> : "—"}</td>
+                            <td><span className={styles.status} data-status={v.status}>{statusLabels[v.status] || v.status.replaceAll("_", " ")}</span></td>
+                            <td>
+                              <div className={styles.actions}>
+                                <Link className={styles.view} href={`/vouchers/${v.id}`} aria-label={`View voucher ${reference}`}>View <ArrowUpRight size={14} aria-hidden /></Link>
+                                {pending && <Button type="button" size="sm" disabled={approvingId !== null} onClick={() => void handleApprove(v.id)}>{approvingId === v.id ? "Approving…" : "Approve"}</Button>}
+                                {canDelete && <button type="button" className={styles.remove} aria-label={`Remove voucher ${reference}`} disabled={deletingId === v.id} onClick={() => void handleDeleteVoucher(v)}><Trash2 size={15} aria-hidden /></button>}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
-            </div>
+            </section>
           </>
         )}
       </div>
@@ -307,7 +254,7 @@ export default function VouchersPage() {
       {showModal && (
         <div
           onClick={closeModal}
-          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.3)", backdropFilter: "blur(4px)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
+          style={{ position: "fixed", inset: 0, background: "rgb(23 37 75 / 45%)", backdropFilter: "blur(4px)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
         >
           <div
             onClick={e => e.stopPropagation()}
@@ -365,7 +312,7 @@ export default function VouchersPage() {
                   <input type="date" value={form.date} onChange={e => set("date", e.target.value)}
                     style={inputStyle} onFocus={e => (e.target.style.borderColor = "#2f52c4")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
                 </Field>
-                <Field label="Reference No.">
+                <Field label="Reference (in narration)">
                   <input value={form.reference} onChange={e => set("reference", e.target.value)} placeholder="INV-2024-001"
                     style={{ ...inputStyle, fontFamily: "monospace" }} onFocus={e => (e.target.style.borderColor = "#2f52c4")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
                 </Field>

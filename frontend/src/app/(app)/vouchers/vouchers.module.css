@@ -1,0 +1,38 @@
+.register {
+  overflow: hidden; background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+}
+.registerHeader { padding: 15px clamp(16px, 2vw, 24px); background: var(--sidebar-navy); color: white; }
+.registerHeader h2 { display: flex; align-items: center; gap: 10px; font-size: 1rem; font-weight: 650; }
+.registerHeader svg { color: var(--brand-gold); }
+.toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  padding: 12px clamp(16px, 2vw, 24px); color: var(--color-text-muted); font-size: .9rem;
+}
+.table { width: 100%; min-width: 790px; border-collapse: collapse; text-align: left; }
+.table th, .table td { padding: 14px clamp(10px, 1.2vw, 20px); border-top: 1px solid var(--color-border); }
+.table thead { background: var(--color-background-soft); color: var(--sidebar-panel); }
+.table thead th { font-size: .875rem; font-weight: 650; white-space: nowrap; }
+.table tbody th { font-weight: 650; overflow-wrap: anywhere; }
+.table tbody td { color: var(--color-text-secondary); }
+.table tbody tr:hover, .table tbody tr:focus-within { background: var(--color-background-soft); }
+.table .amount, .table thead th:nth-child(4), .table :is(th, td):last-child { text-align: right; }
+.reference { color: var(--sidebar-navy); }
+.reference:hover { text-decoration: underline; }
+.description { min-width: 170px; max-width: 38ch; overflow-wrap: anywhere; white-space: pre-line; }
+.amount { font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.type, .status { display: inline-block; padding: 3px 8px; border-radius: var(--radius-pill); font-size: .85rem; font-weight: 600; }
+.type { background: var(--color-accent-soft); color: var(--color-accent-hover); }
+.status { background: var(--color-background-soft); color: var(--color-text-secondary); text-transform: capitalize; }
+.status[data-status="approved"], .status[data-status="posted_to_tally"] { background: var(--color-success-soft); color: #166534; }
+.status[data-status="pending"], .status[data-status="pending_approval"] { background: var(--color-warning-soft); color: #854d0e; }
+.status[data-status="rejected"], .status[data-status="cancelled"], .status[data-status="cancelled_in_tally"] { background: var(--color-danger-soft); color: #991b1b; }
+.actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 6px; }
+.view, .remove { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; border-radius: var(--radius-md); }
+.view { padding-inline: 8px; white-space: nowrap; text-decoration: none; font-weight: 600; background: var(--color-accent-soft); color: var(--color-accent-hover); }
+.view:hover { background: var(--color-border); }
+.remove { width: 34px; cursor: pointer; color: var(--color-text-muted); }
+.remove:hover { background: var(--color-danger-soft); color: var(--color-danger); }
+.remove:disabled { opacity: .55; cursor: wait; }
+.error { margin: 0 16px 12px; padding: 10px 12px; border-radius: var(--radius-md); color: #991b1b; background: var(--color-danger-soft); }
+.empty { padding: 36px 20px; color: var(--color-text-muted); text-align: center; }

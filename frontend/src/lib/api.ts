@@ -256,23 +256,29 @@ export interface LedgerEntry {
 export interface Voucher {
   id: string;
   db_id: number;
-  client_id: number;
-  client: string;
+  client_id: string;
+  client?: string;
+  client_name?: string;
   document_id: number;
   voucher_type: string;
   voucher_date: string;
   party_name: string;
-  narration: string;
+  narration: string | null;
+  reference_number?: string | null;
+  voucher_number?: string | null;
   amount: number;
   currency: string;
-  description: string;
+  description?: string;
   display_amount: string;
-  type: string;
+  type?: string;
   ledger_entries: LedgerEntry[];
   approved_entries: LedgerEntry[];
   ai_suggested_data: Record<string, unknown>;
   confidence_score: number;
   status: string;
+  raw_status?: string;
+  tally_linked_posting?: Record<string, unknown> | null;
+  tally_voucher_id?: string | null;
   rejection_reason: string;
   reviewed_by: string;
   reviewed_at: string;
@@ -283,16 +289,11 @@ export interface Voucher {
 }
 
 export interface CreateVoucherPayload {
-  client: string;
-  client_id?: number;
-  description: string;
-  display_amount?: string;
+  client_id: string;
   amount: number;
   voucher_type: string;
-  party_name?: string;
-  narration?: string;
-  voucher_date?: string;
-  type?: string;
+  narration: string;
+  voucher_date: string;
 }
 
 export interface VoucherFilters {
@@ -323,7 +324,7 @@ export function deleteVoucher(id: string) {
 }
 
 export function createVoucher(payload: CreateVoucherPayload) {
-  return api.post<Voucher>("/api/v1/vouchers", payload);
+  return api.post<Voucher>("/api/v1/vouchers/", payload);
 }
 
 export function approveVoucher(id: string, approvedBy = "ca_admin") {
