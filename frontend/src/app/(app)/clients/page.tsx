@@ -1,18 +1,14 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Topbar } from "@/components/layout/topbar";
-import { Search, X, Loader2, AlertCircle, Users, Trash2 } from "lucide-react";
+import { ArrowUpRight, Plus, Search, X, Loader2, AlertCircle, Users, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import styles from "./clients.module.css";
 import { getClients, createClient, deleteClient, type Client } from "@/lib/api";
 
-const statusStyle: Record<string, { bg: string; color: string }> = {
-  active:   { bg: "#d1fae5", color: "#059669" },
-  pending:  { bg: "#fef3c7", color: "#b45309" },
-  inactive: { bg: "#f5f5f5", color: "#5a6b89" },
-};
-
-const cols = ["Client Name", "TRN", "Type", "Status", "Documents", "Last Activity", ""];
+const cols = ["Client name", "TRN", "Type", "Status", "Documents", "Last activity", "Actions"];
 
 const ENTITY_TYPES = ["LLC", "FZE", "FZCO", "Co.", "LLP", "Sole Proprietorship", "Branch", "Representative Office"];
 
@@ -41,12 +37,10 @@ const inputStyle = {
 };
 
 export default function ClientsPage() {
-  const router = useRouter();
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Client | null>(null);
 
@@ -127,16 +121,11 @@ export default function ClientsPage() {
         title="Clients"
         subtitle={loading ? "Loading…" : `${clients.length} total clients`}
         actions={
-          <button
-            onClick={openModal}
-            style={{ height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-            onMouseEnter={e => (e.currentTarget.style.background = "#2444a8")}
-            onMouseLeave={e => (e.currentTarget.style.background = "#2f52c4")}
-          >+ Add Client</button>
+          <Button type="button" onClick={openModal}><Plus aria-hidden /> Add Client</Button>
         }
       />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", display: "flex", flexDirection: "column", gap: "16px" }}>
+      <main className={styles.content}>
 
         {/* Loading */}
         {loading && (
@@ -158,82 +147,57 @@ export default function ClientsPage() {
           </div>
         )}
 
-        {/* Content */}
         {!loading && !loadError && (
-          <>
-            {/* Search */}
-            <div style={{ maxWidth: "320px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "0 12px", height: "34px", background: searchFocused ? "#ffffff" : "#f5f5f5", border: `1px solid ${searchFocused ? "#2f52c4" : "#e8e8e8"}`, borderRadius: "8px", transition: "all 0.15s", boxShadow: searchFocused ? "0 0 0 3px rgba(82,102,235,0.08)" : "none" }}>
-                <Search size={13} color={searchFocused ? "#2f52c4" : "#b0b0b0"} style={{ flexShrink: 0 }} />
-                <input type="text" placeholder="Search by name or TRN…" value={search} onChange={e => setSearch(e.target.value)}
-                  onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
-                  style={{ flex: 1, border: "none", outline: "none", background: "transparent", fontSize: "13px", color: "#192952", fontFamily: "var(--font-family-sans)" }}
-                />
-              </div>
+          <section className={styles.directory} aria-labelledby="client-directory">
+            <div className={styles.directoryHeader}>
+              <h2 id="client-directory"><Users size={18} aria-hidden /> Client directory</h2>
             </div>
-
-            {/* Table */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflow: "hidden" }}>
-              <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable data table"><table className="action-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+            <div className={styles.toolbar}>
+              <label className={styles.search}>
+                <Search size={16} aria-hidden />
+                <input type="search" aria-label="Search by client name or TRN"
+                  placeholder="Search by name or TRN…" value={search} onChange={e => setSearch(e.target.value)} />
+              </label>
+              {search.trim() && <span className={styles.resultCount} role="status">{filtered.length} of {clients.length} clients</span>}
+            </div>
+            <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="client-directory">
+              <table className={styles.table}>
                 <thead>
-                  <tr style={{ borderBottom: "1px solid #e3e8f2" }}>
-                    {cols.map(h => <th key={h} style={{ padding: "10px 20px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>{h}</th>)}
-                  </tr>
+                  <tr>{cols.map(column => <th key={column} scope="col">{column}</th>)}</tr>
                 </thead>
                 <tbody>
-                  {filtered.map((client, i) => (
-                    <tr key={client.id} style={{ borderBottom: i < filtered.length - 1 ? "1px solid #e3e8f2" : "none" }}
-                      onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
-                      onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
-                    >
-                      <td style={{ padding: "12px 20px", fontSize: "13px", fontWeight: 500, color: "#192952", whiteSpace: "nowrap" }}>{client.name}</td>
-                      <td style={{ padding: "12px 20px", fontSize: "11px", fontFamily: "monospace", color: "#5a6b89", whiteSpace: "nowrap" }}>{client.trn}</td>
-                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>{client.type}</td>
-                      <td style={{ padding: "12px 20px", whiteSpace: "nowrap" }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 500, padding: "2px 8px", borderRadius: "9999px", ...statusStyle[client.status] }}>
-                          <span style={{ width: "5px", height: "5px", borderRadius: "50%", background: statusStyle[client.status]?.color, flexShrink: 0 }} />
-                          {client.status}
-                        </span>
-                      </td>
-                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#525252", whiteSpace: "nowrap" }}>{client.docs ?? 0}</td>
-                      <td style={{ padding: "12px 20px", fontSize: "13px", color: "#5a6b89", whiteSpace: "nowrap" }}>{client.lastActivity ?? "—"}</td>
-                      <td style={{ padding: "12px 24px 12px 20px", whiteSpace: "nowrap", textAlign: "right" }}>
-                        <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "6px", justifyContent: "flex-end" }}>
-                          <button
-                            onClick={() => router.push(`/clients/${client.id}`)}
-                            style={{ height: "28px", padding: "0 12px", background: "none", border: "1px solid #e3e8f2", borderRadius: "6px", fontSize: "12px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-                            onMouseEnter={e => { e.currentTarget.style.background = "#f5f5f5"; e.currentTarget.style.borderColor = "#d4d4d4"; }}
-                            onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#e3e8f2"; }}
-                          >View</button>
-                          <button
-                            onClick={() => setConfirmDelete(client)}
-                            style={{ height: "28px", width: "28px", display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: "1px solid #e3e8f2", borderRadius: "6px", cursor: "pointer", color: "#5a6b89" }}
-                            title="Delete company"
-                            onMouseEnter={e => { e.currentTarget.style.background = "#fef2f2"; e.currentTarget.style.borderColor = "#fca5a5"; (e.currentTarget as HTMLElement).style.color = "#dc2626"; }}
-                            onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#e3e8f2"; (e.currentTarget as HTMLElement).style.color = "#5a6b89"; }}
-                          ><Trash2 size={12} /></button>
+                  {filtered.map(client => (
+                    <tr key={client.id}>
+                      <th scope="row">
+                        <Link className={styles.clientName} href={`/clients/${client.id}`}>{client.name}</Link>
+                      </th>
+                      <td className={styles.trn}>{client.trn || "—"}</td>
+                      <td>{client.type}</td>
+                      <td><span className={styles.status} data-status={client.status}>{client.status}</span></td>
+                      <td>{client.docs ?? 0}</td>
+                      <td>{client.lastActivity ?? "—"}</td>
+                      <td>
+                        <div className={styles.actions}>
+                          <Link className={styles.view} href={`/clients/${client.id}`} aria-label={`View ${client.name}`}>
+                            View <ArrowUpRight size={14} aria-hidden />
+                          </Link>
+                          <button type="button" className={styles.delete} aria-label={`Delete ${client.name}`}
+                            onClick={() => setConfirmDelete(client)}><Trash2 size={15} aria-hidden /></button>
                         </div>
                       </td>
                     </tr>
                   ))}
-
-                  {/* Empty state */}
-                  {filtered.length === 0 && (
-                    <tr>
-                      <td colSpan={7} style={{ padding: "60px 20px", textAlign: "center" }}>
-                        <Users size={32} color="#d4d4d4" style={{ margin: "0 auto 10px" }} />
-                        <p style={{ fontSize: "13px", fontWeight: 500, color: "#5a6b89" }}>
-                          {search ? "No clients match your search." : "No clients yet. Add your first client to get started."}
-                        </p>
-                      </td>
-                    </tr>
+                  {!filtered.length && (
+                    <tr><td colSpan={cols.length} className={styles.empty}>
+                      {search.trim() ? "No clients match your search." : "No clients yet. Add a client to get started."}
+                    </td></tr>
                   )}
                 </tbody>
-              </table></div>
+              </table>
             </div>
-          </>
+          </section>
         )}
-      </div>
+      </main>
 
       {/* ── ADD CLIENT MODAL ── */}
       {showModal && (
@@ -342,7 +306,7 @@ export default function ClientsPage() {
       {confirmDelete && (
         <div
           onClick={() => { if (!deletingId) setConfirmDelete(null); }}
-          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.35)", backdropFilter: "blur(4px)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
+          style={{ position: "fixed", inset: 0, background: "rgb(23 37 75 / 45%)", backdropFilter: "blur(4px)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
         >
           <div
             onClick={e => e.stopPropagation()}
