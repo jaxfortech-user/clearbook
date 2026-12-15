@@ -42,7 +42,7 @@ function LoginForm() {
         </div>
         <section className="login-card" aria-labelledby="sign-in-heading">
           <h1 id="sign-in-heading">Sign in</h1>
-          <p>Access your CA practice workspace.</p>
+          <p>Access Your Financial Practice Workspace.</p>
           {error && <div role="alert">{error}</div>}
           <form onSubmit={handleSubmit} aria-busy={loading}>
             <label>
