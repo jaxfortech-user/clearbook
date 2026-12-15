@@ -1,5 +1,6 @@
 .panel {
-  padding: 24px;
+  --panel-inset: clamp(16px, 2vw, 24px);
+  padding: var(--panel-inset);
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: var(--color-surface);
@@ -8,7 +9,15 @@
   min-width: 0;
 }
 
-.panel h2 { font-size: 18px; font-weight: 650; margin-bottom: 8px; }
+.panel > h2 {
+  margin: calc(-1 * var(--panel-inset)) calc(-1 * var(--panel-inset)) var(--panel-inset);
+  padding: 16px var(--panel-inset);
+  border-radius: 11px 11px 0 0;
+  background: var(--sidebar-navy);
+  color: white;
+  font-size: 15px;
+  font-weight: 650;
+}
 .panel h3 { font-size: 15px; font-weight: 600; margin: 24px 0 10px; }
 .panel p { margin: 10px 0; line-height: 1.6; }
 .panel > p:first-of-type { color: var(--color-text-secondary); margin-bottom: 20px; }
@@ -48,20 +57,29 @@
 .upload strong { display: block; font-size: 14px; }
 .summary { padding: 16px; margin: 20px 0; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-background-soft); font-variant-numeric: tabular-nums; }
 .hint { font-size: 12px; color: var(--color-text-secondary); }
-.savedPlan { min-width: 0; margin-top: 24px; padding: 16px; border: 1px solid var(--color-border); border-radius: 10px; overflow-wrap: anywhere; }
+.savedPlan { min-width: 0; padding: 16px; border: 1px solid var(--color-border); border-radius: 10px; overflow-wrap: anywhere; }
+.savedPlan + .savedPlan { margin-top: 16px; }
 .savedPlan h3:first-child { margin-top: 0; }
-.reviewDetails { min-width: 0; margin: 16px 0; }
-.reviewDetails > summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
-.reviewTable { max-width: 100%; margin: 8px 0; container-type: inline-size; }
-.reviewTable table { width: 100%; table-layout: fixed; }
-.reviewTable td { vertical-align: top; overflow-wrap: break-word; }
-.reviewTable td[data-label="Amount"], .reviewTable td[data-label="Value"] { font-variant-numeric: tabular-nums; }
-@container (max-width: 760px) {
-  .reviewTable table, .reviewTable tbody { display: block; }
-  .reviewTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .reviewTable tr { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 12px 20px; padding: 16px 0; border-bottom: 1px solid var(--color-border); }
-  .reviewTable td { display: flex; flex-direction: column; gap: 4px; min-width: 0; border: 0; padding: 0; overflow-wrap: anywhere; }
-  .reviewTable td::before { content: attr(data-label); font-size: 12px; font-weight: 600; color: var(--color-text-secondary); }
+.reviewDetails { min-width: 0; border-top: 1px solid var(--color-border); }
+.reviewDetails > summary { cursor: pointer; color: var(--sidebar-navy); font-size: 14px; font-weight: 600; padding: 12px 0; }
+.reviewDetails > summary::marker { color: var(--color-accent); }
+.reviewDetails > summary:focus-visible, .reviewTable:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.reviewTable { max-width: 100%; margin: 0 0 12px; overflow-x: auto; }
+.reviewTable table { min-width: 500px; }
+.reviewTable td { vertical-align: top; }
+.reviewTable .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 14px 20px;
+  margin: 12px 0;
+  font-size: 14px;
 }
+.facts dt { color: var(--color-text-secondary); font-size: 12px; }
+.facts dd { margin: 4px 0 0; color: var(--sidebar-navy); font-weight: 600; }
+.totals { padding: 14px; border-radius: 8px; background: var(--color-background-soft); font-variant-numeric: tabular-nums; }
+.inventoryList { list-style: none; margin: 0; padding: 0; }
+.inventoryList > li { padding: 10px 0; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.inventoryList label { margin-top: 8px; }
+.inventoryActions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
 .reviewNote { white-space: pre-wrap; }
-@media (max-width: 640px) { .panel { padding: 16px; } }

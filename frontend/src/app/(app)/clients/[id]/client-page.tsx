@@ -3,6 +3,7 @@ import { OpeningCutoverSetup } from "@/components/opening-cutover-setup";
 import { PeriodReadiness } from "@/components/period-readiness";
 import { VatWorkpaper } from "@/components/vat-workpaper";
 import { CompanyTallySetup } from "@/components/company-tally-setup";
+import tallyStyles from "@/components/tally-workspace.module.css";
 import ManualVoucherModal from "@/components/ManualVoucherModal";
 
 import { Suspense } from "react";
@@ -712,24 +713,22 @@ function ClientDetailInner() {
         )}
         {/* ── TALLY TAB ── */}
         {tab === "tally" && (
-          <div style={{ maxWidth: "560px", display: "flex", flexDirection: "column", gap: "16px" }}>
-
-            <CompanyTallySetup clientId={String(id)} />
+          <div className={tallyStyles.stack}>
             {/* Status banner */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
               <div style={{ width: "36px", height: "36px", borderRadius: "9px", background: client?.tally_connected ? "#d1fae5" : "#f5f5f5", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                 {client?.tally_connected
                   ? <Wifi size={16} color="#059669" />
                   : <WifiOff size={16} color="#5a6b89" />}
               </div>
-              <div>
+              <div className={tallyStyles.rowTitle}>
                 <p style={{ fontSize: "13px", fontWeight: 600, color: "#192952", margin: 0 }}>
                   {client?.tally_connected ? `Verified setup — ${client.tally_company}` : "Not connected to Tally"}
                 </p>
                 <p style={{ fontSize: "12px", color: "#5a6b89", margin: "2px 0 0" }}>
                   {client?.tally_connected
                     ? `${client.tally_host || "localhost"}:${client.tally_port || 9000}`
-                    : "Map this client to a Tally company to enable voucher posting."}
+                    : "Open Tally connection to map this client to a company."}
                 </p>
               </div>
               {client?.tally_last_sync && (
@@ -739,127 +738,118 @@ function ClientDetailInner() {
               )}
             </div>
 
-            {/* Connector Credentials */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
-              <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", borderBottom: "1px solid #e3e8f2", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Connector Credentials</span>
-                <a href={`/settings/tally?clientId=${id}`}
-                  style={{ fontSize: "12px", color: "#2f52c4", fontWeight: 500, textDecoration: "none" }}
-                  onMouseEnter={e => (e.currentTarget.style.textDecoration = "underline")}
-                  onMouseLeave={e => (e.currentTarget.style.textDecoration = "none")}
-                >
-                  Manage →
-                </a>
-              </div>
-              <div style={{ padding: "14px 20px", display: "flex", flexDirection: "column", gap: "10px" }}>
-                <p style={{ fontSize: "12px", color: "#737373", margin: 0 }}>
-                  Use these credentials when running <strong>ClearbookConnector.exe</strong> on the Tally machine.
-                </p>
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                  <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Client ID</label>
-                  <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
-                    <div style={{ flex: 1, height: "32px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "12px", background: "#f5f5f5", fontFamily: "monospace", display: "flex", alignItems: "center", overflow: "hidden", whiteSpace: "nowrap" as const }}>
-                      {id}
-                    </div>
-                    <button onClick={() => navigator.clipboard.writeText(id)}
-                      style={{ flexShrink: 0, width: "32px", height: "32px", borderRadius: "7px", border: "1px solid #e0e0e0", background: "#fff", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "#737373" }}
-                      title="Copy Client ID">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    </button>
-                  </div>
-                </div>
-                <p style={{ fontSize: "11.5px", color: "#5a6b89", margin: 0 }}>
-                  Click <strong>Manage →</strong> above to generate or view the API Key.
-                </p>
-              </div>
-            </div>
+            <section aria-label="Connection settings" className={tallyStyles.panel}>
+              <details className={tallyStyles.details}>
+                <summary>Tally connection</summary>
+                <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
 
-            {/* Config form */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
-              <div style={{ padding: "12px 20px", borderBottom: "1px solid #e3e8f2" }}>
-                <span style={{ fontSize: "13px", fontWeight: 600, color: "#192952" }}>Tally Connection</span>
-              </div>
-              <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                  <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>
-                    Tally Company Name <span style={{ color: "#dc2626" }}>*</span>
-                  </label>
-                  <input value={tallyCompany} onChange={e => setTallyCompany(e.target.value)}
-                    placeholder="e.g. ABC Trading LLC"
-                    style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
-                    onFocus={e => (e.target.style.borderColor = "#2f52c4")}
-                    onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
-                  />
-                  <p style={{ fontSize: "11px", color: "#5a6b89", margin: 0 }}>Must match the company name exactly as it appears in Tally</p>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                    <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Host</label>
-                    <input value={tallyHost} onChange={e => setTallyHost(e.target.value)} placeholder="localhost"
+                    <label htmlFor="tally-company" style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>
+                      Tally Company Name <span style={{ color: "#dc2626" }}>*</span>
+                    </label>
+                    <input id="tally-company" value={tallyCompany} onChange={e => setTallyCompany(e.target.value)}
+                      placeholder="e.g. ABC Trading LLC"
                       style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
                       onFocus={e => (e.target.style.borderColor = "#2f52c4")}
                       onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                     />
+                    <p style={{ fontSize: "11px", color: "#5a6b89", margin: 0 }}>Must match the company name exactly as it appears in Tally</p>
                   </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                    <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Port</label>
-                    <input type="number" value={tallyPort} onChange={e => setTallyPort(e.target.value)} placeholder="9000"
-                      style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", fontFamily: "monospace", color: "#192952", background: "#fff", outline: "none" }}
-                      onFocus={e => (e.target.style.borderColor = "#2f52c4")}
-                      onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
-                    />
+
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "12px" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                      <label htmlFor="tally-host" style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Host</label>
+                      <input id="tally-host" value={tallyHost} onChange={e => setTallyHost(e.target.value)} placeholder="localhost"
+                        style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", outline: "none", fontFamily: "var(--font-family-sans)" }}
+                        onFocus={e => (e.target.style.borderColor = "#2f52c4")}
+                        onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
+                      />
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                      <label htmlFor="tally-port" style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252" }}>Port</label>
+                      <input id="tally-port" type="number" value={tallyPort} onChange={e => setTallyPort(e.target.value)} placeholder="9000"
+                        style={{ height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", fontFamily: "monospace", color: "#192952", background: "#fff", outline: "none" }}
+                        onFocus={e => (e.target.style.borderColor = "#2f52c4")}
+                        onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
+                      />
+                    </div>
                   </div>
+
+                  {tallyError && (
+                    <p style={{ fontSize: "12px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fca5a5", padding: "8px 12px", borderRadius: "7px", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <AlertCircle size={12} /> {tallyError}
+                    </p>
+                  )}
+
+                  {tallyTestResult && (
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", padding: "10px 14px", background: tallyTestResult.ok ? "#d1fae5" : "#fef2f2", border: `1px solid ${tallyTestResult.ok ? "#6ee7b7" : "#fca5a5"}`, borderRadius: "8px" }}>
+                      {tallyTestResult.ok ? <CheckCircle size={13} color="#059669" style={{ flexShrink: 0 }} /> : <AlertCircle size={13} color="#dc2626" style={{ flexShrink: 0 }} />}
+                      <span style={{ fontSize: "12px", color: tallyTestResult.ok ? "#059669" : "#dc2626" }}>{tallyTestResult.message}</span>
+                    </div>
+                  )}
                 </div>
 
-{tallyError && (
-                  <p style={{ fontSize: "12px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fca5a5", padding: "8px 12px", borderRadius: "7px", display: "flex", alignItems: "center", gap: "6px" }}>
-                    <AlertCircle size={12} /> {tallyError}
+                <div style={{ flexWrap: "wrap", alignItems: "center", gap: "8px", display: "flex", padding: "12px 20px", borderTop: "1px solid #e3e8f2" }}>
+                  <button onClick={handleTestTally} disabled={tallyTesting}
+                    style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: tallyTesting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                    onMouseEnter={e => { if (!tallyTesting) e.currentTarget.style.background = "#f5f5f5"; }}
+                    onMouseLeave={e => { if (!tallyTesting) e.currentTarget.style.background = "none"; }}
+                  >
+                    {tallyTesting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
+                    {tallyTesting ? "Testing…" : "Test Connection"}
+                  </button>
+                  <button type="button" onClick={handlePushMasters} disabled={mastersPushing}
+                    style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #2f52c4", borderRadius: "7px", fontSize: "12.5px", color: "#2f52c4", cursor: mastersPushing ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                  >
+                    {mastersPushing ? "Syncing..." : "Sync Masters"}
+                  </button>
+                  {mastersResult && (
+                    <span style={{ fontSize: "12px", color: mastersResult.ok ? "#16a34a" : "#dc2626" }}>
+                      {mastersResult.message}
+                    </span>
+                  )}
+                  <button onClick={handleSaveTally} disabled={tallySaving}
+                    style={{ height: "32px", padding: "0 16px", background: tallySaving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: tallySaving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
+                    onMouseEnter={e => { if (!tallySaving) e.currentTarget.style.background = "#2444a8"; }}
+                    onMouseLeave={e => { if (!tallySaving) e.currentTarget.style.background = "#2f52c4"; }}
+                  >
+                    {tallySaving && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
+                    {tallySaved && <CheckCircle size={12} />}
+                    {tallySaving ? "Saving…" : tallySaved ? "Saved!" : "Save Mapping"}
+                  </button>
+                </div>
+              </details>
+
+              <details className={tallyStyles.details + " " + tallyStyles.row}>
+                <summary>Connector credentials</summary>
+                <div className={tallyStyles.detailBody} style={{ display: "grid", gap: "10px" }}>
+                  <a href={`/settings/tally?clientId=${id}`}
+                    style={{ fontSize: "12px", color: "#2f52c4", fontWeight: 500, textDecoration: "none" }}
+                    onMouseEnter={e => (e.currentTarget.style.textDecoration = "underline")}
+                    onMouseLeave={e => (e.currentTarget.style.textDecoration = "none")}
+                  >
+                    Manage connector key →
+                  </a>
+                  <p style={{ fontSize: "12px", color: "#737373", margin: 0 }}>
+                    Use these credentials when running <strong>ClearbookConnector.exe</strong> on the Tally machine.
                   </p>
-                )}
-
-                {tallyTestResult && (
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", padding: "10px 14px", background: tallyTestResult.ok ? "#d1fae5" : "#fef2f2", border: `1px solid ${tallyTestResult.ok ? "#6ee7b7" : "#fca5a5"}`, borderRadius: "8px" }}>
-                    {tallyTestResult.ok ? <CheckCircle size={13} color="#059669" style={{ flexShrink: 0 }} /> : <AlertCircle size={13} color="#dc2626" style={{ flexShrink: 0 }} />}
-                    <span style={{ fontSize: "12px", color: tallyTestResult.ok ? "#059669" : "#dc2626" }}>{tallyTestResult.message}</span>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 600 }}>Client ID</span>
+                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
+                      <code className={tallyStyles.clientId}>{id}</code>
+                      <button onClick={() => navigator.clipboard.writeText(id)}
+                        style={{ flexShrink: 0, width: "32px", height: "32px", borderRadius: "7px", border: "1px solid #e0e0e0", background: "#fff", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "#737373" }}
+                        title="Copy Client ID">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      </button>
+                    </div>
                   </div>
-                )}
-              </div>
+                </div>
+              </details>
 
-              <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", padding: "12px 20px", borderTop: "1px solid #e3e8f2" }}>
-                <button onClick={handleTestTally} disabled={tallyTesting}
-                  style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e0e0e0", borderRadius: "7px", fontSize: "12.5px", color: "#525252", cursor: tallyTesting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                  onMouseEnter={e => { if (!tallyTesting) e.currentTarget.style.background = "#f5f5f5"; }}
-                  onMouseLeave={e => { if (!tallyTesting) e.currentTarget.style.background = "none"; }}
-                >
-                  {tallyTesting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
-                  {tallyTesting ? "Testing…" : "Test Connection"}
-                </button>
-                <button type="button" onClick={handlePushMasters} disabled={mastersPushing}
-                  style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #2f52c4", borderRadius: "7px", fontSize: "12.5px", color: "#2f52c4", cursor: mastersPushing ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                >
-                  {mastersPushing ? "Syncing..." : "Sync Masters"}
-                </button>
-                {mastersResult && (
-                  <span style={{ fontSize: "12px", color: mastersResult.ok ? "#16a34a" : "#dc2626" }}>
-                    {mastersResult.message}
-                  </span>
-                )}
-                <button onClick={handleSaveTally} disabled={tallySaving}
-                  style={{ height: "32px", padding: "0 16px", background: tallySaving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: tallySaving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                  onMouseEnter={e => { if (!tallySaving) e.currentTarget.style.background = "#2444a8"; }}
-                  onMouseLeave={e => { if (!tallySaving) e.currentTarget.style.background = "#2f52c4"; }}
-                >
-                  {tallySaving && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
-                  {tallySaved && <CheckCircle size={12} />}
-                  {tallySaving ? "Saving…" : tallySaved ? "Saved!" : "Save Mapping"}
-                </button>
-              </div>
-            </div>
+            </section>
 
-
-
+            <CompanyTallySetup clientId={String(id)} />
             <OpeningCutoverSetup clientId={id} />
           </div>
         )}

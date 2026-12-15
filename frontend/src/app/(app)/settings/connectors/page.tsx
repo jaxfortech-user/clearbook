@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
+import styles from "@/components/tally-workspace.module.css";
 import {
   AlertCircle, CheckCircle, Loader2, Plug, Copy, Check, Download,
   Plus, RefreshCw, Trash2, Search, Monitor,
@@ -215,27 +216,13 @@ export default function ConnectorsPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
-      <Topbar title="Settings" subtitle="Tally PCs" />
+      <Topbar title="Tally PCs" subtitle="Manage the computers that connect Clearbook to Tally."
+        actions={<a href={EXE_URL} download style={{ ...btn(true), textDecoration: "none" }}>
+          <Download size={14} /> Download connector
+        </a>}
+      />
 
-      <div style={{ padding: "var(--workspace-block) var(--workspace-gutter)", maxWidth: "820px", display: "flex", flexDirection: "column", gap: "20px" }}>
-
-        {/* Intro */}
-        <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "18px 22px", display: "flex", gap: "14px", alignItems: "flex-start" }}>
-          <div style={{ width: "40px", height: "40px", background: "#eaf0fb", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-            <Plug size={18} color="#2f52c4" />
-          </div>
-          <div style={{ flex: 1 }}>
-            <p style={{ fontSize: "14px", fontWeight: 650, color: "#192952", margin: 0 }}>Tally PCs</p>
-            <p style={{ fontSize: "12.5px", color: "#737373", margin: "4px 0 0", lineHeight: 1.5 }}>
-              Add one entry per Tally machine. Install <strong>ClearbookConnector.exe</strong> on that machine,
-              paste its key once, then tick the clients whose books are in that Tally.
-            </p>
-          </div>
-          <a href={EXE_URL} download style={{ ...btn(), textDecoration: "none", flexShrink: 0 }}>
-            <Download size={13} /> Download connector
-          </a>
-        </div>
-
+      <div className={styles.stack + " " + styles.settings}>
         {error && (
           <div role="alert" style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px", fontSize: "12.5px", color: "#dc2626" }}>
             <AlertCircle size={14} /> {error}
@@ -281,127 +268,138 @@ export default function ConnectorsPage() {
           </div>
         )}
 
-        {/* Add PC */}
-        <div style={{ flexWrap: "wrap", minWidth: 0,  background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", gap: "10px", alignItems: "center" }}>
-          <input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") createConnector(); }}
-            placeholder="Name this Tally PC, e.g. Office PC – Accounts"
-            style={{ flex: 1, height: "36px", padding: "0 11px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", fontFamily: "var(--font-family-sans)", outline: "none" }}
-          />
-          <button onClick={createConnector} disabled={creating || !newName.trim()} style={{ ...btn(true), opacity: creating || !newName.trim() ? 0.5 : 1 }}>
-            {creating ? <Loader2 size={13} /> : <Plus size={13} />} Add Tally PC
-          </button>
-        </div>
-
-        {/* Connector list */}
-        {loading && !listing ? (
-          <div style={{ color: "#5a6b89", fontSize: "12.5px", display: "flex", gap: "8px", alignItems: "center" }}><Loader2 size={13} /> Loading…</div>
-        ) : listing && listing.connectors.length === 0 ? (
-          <div style={{ background: "#fff", border: "1px dashed #d4d4d4", borderRadius: "12px", padding: "28px", textAlign: "center", color: "#737373", fontSize: "13px" }}>
-            No Tally PCs yet. Add the first one above.
-          </div>
-        ) : (
-          listing?.connectors.map((c) => {
-            const st = STATUS[c.status] ?? STATUS.offline;
-            const isEditing = editing === c.id;
-            return (
-              <div key={c.id} style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "12px", overflow: "hidden" }}>
-                <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px", borderBottom: "1px solid #e3e8f2" }}>
-                  <Monitor size={16} color="#2f52c4" />
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "13.5px", fontWeight: 650, color: "#192952" }}>{c.name}</div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: st.color, marginTop: "2px" }}>
-                      <span style={{ width: 6, height: 6, borderRadius: "50%", background: st.color }} />
-                      {st.label}
-                      <span style={{ color: "#5a6b89" }}>· last seen {timeAgo(c.last_seen_at)}</span>
+        <section className={styles.panel} aria-labelledby="connected-pcs-heading">
+          <h2 className={styles.heading} id="connected-pcs-heading"><Plug size={17} /> Your Tally PCs</h2>
+          {loading && !listing ? (
+            <div className={styles.detailBody} style={{ color: "#5a6b89", fontSize: "12.5px", display: "flex", gap: "8px", alignItems: "center" }}><Loader2 size={13} /> Loading…</div>
+          ) : listing && listing.connectors.length === 0 ? (
+            <div style={{ padding: "22px", textAlign: "center", color: "#737373", fontSize: "13px" }}>
+              No Tally PCs yet. Add your first PC below.
+            </div>
+          ) : (
+            listing?.connectors.map((c) => {
+              const st = STATUS[c.status] ?? STATUS.offline;
+              const isEditing = editing === c.id;
+              return (
+                <div key={c.id} className={styles.row}>
+                  <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px" }}>
+                    <Monitor size={16} color="#2f52c4" />
+                    <div className={styles.rowTitle}>
+                      <div style={{ fontSize: "13.5px", fontWeight: 650, color: "#192952" }}>{c.name}</div>
+                      <div className={styles.rowStatus} style={{ color: st.color }}>
+                        <span style={{ width: 6, height: 6, borderRadius: "50%", background: st.color }} />
+                        {st.label}
+                        <span style={{ color: "#5a6b89" }}>· last seen {timeAgo(c.last_seen_at)}</span>
+                      </div>
                     </div>
+                    <span style={{ fontSize: "12px", color: "#525252" }}>{c.clients.length} client{c.clients.length === 1 ? "" : "s"}</span>
+                    {!isEditing && (
+                      <button onClick={() => startEdit(c)} style={btn()}>Manage clients</button>
+                    )}
                   </div>
-                  <span style={{ fontSize: "12px", color: "#525252" }}>{c.clients.length} client{c.clients.length === 1 ? "" : "s"}</span>
+
                   {!isEditing && (
-                    <button onClick={() => startEdit(c)} style={btn()}>Manage clients</button>
+                    <details className={styles.details}>
+                      <summary>PC details and setup</summary>
+                      <div className={styles.detailBody}>
+                        <div className={styles.actions}>
+                          <button onClick={() => downloadSetupFile(c.id, connectorFetch).catch((e: any) => setError(e.message))} style={btn()}>
+                            <Download size={12} /> Setup file
+                          </button>
+                          <button onClick={() => rotate(c)} disabled={busy === c.id} style={btn()}><RefreshCw size={12} /> Issue new key</button>
+                          <button onClick={() => remove(c)} disabled={busy === c.id} style={btn(false, true)}><Trash2 size={12} /> Delete PC</button>
+                        </div>
+                        {c.clients.length > 0 && <ul aria-label="Assigned clients">
+                          {c.clients.map((cl) => <li key={cl.id}>{cl.name}</li>)}
+                        </ul>}
+                      </div>
+                    </details>
                   )}
-                  <button onClick={() => downloadSetupFile(c.id).catch((e: any) => setError(e.message))} title="Download setup file for this PC" style={btn()}>
-                    <Download size={12} /> Setup file
-                  </button>
-                  <button onClick={() => rotate(c)} disabled={busy === c.id} title="Issue new key" style={btn()}><RefreshCw size={12} /></button>
-                  <button onClick={() => remove(c)} disabled={busy === c.id} title="Delete" style={btn(false, true)}><Trash2 size={12} /></button>
+
+                  {isEditing && listing && (
+                    <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
+                        <div style={{ flex: 1, position: "relative" }}>
+                          <Search size={13} color="#5a6b89" style={{ position: "absolute", left: 10, top: 11 }} />
+                          <input
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            placeholder="Search clients"
+                            style={{ width: "100%", height: "34px", padding: "0 11px 0 30px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "12.5px", boxSizing: "border-box", outline: "none" }}
+                          />
+                        </div>
+                        <button onClick={() => setPicked(new Set(listing.all_clients.map((x) => x.id)))} style={btn()}>Select all</button>
+                        <button onClick={() => setPicked(new Set())} style={btn()}>Clear</button>
+                      </div>
+                      <div style={{ maxHeight: "320px", overflowY: "auto", border: "1px solid #e3e8f2", borderRadius: "8px" }}>
+                        {filteredClients.length === 0 && <div style={{ padding: "14px", fontSize: "12.5px", color: "#5a6b89" }}>No clients match.</div>}
+                        {filteredClients.map((cl) => {
+                          const onOther = cl.connector_id && cl.connector_id !== c.id;
+                          const otherName = onOther ? listing.connectors.find((x) => x.id === cl.connector_id)?.name : null;
+                          const checked = picked.has(cl.id);
+                          return (
+                            <label key={cl.id} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "9px 12px", borderBottom: "1px solid #f0f0f0", cursor: "pointer", fontSize: "12.5px", background: checked ? "#f5f7ff" : "#fff" }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const next = new Set(picked);
+                                  checked ? next.delete(cl.id) : next.add(cl.id);
+                                  setPicked(next);
+                                }}
+                              />
+                              <span style={{ flex: 1, color: "#192952" }}>{cl.name}</span>
+                              {onOther && <span style={{ fontSize: "11px", color: "#5a6b89" }}>on {otherName}</span>}
+                              {!cl.connector_id && <span style={{ fontSize: "11px", color: "#d97706" }}>unassigned</span>}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: "12px", color: "#737373" }}>{picked.size} selected</span>
+                        <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
+                          <button onClick={() => setEditing(null)} style={btn()}>Cancel</button>
+                          <button onClick={() => saveAssignments(c)} disabled={busy === c.id} style={btn(true)}>
+                            {busy === c.id ? <Loader2 size={12} /> : <CheckCircle size={12} />} Save clients
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
+              );
+            })
+          )}
 
-                {!isEditing && c.clients.length > 0 && (
-                  <div style={{ padding: "12px 20px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                    {c.clients.map((cl) => (
-                      <span key={cl.id} style={{ fontSize: "11.5px", background: "#f5f5f5", border: "1px solid #e5e5e5", borderRadius: "999px", padding: "3px 10px", color: "#404040" }}>{cl.name}</span>
-                    ))}
-                  </div>
-                )}
+          <details className={styles.details + " " + styles.row}>
+            <summary>Add Tally PC</summary>
+            <div className={styles.detailBody + " " + styles.actions}>
+              <input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") createConnector(); }}
+                placeholder="Name this Tally PC, e.g. Office PC – Accounts"
+                aria-label="Tally PC name"
+                className={styles.addInput}
+              />
+              <button onClick={createConnector} disabled={creating || !newName.trim()} style={{ ...btn(true), opacity: creating || !newName.trim() ? 0.5 : 1 }}>
+                {creating ? <Loader2 size={13} /> : <Plus size={13} />} Add Tally PC
+              </button>
+            </div>
+          </details>
+        </section>
 
-                {isEditing && listing && (
-                  <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
-                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
-                      <div style={{ flex: 1, position: "relative" }}>
-                        <Search size={13} color="#5a6b89" style={{ position: "absolute", left: 10, top: 11 }} />
-                        <input
-                          value={search}
-                          onChange={(e) => setSearch(e.target.value)}
-                          placeholder="Search clients"
-                          style={{ width: "100%", height: "34px", padding: "0 11px 0 30px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "12.5px", boxSizing: "border-box", outline: "none" }}
-                        />
-                      </div>
-                      <button onClick={() => setPicked(new Set(listing.all_clients.map((x) => x.id)))} style={btn()}>Select all</button>
-                      <button onClick={() => setPicked(new Set())} style={btn()}>Clear</button>
-                    </div>
-                    <div style={{ maxHeight: "320px", overflowY: "auto", border: "1px solid #e3e8f2", borderRadius: "8px" }}>
-                      {filteredClients.length === 0 && <div style={{ padding: "14px", fontSize: "12.5px", color: "#5a6b89" }}>No clients match.</div>}
-                      {filteredClients.map((cl) => {
-                        const onOther = cl.connector_id && cl.connector_id !== c.id;
-                        const otherName = onOther ? listing.connectors.find((x) => x.id === cl.connector_id)?.name : null;
-                        const checked = picked.has(cl.id);
-                        return (
-                          <label key={cl.id} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "9px 12px", borderBottom: "1px solid #f0f0f0", cursor: "pointer", fontSize: "12.5px", background: checked ? "#f5f7ff" : "#fff" }}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => {
-                                const next = new Set(picked);
-                                checked ? next.delete(cl.id) : next.add(cl.id);
-                                setPicked(next);
-                              }}
-                            />
-                            <span style={{ flex: 1, color: "#192952" }}>{cl.name}</span>
-                            {onOther && <span style={{ fontSize: "11px", color: "#5a6b89" }}>on {otherName}</span>}
-                            {!cl.connector_id && <span style={{ fontSize: "11px", color: "#d97706" }}>unassigned</span>}
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span style={{ fontSize: "12px", color: "#737373" }}>{picked.size} selected</span>
-                      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px" }}>
-                        <button onClick={() => setEditing(null)} style={btn()}>Cancel</button>
-                        <button onClick={() => saveAssignments(c)} disabled={busy === c.id} style={btn(true)}>
-                          {busy === c.id ? <Loader2 size={12} /> : <CheckCircle size={12} />} Save clients
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-
-        {/* Help */}
-        <div style={{ background: "#f3f5fa", border: "1px solid #e3e8f2", borderRadius: "10px", padding: "14px 18px" }}>
-          <p style={{ fontSize: "12px", fontWeight: 600, color: "#525252", margin: "0 0 6px" }}>Before you start on each Tally PC</p>
-          <ol style={{ margin: 0, paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#737373" }}>
-            <li>Open Tally and the company for the clients on this PC.</li>
-            <li>Enable Tally Gateway Server on port 9000 (F12 → Advanced Configuration).</li>
-            <li>Run ClearbookConnector.exe and paste the key. It starts automatically with Windows afterwards.</li>
-            <li>Keep the PC on and Tally open during working hours; the status above shows when it is reachable.</li>
-          </ol>
-        </div>
+        <details className={styles.panel + " " + styles.details}>
+          <summary>Connector setup guide</summary>
+          <div className={styles.detailBody}>
+            <ol>
+              <li>Open Tally and the company for the clients on this PC.</li>
+              <li>Enable Tally Gateway Server on port 9000 (F12 → Advanced Configuration).</li>
+              <li>Run ClearbookConnector.exe and use the setup file or paste the key. It starts automatically with Windows afterwards.</li>
+              <li>Keep the PC on and Tally open during working hours; the status above shows when it is reachable.</li>
+            </ol>
+          </div>
+        </details>
       </div>
     </div>
   );
