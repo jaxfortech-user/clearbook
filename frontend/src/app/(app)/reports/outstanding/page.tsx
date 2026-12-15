@@ -1,141 +1,155 @@
 "use client";
+
 import { useEffect, useState } from "react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import { Topbar } from "@/components/layout/topbar";
+import { Button } from "@/components/ui/button";
 import finance from "@/components/finance-report.module.css";
-import { getClients, type Client } from "@/lib/api";
-import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
-import { RefreshCw, AlertCircle } from "lucide-react";
+import { api, getClients, type Client } from "@/lib/api";
+import { fmt } from "@/lib/report-utils";
 
-interface OsRow { date: string; voucher_id: string; invoice_no: string; party: string; gross_amount: number; paid_amount: number; outstanding: number; days_overdue: number; currency: string; }
-interface OsReport { as_of: string; rows: OsRow[]; summary: { total_outstanding: number; count: number; overdue_30: number; overdue_60: number; overdue_90: number; overdue_90_plus: number; }; }
+interface OutstandingCustomer {
+  party: string;
+  outstanding: number;
+  invoice_count: number;
+  oldest_invoice_date: string;
+  // The API calculates this from the invoice date.
+  days_overdue: number;
+}
 
-function OverduePill({ days }: { days: number }) {
-  if (days <= 0) return <span style={{ padding: "2px 8px", borderRadius: 4, fontSize: 11, fontWeight: 600, background: "#d1fae5", color: "#059669" }}>Current</span>;
-  if (days <= 30) return <span style={{ padding: "2px 8px", borderRadius: 4, fontSize: 11, fontWeight: 600, background: "#fef3c7", color: "#b45309" }}>{days}d</span>;
-  if (days <= 60) return <span style={{ padding: "2px 8px", borderRadius: 4, fontSize: 11, fontWeight: 600, background: "#fed7aa", color: "#c2410c" }}>{days}d</span>;
-  return <span style={{ padding: "2px 8px", borderRadius: 4, fontSize: 11, fontWeight: 600, background: "#fee2e2", color: "#dc2626" }}>{days}d</span>;
+interface OutstandingReport {
+  client_id: string;
+  as_of_date: string;
+  source: string;
+  rows: OutstandingCustomer[];
+  total_outstanding: number;
 }
 
 export default function OutstandingPage() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
-  const [report, setReport] = useState<OsReport | null>(null);
+  const [report, setReport] = useState<OutstandingReport | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<"overdue" | "amount">("overdue");
+  const [sort, setSort] = useState<"age" | "amount">("age");
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    let active = true;
+    getClients().then(rows => {
+      if (!active) return;
+      setClients(rows);
+      setClientId(rows[0]?.id ?? "");
+      if (!rows.length) setError("Add a client before loading outstanding invoices.");
+    }).catch(error => {
+      if (active) setError(error instanceof Error ? error.message : "Could not load clients.");
+    });
+    return () => { active = false; };
   }, []);
 
-  const load = async () => {
+  useEffect(() => {
     if (!clientId) return;
-    setLoading(true); setError(null);
-    try { setReport(await reportFetch(`/api/v1/reports/outstanding?client_id=${clientId}`)); }
-    catch (e: unknown) { setError(e instanceof Error ? e.message : "Error"); }
-    finally { setLoading(false); }
-  };
+    const controller = new AbortController();
+    setReport(null);
+    setLoading(true);
+    setError("");
+    const query = new URLSearchParams({ client_id: clientId });
+    api.get<OutstandingReport>(`/api/v1/reports/outstanding?${query}`, controller.signal)
+      .then(result => {
+        if (result?.source !== "tally_live" || result.client_id !== clientId ||
+            typeof result.as_of_date !== "string" || !Number.isFinite(result.total_outstanding) ||
+            !Array.isArray(result.rows) || result.rows.some(row =>
+              typeof row?.party !== "string" || typeof row.oldest_invoice_date !== "string" ||
+              !Number.isFinite(row.outstanding) || !Number.isInteger(row.invoice_count) ||
+              !Number.isInteger(row.days_overdue))) {
+          throw new Error("Tally returned an incomplete outstanding invoices report.");
+        }
+        if (!controller.signal.aborted) setReport(result);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load outstanding invoices.");
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [clientId, refreshKey]);
 
-  useEffect(() => { if (clientId) load(); }, [clientId]);
-
-  const rows = (report?.rows ?? [])
-    .filter(r => !search || r.party.toLowerCase().includes(search.toLowerCase()) || r.invoice_no.toLowerCase().includes(search.toLowerCase()))
-    .sort((a, b) => sort === "overdue" ? b.days_overdue - a.days_overdue : b.outstanding - a.outstanding);
-
-  const th = { textAlign: "left" as const };
-  const tab = (active: boolean) => ({ padding: "5px 14px", borderRadius: 6, fontSize: 12.5, fontWeight: 600, cursor: "pointer" as const, border: "none", background: active ? COLORS.primary : "transparent", color: active ? "#fff" : COLORS.text });
-
-  const s = report?.summary;
+  const visibleReport = report?.client_id === clientId ? report : null;
+  const query = search.trim().toLowerCase();
+  const rows = (visibleReport?.rows ?? [])
+    .filter(row => row.party.toLowerCase().includes(query))
+    .sort((a, b) => sort === "age" ? b.days_overdue - a.days_overdue : b.outstanding - a.outstanding);
+  const invoiceCount = visibleReport?.rows.reduce((total, row) => total + row.invoice_count, 0) ?? 0;
 
   return (
     <div className={finance.page}>
-      <Topbar title="Outstanding Invoices" subtitle="Live Tally bill allocations · Unpaid sales invoices"
-        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
-      <div className={finance.workspace}>
+      <Topbar
+        title="Outstanding Invoices"
+        subtitle="Open customer balances from Tally"
+        actions={<Button type="button" disabled={!clientId || loading} onClick={() => setRefreshKey(key => key + 1)}>
+          <RefreshCw aria-hidden /> Refresh
+        </Button>}
+      />
+      <main className={finance.workspace}>
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
-            <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
-              {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <label htmlFor="outstanding-client">Client</label>
+            <select id="outstanding-client" value={clientId} onChange={event => setClientId(event.target.value)}>
+              {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
           </div>
-          <button onClick={load} className={finance.action}>Load</button>
-          <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
-            <button onClick={() => setSort("overdue")} style={tab(sort === "overdue")}>By Overdue</button>
-            <button onClick={() => setSort("amount")} style={tab(sort === "amount")}>By Amount</button>
-          </div>
-          <input placeholder="Search party / invoice…" value={search} onChange={e => setSearch(e.target.value)} style={{ width: 220 }} />
+          {visibleReport && <>
+            <div className={finance.field}>
+              <label htmlFor="outstanding-search">Search customers</label>
+              <input id="outstanding-search" type="search" value={search} onChange={event => setSearch(event.target.value)} />
+            </div>
+            <div className={`${finance.segments} ${finance.alignEnd}`} role="group" aria-label="Sort customers">
+              <button type="button" aria-pressed={sort === "age"} onClick={() => setSort("age")}>Oldest first</button>
+              <button type="button" aria-pressed={sort === "amount"} onClick={() => setSort("amount")}>Highest balance</button>
+            </div>
+          </>}
         </div>
 
-        {s && (
-          <div style={{ flexWrap: "wrap",  display: "flex", gap: 12 }}>
-            <div style={{ flex: 2, padding: "18px 20px", background: "#fff8f8", border: "1px solid #fca5a5", borderRadius: 12 }}>
-              <div className={finance.metricLabel}>Total Outstanding</div>
-              <div style={{ fontSize: 26, fontWeight: 700, color: COLORS.red }}>AED {fmt(s.total_outstanding)}</div>
-              <div style={{ fontSize: 12, color: COLORS.muted, marginTop: 4 }}>{s.count} unpaid invoice{s.count !== 1 ? "s" : ""}</div>
-            </div>
-            {[
-              { label: "0–30 days", value: s.overdue_30, color: COLORS.amber },
-              { label: "31–60 days", value: s.overdue_60, color: "#c2410c" },
-              { label: "61–90 days", value: s.overdue_90, color: COLORS.red },
-              { label: "90+ days", value: s.overdue_90_plus, color: "#7f1d1d" },
-            ].map(({ label, value, color }) => (
-              <div key={label} className={finance.metric}>
-                <div className={finance.metricLabel}>{label}</div>
-                <div style={{ fontSize: 20, fontWeight: 700, color }}>AED {fmt(value)}</div>
-              </div>
-            ))}
+        {loading && <p className={finance.notice} role="status">Reading outstanding invoices from Tally…</p>}
+        {error && <p className={finance.error} role="alert"><AlertCircle size={16} aria-hidden /> {error}</p>}
+
+        {visibleReport && !loading && <>
+          <div className={finance.metric}>
+            <p className={finance.metricLabel}>Total outstanding</p>
+            <p className={finance.metricValue}>AED {fmt(visibleReport.total_outstanding)}</p>
+            <p className={finance.muted}>{invoiceCount} open {invoiceCount === 1 ? "invoice" : "invoices"} across {visibleReport.rows.length} {visibleReport.rows.length === 1 ? "customer" : "customers"}</p>
           </div>
-        )}
-
-        {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #e3e8f2", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Loading outstanding invoices…</span></div>}
-        {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
-
-        {!loading && report && (
-          <div className={finance.panel}>
-            <header className={finance.panelHeader}><h2 className={finance.panelTitle}>Open receivables</h2></header>
-            {report.as_of && <div style={{ padding: "10px 20px", background: COLORS.subtle, borderBottom: `1px solid ${COLORS.border}`, fontSize: 12, color: COLORS.muted }}>As of {report.as_of}</div>}
-            <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable report table">
+          <section className={finance.panel} aria-labelledby="outstanding-heading">
+            <header className={finance.panelHeader}>
+              <h2 id="outstanding-heading" className={finance.panelTitle}>Open receivables</h2>
+              <span className={finance.muted}>As of {visibleReport.as_of_date}</span>
+            </header>
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Outstanding balances by customer">
               <table className={finance.table}>
-                <thead>
-                  <tr style={{ background: COLORS.bg, borderBottom: `1px solid ${COLORS.border}` }}>
-                    <th scope="col">Date</th><th scope="col">Invoice No</th><th scope="col">Party</th>
-                    <th scope="col" style={{ ...th, textAlign: "right" as const }}>Invoice (AED)</th>
-                    <th scope="col" style={{ ...th, textAlign: "right" as const }}>Paid (AED)</th>
-                    <th scope="col" style={{ ...th, textAlign: "right" as const }}>Outstanding (AED)</th>
-                    <th scope="col">Overdue</th>
-                  </tr>
-                </thead>
+                <thead><tr>
+                  <th scope="col">Customer</th>
+                  <th scope="col">Oldest invoice date</th>
+                  <th scope="col" className={finance.numeric} aria-sort={sort === "age" ? "descending" : undefined}>Age of oldest invoice (days)</th>
+                  <th scope="col" className={finance.numeric}>Open invoices</th>
+                  <th scope="col" className={finance.numeric} aria-sort={sort === "amount" ? "descending" : undefined}>Outstanding (AED)</th>
+                </tr></thead>
                 <tbody>
-                  {rows.map((r, i) => (
-                    <tr key={i} style={{ borderBottom: `1px solid ${COLORS.subtle}` }}>
-                      <td style={{ padding: "9px 16px", fontSize: 12, color: COLORS.muted, whiteSpace: "nowrap" as const }}>{r.date}</td>
-                      <td style={{ padding: "9px 16px", fontSize: 12, color: COLORS.primary }}>{r.invoice_no}</td>
-                      <td style={{ padding: "9px 16px", fontSize: 13, maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{r.party}</td>
-                      <td style={{ padding: "9px 16px", textAlign: "right" as const, fontSize: 13 }}>{fmt(r.gross_amount)}</td>
-                      <td style={{ padding: "9px 16px", textAlign: "right" as const, fontSize: 13, color: COLORS.green }}>{r.paid_amount > 0 ? fmt(r.paid_amount) : "—"}</td>
-                      <td style={{ padding: "9px 16px", textAlign: "right" as const, fontSize: 13, fontWeight: 700, color: COLORS.red }}>{fmt(r.outstanding)}</td>
-                      <td style={{ padding: "9px 16px" }}><OverduePill days={r.days_overdue} /></td>
-                    </tr>
-                  ))}
-                  {rows.length === 0 && <tr><td colSpan={7} style={{ padding: "40px", textAlign: "center" as const, color: COLORS.muted, fontSize: 13 }}>No outstanding invoices</td></tr>}
+                  {rows.map(row => <tr key={row.party}>
+                    <td>{row.party}</td>
+                    <td>{row.oldest_invoice_date}</td>
+                    <td className={finance.numeric}>{row.days_overdue}</td>
+                    <td className={finance.numeric}>{row.invoice_count}</td>
+                    <td className={finance.numeric}><strong>{fmt(row.outstanding)}</strong></td>
+                  </tr>)}
+                  {!rows.length && <tr><td colSpan={5} className={finance.empty}>
+                    {query ? "No customers match your search." : "No outstanding invoices."}
+                  </td></tr>}
                 </tbody>
-                {rows.length > 0 && (
-                  <tfoot>
-                    <tr style={{ background: "#fff8f8", borderTop: `2px solid ${COLORS.border}` }}>
-                      <td colSpan={5} style={{ padding: "11px 16px", fontWeight: 700, fontSize: 13 }}>Total Outstanding ({rows.length} invoices)</td>
-                      <td style={{ padding: "11px 16px", textAlign: "right" as const, fontWeight: 700, fontSize: 14, color: COLORS.red }}>{fmt(rows.reduce((s, r) => s + r.outstanding, 0))}</td>
-                      <td />
-                    </tr>
-                  </tfoot>
-                )}
               </table>
             </div>
-          </div>
-        )}
-      </div>
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+          </section>
+        </>}
+      </main>
     </div>
   );
 }
