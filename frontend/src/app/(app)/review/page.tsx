@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
+import { ChevronDown, ChevronRight, FileText, List } from "lucide-react";
 import { Topbar } from "@/components/layout/topbar";
 import { api, getClients, uploadDocument, type Client } from "@/lib/api";
 import { getAuthUser } from "@/lib/auth";
@@ -17,6 +18,8 @@ const labels:Record<string,string>={ready_for_review:"Ready for review",needs_at
   waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
   supporting_document:"Supporting documents",unprepared:"Not prepared"};
 const button:React.CSSProperties={padding:"9px 14px",border:"1px solid var(--color-border-strong)",borderRadius:10,background:"white",cursor:"pointer"};
+const queueFilters=["all","ready_for_review","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"];
+const evidenceNotice="Retained as supporting evidence; it does not post a separate financial voucher.";
 const primary:React.CSSProperties={...button,background:"var(--color-accent)",color:"white",borderColor:"var(--color-accent)"};
 
 export default function AccountingReviewPage(){
@@ -129,35 +132,90 @@ export default function AccountingReviewPage(){
       </div>
       {message&&<p role="status" style={{padding:12,background:"#ecfdf5",borderRadius:8}}>{message}</p>}
       {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#991b1b",whiteSpace:"pre-wrap",borderRadius:8}}>{error}</p>}
-      {client&&<><div role="tablist" aria-label="Review queue categories" style={{display:"flex",gap:8,flexWrap:"wrap",margin:"20px 0"}}>
-        {["all","ready_for_review","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"].map(state=><button key={state} role="tab" aria-selected={filter===state} style={filter===state?primary:button} onClick={()=>{setFilter(state);setOffset(0);}}>{labels[state]||"All"} ({queue.counts?.[state]||0})</button>)}
-      </div><p style={{fontSize:13,color:"#64748b"}}>Showing documents {queue.total?offset+1:0}–{Math.min(offset+50,queue.total)} of {queue.total} in this category.</p>
-      <div className={styles.workspace}>
-        <section aria-label="Document queue" className={styles.panel}>
-          {loading?<p role="status">Loading company documents…</p>:visible.length===0&&<p>No documents in this category.</p>}
-          {monthGroups.map(([month,rows])=><section key={month} className={styles.monthGroup} aria-label={`${monthLabel(month)} filing`}>
-            <button type="button" className={styles.monthHeader} aria-expanded={!collapsedMonths[month]} onClick={()=>setCollapsedMonths(old=>({...old,[month]:!old[month]}))}>
-              <span className={styles.monthChevron} aria-hidden="true">{collapsedMonths[month]?"›":"⌄"}</span>
-              <span className={styles.monthTitle}>{monthLabel(month)}<small>{rows.length} {rows.length===1?"document":"documents"}</small></span>
-              <span className={styles.monthStates}>{Object.entries(rows.reduce<Record<string,number>>((counts,row)=>({...counts,[row.state]:(counts[row.state]||0)+1}),{})).map(([state,count])=><span key={state}>{labels[state]||state} · {count}</span>)}</span>
-            </button>
-            {!collapsedMonths[month]&&<div className={styles.documentGrid}>{rows.map(row=><article key={row.document_id} className={`${styles.documentCard} ${active===row.document_id?styles.documentCardActive:""}`}>
-            <div style={{display:"flex",gap:10,alignItems:"start"}}>
-              {canApprove&&row.voucher&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox" disabled={row.state!=="ready_for_review"||busy} checked={!!selected[row.document_id]} onChange={e=>{setSelected(old=>{const next={...old};if(e.target.checked&&row.fingerprint)next[row.document_id]=row.fingerprint;else delete next[row.document_id];return next;});setAttested(false);}}/>}
-              <button className={styles.documentSelect} aria-pressed={active===row.document_id} onClick={()=>{setActive(row.document_id);setError("");}}><strong>{row.file_name}</strong><div className={styles.documentParty}>{row.voucher?.party||row.document_type||"Processing"}</div><div className={styles.documentMeta}>{row.voucher?`${row.voucher.currency||"AED"} ${Number(row.voucher.amount).toLocaleString(undefined,{minimumFractionDigits:2})} · `:""}{labels[row.state]||row.state}</div></button>
-            </div>
-            {row.voucher&&!['posted','posting'].includes(row.state)&&<span aria-label={row.reviewed?"Proposal reviewed":"Proposal not reviewed"} style={{display:"inline-block",margin:"8px 0 0 24px",padding:"3px 8px",borderRadius:999,fontSize:12,fontWeight:600,color:row.reviewed?"#166534":"#92400e",background:row.reviewed?"#dcfce7":"#fef3c7"}}>{row.reviewed?"Reviewed · waiting for batch approval":"Not reviewed"}</span>}
-            {!row.voucher&&row.state==="supporting_document"&&<span style={{display:"inline-block",margin:"8px 0 0 0",padding:"3px 8px",borderRadius:999,fontSize:12,color:"#475569",background:"#f1f5f9"}}>Evidence only · no voucher to review</span>}
-            {row.issues.map((issue,i)=><p key={i} style={{color:"#92400e",fontSize:13,margin:"8px 0 0 24px"}}>{issue.message}</p>)}
-            {row.latest_job?.message&&!row.issues.some(issue=>issue.message===row.latest_job?.message)&&<p style={{fontSize:13,color:"#64748b"}}>{row.latest_job.message}</p>}
-          </article>)}</div>}
-          </section>)}
+      {client&&<>
+      <section aria-label="Document queue" className={styles.queue}>
+        <header className={styles.queueHeader}><h2><List size={19} aria-hidden /> Review queue</h2></header>
+        <div className={styles.queueBody}>
+          <div role="tablist" aria-label="Review queue categories" className={styles.filters}>
+            {queueFilters.map(state=>(
+              <button key={state} role="tab" aria-selected={filter===state} className={styles.filter}
+                onClick={()=>{setFilter(state);setOffset(0);}}>
+                {labels[state]||"All"} <span>{queue.counts?.[state]||0}</span>
+              </button>
+            ))}
+          </div>
+          <p className={styles.queueCount}>Showing documents {queue.total?offset+1:0}–{Math.min(offset+50,queue.total)} of {queue.total} in this category.</p>
+          {loading?<p role="status" className={styles.empty}>Loading company documents…</p>:visible.length===0&&<p className={styles.empty}>No documents in this category.</p>}
+          {monthGroups.map(([month,rows])=>{
+            const expanded=!collapsedMonths[month];
+            const counts=rows.reduce<Record<string,number>>((summary,row)=>{
+              summary[row.state]=(summary[row.state]||0)+1;
+              return summary;
+            },{});
+            return <section key={month} className={styles.monthGroup} aria-label={`${monthLabel(month)} filing`}>
+              <button type="button" className={styles.monthHeader} aria-expanded={expanded} aria-controls={`review-month-${month}`}
+                onClick={()=>setCollapsedMonths(old=>({...old,[month]:expanded}))}>
+                <span className={styles.monthChevron}><ChevronDown size={16} aria-hidden /></span>
+                <span className={styles.monthTitle}>{monthLabel(month)}<small>{rows.length} {rows.length===1?"document":"documents"}</small></span>
+                <span className={styles.monthStates}>{Object.entries(counts).map(([state,count])=>(
+                  <span key={state}>{labels[state]||state} · {count}</span>
+                ))}</span>
+              </button>
+              <ul id={`review-month-${month}`} role="list" className={styles.documentList} hidden={!expanded}>
+                {expanded&&rows.map(row=>{
+                  const evidenceOnly=row.state==="supporting_document"&&!row.voucher;
+                  const issues=row.issues.filter(issue=>!evidenceOnly||issue.message!==evidenceNotice);
+                  const jobMessage=row.latest_job?.message;
+                  const showJobMessage=jobMessage&&!row.issues.some(issue=>issue.message===jobMessage)&&(!evidenceOnly||jobMessage!==evidenceNotice);
+                  return <li key={row.document_id} className={styles.documentRow} data-active={active===row.document_id}>
+                    <div className={styles.rowMain}>
+                      {canApprove&&row.voucher&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox"
+                        disabled={row.state!=="ready_for_review"||busy} checked={!!selected[row.document_id]}
+                        onChange={e=>{
+                          const checked=e.target.checked;
+                          setSelected(old=>{
+                            const next={...old};
+                            if(checked&&row.fingerprint)next[row.document_id]=row.fingerprint;
+                            else delete next[row.document_id];
+                            return next;
+                          });
+                          setAttested(false);
+                        }}/>}
+                      <button type="button" className={styles.documentSelect} aria-pressed={active===row.document_id}
+                        aria-controls="source-and-proposed-entry" onClick={()=>{setActive(row.document_id);setError("");}}>
+                        <span className={styles.documentIcon}><FileText size={16} aria-hidden /></span>
+                        <span className={styles.documentIdentity}>
+                          <strong>{row.file_name}</strong>
+                          <span className={styles.documentParty}>{row.voucher?.party||row.document_type?.replaceAll("_"," ")||"Processing"}</span>
+                        </span>
+                        <span className={styles.documentMeta}>
+                          {row.voucher&&<span className={styles.amount}>{row.voucher.currency||"AED"} {Number(row.voucher.amount).toLocaleString(undefined,{minimumFractionDigits:2})}</span>}
+                          <span className={styles.badge} data-state={row.state}>{evidenceOnly?"Evidence only":labels[row.state]||row.state}</span>
+                          {row.voucher&&!["posted","posting"].includes(row.state)&&(
+                            <span className={styles.badge} data-state={row.reviewed?"reviewed":"not-reviewed"} aria-label={row.reviewed?"Proposal reviewed":"Proposal not reviewed"}>
+                              {row.reviewed?"Reviewed":"Not reviewed"}
+                            </span>
+                          )}
+                        </span>
+                        <ChevronRight size={16} className={styles.rowChevron} aria-hidden />
+                      </button>
+                    </div>
+                    {(issues.length>0||showJobMessage)&&<div className={styles.rowNotes}>
+                      {issues.map((issue,index)=><p key={index}>{issue.message}</p>)}
+                      {showJobMessage&&<p className={styles.jobMessage}>{jobMessage}</p>}
+                    </div>}
+                  </li>;
+                })}
+              </ul>
+            </section>;
+          })}
           <div style={{display:"flex",gap:8,marginTop:16}}><button style={button} disabled={offset===0||busy} onClick={()=>setOffset(Math.max(0,offset-50))}>Previous</button><button style={button} disabled={offset+50>=queue.total||busy} onClick={()=>setOffset(offset+50)}>Next</button></div>
           {canApprove&&<div style={{marginTop:20,borderTop:"1px solid #e2e8f0",paddingTop:16}}><label><input type="checkbox" checked={attested} disabled={!Object.keys(selected).length||busy} onChange={e=>setAttested(e.target.checked)}/> I reviewed the source documents and proposed accounting for the selected entries.</label><p><button style={primary} disabled={!attested||!Object.keys(selected).length||busy} onClick={()=>void approve()}>Approve & queue {Object.keys(selected).length} reviewed entries</button></p><small>Posting runs in the background. Changed proposals require a fresh review.</small></div>}
-        </section>
+        </div>
+      </section>
         <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" className={styles.panel}>
-          {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 style={{fontSize:18}}>{item.file_name}</h2>
-            <div style={{display:"flex",gap:12,marginBottom:14}}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
+          {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 className={styles.detailTitle}>{item.file_name}</h2>
+            <div className={styles.detailLinks}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
             {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{item.state==="ready_for_review"&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}
             <div className={styles.comparison}><div>
             {preview&&(previewType==="pdf"?<iframe title="Source document preview" src={preview} style={{width:"100%",height:420,border:"1px solid #e2e8f0"}}/>:["png","jpg","jpeg","webp"].includes(previewType)?<img alt="Source document" src={preview} style={{maxWidth:"100%",maxHeight:500,objectFit:"contain"}}/>:<a href={preview} target="_blank" rel="noreferrer">Open source file</a>)}
@@ -175,6 +233,6 @@ export default function AccountingReviewPage(){
             </div></div>
           </>}
         </section>
-      </div></>}
+      </>}
     </main></div>;
 }
