@@ -278,7 +278,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
     <div style={{ padding: compact ? "12px 14px" : "0 28px", minHeight: compact ? 56 : 64, display: "flex", alignItems: "center", gap: 10, background: "#fff", borderBottom: "1px solid #e3e8f2", flexShrink: 0 }}>
       <div style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "#eaf0fb" }}><Sparkles size={15} color="#2f52c4" /></div>
       <div style={{ minWidth: 100, flex: 1 }}>
-        <div style={{ fontWeight: 700, fontSize: 13.5, color: "#111" }}>Jaxfor Finance Assistant</div>
+        <div style={{ fontWeight: 700, fontSize: 13.5, color: "#111" }}>Ria</div>
         <div style={{ fontSize: 10.5, color: "#8a8f99", marginTop: 2 }}>{selectedClient?.name || "Choose client context"}{selectedPeriod ? ` · ${selectedPeriod.label || selectedPeriod.period_start}` : ""}</div>
       </div>
       <select aria-label="Conversation history" value={conversationId} onChange={(e) => chooseConversation(e.target.value)} style={{ maxWidth: compact ? 130 : 240, minWidth: 82, border: "1px solid #e5e7eb", borderRadius: 8, padding: "7px 8px", color: "#50555e", background: "#fff", fontSize: 11 }}>
@@ -331,7 +331,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
         </section>}
         {!messages.length && !contextBusy && <div style={{ maxWidth: 650, width: "100%", margin: "auto", textAlign: "center", padding: compact ? "12px 0" : "40px 0" }}>
           <div style={{ width: 48, height: 48, borderRadius: 15, background: "#eaf0fb", display: "grid", placeItems: "center", margin: "0 auto 14px" }}><Bot size={23} color="#2f52c4" /></div>
-          <div style={{ fontWeight: 700, fontSize: compact ? 14 : 17, color: "#17191d" }}>What should we work through?</div>
+          <div style={{ fontWeight: 700, fontSize: compact ? 14 : 17, color: "#17191d" }}>Hi, I’m Ria. How can I help?</div>
           <p style={{ color: "#858b96", fontSize: 12, lineHeight: 1.5, margin: "7px auto 16px", maxWidth: 490 }}>Choose a client and period for evidence-backed close support. Answers show the Jaxfor Finance records used; proposed work stays in draft until you review it.</p>
           <div style={{ display: "flex", flexDirection: "column", gap: 7, maxWidth: 520, margin: "0 auto" }}>
             {PROMPTS.map((prompt) => <button key={prompt} type="button" onClick={() => handleSend(prompt)} style={{ textAlign: "left", border: "1px solid #e6e8ef", background: "#fff", borderRadius: 9, padding: "9px 12px", fontSize: 11.5, color: "#515762", cursor: "pointer" }}>{prompt}</button>)}
@@ -352,7 +352,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
       </div>
       <div style={{ flexShrink: 0, padding: compact ? "10px 12px 7px" : "13px 24px 16px", background: "#fff", borderTop: "1px solid #e9e9e9" }}>
         <div style={{ display: "flex", gap: 8, alignItems: "flex-end", maxWidth: 900, margin: "0 auto" }}>
-          <textarea ref={inputRef} aria-label="Message the Jaxfor Finance Assistant" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Jaxfor Finance, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#2f52c4", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
+          <textarea ref={inputRef} aria-label="Message Ria" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Jaxfor Finance, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#2f52c4", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
           <button type="button" onClick={() => void handleSend()} disabled={!input.trim() || loading || contextBusy} aria-label="Send message" style={{ width: 39, height: 39, display: "grid", placeItems: "center", flexShrink: 0, border: 0, borderRadius: 10, background: input.trim() && !loading && !contextBusy ? "#2f52c4" : "#e6e8ee", cursor: input.trim() && !loading && !contextBusy ? "pointer" : "not-allowed" }}><Send size={15} color={input.trim() && !loading && !contextBusy ? "#fff" : "#999"} /></button>
         </div>
         {copyNotice && !draft && <div style={{ textAlign: "center", fontSize: 10, color: "#6e7480", marginTop: 5 }}>{copyNotice}</div>}
