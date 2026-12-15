@@ -14,6 +14,13 @@ REPORT_VOUCHER_FIELDS = (
     "*,AllLedgerEntries.*,LedgerEntries.*,AllInventoryEntries.*"
     ",AllInventoryEntries.AccountingAllocations.*,AllInventoryEntries.BatchAllocations.*"
 )
+DASHBOARD_VOUCHER_FIELDS = (
+    "Date,GUID,MasterID,VoucherTypeName,VoucherNumber,PartyLedgerName,IsCancelled,IsOptional,IsInvoice,"
+    "LedgerEntries.LedgerName,LedgerEntries.Amount,AllLedgerEntries.LedgerName,AllLedgerEntries.Amount,"
+    "AllInventoryEntries.StockItemName,AllInventoryEntries.Amount,"
+    "AllInventoryEntries.AccountingAllocations.LedgerName,AllInventoryEntries.AccountingAllocations.Amount,"
+    "InventoryEntries.StockItemName,InventoryEntries.Amount"
+)
 
 
 def _ledger_nodes(voucher):
@@ -144,8 +151,13 @@ async def tally_report_vouchers(client, start: date, end: date, *, include_inven
             query_start = max(start, datetime.strptime(raw_begin, "%Y%m%d").date())
         except ValueError:
             pass
-    gateway.first = query_start
-    nodes = await gateway._vouchers(query_start, end, REPORT_VOUCHER_FIELDS)
+    return await report_voucher_window(gateway, query_start, end, include_inventory=include_inventory)
+
+
+async def report_voucher_window(gateway, start, end, *, include_inventory=False):
+    """Read and validate a voucher window from an already verified company."""
+    fields = DASHBOARD_VOUCHER_FIELDS if include_inventory else REPORT_VOUCHER_FIELDS
+    nodes = await gateway._vouchers(start, end, fields)
     # Tally's collection FILTER is an optimization, not the final authority for
     # the requested period. Some Tally exports include rows outside the static
     # date variables; enforce the user-selected interval against each voucher

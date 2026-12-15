@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, CalendarDays, Landmark, RefreshCw } from "lucide-react";
 import { Topbar } from "@/components/layout/topbar";
 import { Button } from "@/components/ui/button";
@@ -39,8 +39,8 @@ const dateLabel = (date: string) => dateFormat.format(new Date(`${date}T00:00:00
 
 function defaultPeriod() {
   const now = new Date();
-  const year = now.getFullYear();
-  return { start: `${year}-01-01`, end: `${year}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}` };
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return { start: `${month}-01`, end: `${month}-${String(now.getDate()).padStart(2, "0")}` };
 }
 
 function requireLive<T extends { source: string; client_id: string }>(response: T, client: string) {
@@ -103,19 +103,7 @@ function Trend({ points, legend }: { points: { month: string; values: number[] }
   </>;
 }
 
-function ProfitPanel({ filters }: { filters: Filters }) {
-  const [reading, setReading] = useState<Reading<Profit>>({ loading: false });
-  const load = async () => {
-    setReading({ loading: true });
-    const params = new URLSearchParams({ client_id: filters.client, from_date: filters.start, to_date: filters.end, report_type: "profit_loss" });
-    try {
-      const data = requireLive(await api.get<Profit>(`/api/v1/reports/tally?${params}`), filters.client);
-      if (data.period !== `${filters.start} – ${filters.end}`) throw new Error("Tally returned a different reporting period.");
-      setReading({ loading: false, data });
-    } catch (error) {
-      setReading({ loading: false, error: errorMessage(error) });
-    }
-  };
+function ProfitPanel({ reading, busy, load }: { reading: Reading<Profit>; busy: boolean; load: () => void }) {
   const data = reading.data;
   return <Panel title="Profit and margins" subtitle="Live profit and loss for this period">
     {data ? <>
@@ -126,7 +114,7 @@ function ProfitPanel({ filters }: { filters: Filters }) {
       </dl>
     </> : <>
       {reading.error && <p className={styles.error} role="alert">{reading.error}</p>}
-      <Button variant="outline" size="sm" type="button" disabled={reading.loading} onClick={load}>
+      <Button variant="outline" size="sm" type="button" disabled={busy} onClick={load}>
         {reading.loading ? "Reading Tally…" : "Load profit and margins"}
       </Button>
     </>}
@@ -142,45 +130,81 @@ export default function TradingDashboardPage() {
   const [view, setView] = useState<View>("overview");
   const [activity, setActivity] = useState<Reading<ActivityReport>>({ loading: false });
   const [position, setPosition] = useState<Reading<Position>>({ loading: false });
+  const [profit, setProfit] = useState<Reading<Profit>>({ loading: false });
+  const activeRead = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let active = true;
     getClients().then(rows => {
       if (!active) return;
       setClients(rows);
-      const client = rows.find(row => row.tally_company) ?? rows[0];
-      if (client) {
-        const filters = { client: client.id, ...defaultPeriod() };
-        setDraft(filters);
-        setActivity({ loading: true });
-        setPosition({ loading: true });
-        setApplied(filters);
-      }
+      const connected = rows.filter(row => row.tally_company);
+      setDraft({ client: connected.length === 1 ? connected[0].id : "", ...defaultPeriod() });
     }).catch(error => { if (active) setClientsError(errorMessage(error)); })
       .finally(() => { if (active) setClientsLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; activeRead.current?.abort(); };
   }, []);
 
-  useEffect(() => {
-    if (!applied) return;
-    let active = true;
+  const refreshing = activity.loading || position.loading || profit.loading;
+
+  async function tallyRead<T>(path: string, setReading: (reading: Reading<T>) => void, validate: (data: T) => T) {
+    if (activeRead.current) return;
+    const controller = new AbortController();
+    activeRead.current = controller;
+    setReading({ loading: true });
+    try {
+      const data = validate(await api.get<T>(path, controller.signal));
+      if (!controller.signal.aborted) setReading({ data, loading: false });
+    } catch (error) {
+      if (!controller.signal.aborted) setReading({ error: errorMessage(error), loading: false });
+    } finally {
+      activeRead.current = null;
+    }
+  }
+
+  function updateFilters(next: Filters) {
+    setDraft(next);
+    setApplied(undefined);
+    setActivity({ loading: false });
+    setPosition({ loading: false });
+    setProfit({ loading: false });
+  }
+
+  async function readActivity() {
+    if (refreshing || !draft.client || !draft.start || !draft.end || draft.start > draft.end) return;
+    const { client, start, end } = draft;
+    setApplied(draft);
+    setPosition({ loading: false });
+    setProfit({ loading: false });
+    const period = new URLSearchParams({ client_id: client, from_date: start, to_date: end });
+    await tallyRead<ActivityReport>(`/api/v1/reports/trading-dashboard?${period}`, setActivity, response => {
+      const data = requireLive(response, client);
+      if (data.from_date !== start || data.to_date !== end) throw new Error("Tally returned a different reporting period.");
+      return data;
+    });
+  }
+
+  async function readPosition() {
+    if (refreshing || !applied || !activity.data) return;
+    const { client, end } = applied;
+    const closing = new URLSearchParams({ client_id: client, as_of_date: end });
+    await tallyRead<Position>(`/api/v1/reports/trading-dashboard/position?${closing}`, setPosition, response => {
+      const data = requireLive(response, client);
+      if (data.to_date !== end) throw new Error("Tally returned a different closing date.");
+      return data;
+    });
+  }
+
+  async function readProfit() {
+    if (refreshing || !applied || !activity.data) return;
     const { client, start, end } = applied;
     const period = new URLSearchParams({ client_id: client, from_date: start, to_date: end });
-    const closing = new URLSearchParams({ client_id: client, as_of_date: end });
-    api.get<ActivityReport>(`/api/v1/reports/trading-dashboard?${period}`)
-      .then(response => {
-        const data = requireLive(response, client);
-        if (data.from_date !== start || data.to_date !== end) throw new Error("Tally returned a different reporting period.");
-        if (active) setActivity({ data, loading: false });
-      }).catch(error => { if (active) setActivity({ error: errorMessage(error), loading: false }); });
-    api.get<Position>(`/api/v1/reports/trading-dashboard/position?${closing}`)
-      .then(response => {
-        const data = requireLive(response, client);
-        if (data.to_date !== end) throw new Error("Tally returned a different closing date.");
-        if (active) setPosition({ data, loading: false });
-      }).catch(error => { if (active) setPosition({ error: errorMessage(error), loading: false }); });
-    return () => { active = false; };
-  }, [applied]);
+    await tallyRead<Profit>(`/api/v1/reports/trading-dashboard/profit?${period}`, setProfit, response => {
+      const data = requireLive(response, client);
+      if (data.period !== `${start} – ${end}`) throw new Error("Tally returned a different reporting period.");
+      return data;
+    });
+  }
 
   const trades = activity.data;
   const closing = position.data;
@@ -191,7 +215,6 @@ export default function TradingDashboardPage() {
   const balance = (name: string) => closing?.balances[name];
   const tabTitle = view === "sales" ? "Sales" : "Purchases";
   const side = view === "overview" ? undefined : trades?.[view];
-  const refreshing = activity.loading || position.loading;
 
   return <>
     <Topbar title="Trading dashboards" />
@@ -203,26 +226,23 @@ export default function TradingDashboardPage() {
         </nav>
         <form className={styles.filters} onSubmit={event => {
           event.preventDefault();
-          if (draft.client && draft.start <= draft.end) {
-            setActivity({ loading: true });
-            setPosition({ loading: true });
-            setApplied({ ...draft });
-          }
+          void readActivity();
         }}>
           <div className={styles.companyFilter}><label htmlFor="trading-company">Company</label>
-            <select id="trading-company" required value={draft.client} onChange={event => setDraft({ ...draft, client: event.target.value })}>
+            <select id="trading-company" required disabled={refreshing} value={draft.client} onChange={event => updateFilters({ ...draft, client: event.target.value })}>
             <option value="" disabled>{clientsLoading ? "Loading companies…" : "Select a company"}</option>
             {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
           </div>
-          <label>From<input required type="date" max={draft.end || undefined} value={draft.start} onChange={event => setDraft({ ...draft, start: event.target.value })} /></label>
-          <label>To<input required type="date" min={draft.start || undefined} value={draft.end} onChange={event => setDraft({ ...draft, end: event.target.value })} /></label>
+          <label>From<input required disabled={refreshing} type="date" max={draft.end || undefined} value={draft.start} onChange={event => updateFilters({ ...draft, start: event.target.value })} /></label>
+          <label>To<input required disabled={refreshing} type="date" min={draft.start || undefined} value={draft.end} onChange={event => updateFilters({ ...draft, end: event.target.value })} /></label>
           <Button type="submit" disabled={!draft.client || refreshing}><RefreshCw size={15} /> Read Tally</Button>
         </form>
       </div>
 
       {clientsError && <p className={styles.error} role="alert">{clientsError}</p>}
       {!clientsLoading && !clientsError && !clients.length && <p className={styles.status}>Add a client and connect its Tally company to use Trading Dashboards.</p>}
+      {!applied && clients.length > 0 && <p className={styles.status}>Choose a company and period, then select Read Tally. Start with one month if Tally has been slow.</p>}
       {applied && <section className={styles.banner} aria-label="Dashboard source and period">
         <div><p className={styles.bannerLabel}><Landmark size={16} aria-hidden />{results ? "Live Tally export" : "Tally company"}</p>
           <h2>{company || selectedClient?.name}</h2>
@@ -230,11 +250,16 @@ export default function TradingDashboardPage() {
         </div>
         {latestRead && <div className={styles.sourceStamp}><strong>Read {new Date(latestRead).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</strong><span>Tally base currency</span></div>}
       </section>}
-      {refreshing && <p className={styles.status} role="status">Reading the selected company from Tally…</p>}
+      {refreshing && <p className={styles.status} role="status">{position.loading ? "Reading closing balances from Tally…" : profit.loading ? "Reading profit and loss from Tally…" : "Reading trading activity from Tally…"}</p>}
       {activity.error && <p className={styles.error} role="alert">{activity.error}</p>}
       {position.error && <p className={styles.error} role="alert">{position.error}</p>}
 
       {results && applied && <>
+        {!closing && <div>
+          <Button variant="outline" type="button" size="sm" disabled={refreshing} onClick={readPosition}>
+            {position.loading ? "Reading closing balances…" : "Read closing balances"}
+          </Button>
+        </div>}
         <dl className={styles.metrics}>
           {view === "overview" ? <>
             <Headline label="Sales accounts" amount={trades?.sales.accounts} icon={ArrowUpRight} />
@@ -265,7 +290,7 @@ export default function TradingDashboardPage() {
               <AmountList rows={[{ name: "Current assets", amount: closing.balances["Current Assets"] }, { name: "Current liabilities", amount: closing.balances["Current Liabilities"] }, { name: "Closing inventory", amount: closing.stock }]} />
             </Panel>
           </>}
-          {!refreshing && <ProfitPanel filters={applied} />}
+          <ProfitPanel reading={profit} busy={refreshing} load={readProfit} />
           {closing && <Panel title="Cash and bank" subtitle={`Closing balances as of ${dateLabel(applied.end)}`}>
             <AmountList rows={[{ name: "Cash in hand", amount: closing.balances["Cash-in-Hand"] }, { name: "Bank accounts", amount: closing.balances["Bank Accounts"] }]} />
             {closing.banks.length > 0 && <details className={styles.details}><summary>Bank ledger balances</summary><AmountList rows={closing.banks} /></details>}

@@ -2,13 +2,13 @@
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, tenant_filter
-from app.core.tally_routing import route_tally_xml
+from app.core.tally_routing import dashboard_tally_read, route_tally_xml
 from app.models.client import Client
 from app.models.user import User
 from app.services.tally_report_data import tally_report_vouchers, tally_bill_rows
@@ -34,6 +34,7 @@ router = APIRouter(dependencies=[Depends(_require_report_client)])
 
 @router.get("/trading-dashboard")
 async def get_trading_dashboard(
+    request: Request,
     from_date: date,
     to_date: date,
     client: Client = Depends(_require_report_client),
@@ -41,7 +42,8 @@ async def get_trading_dashboard(
     if from_date > to_date:
         raise HTTPException(422, "Start date must be on or before end date")
     try:
-        activity = await dashboard_activity(client, from_date, to_date)
+        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+            activity = await dashboard_activity(client, from_date, to_date)
     except Exception as exc:
         raise HTTPException(409, f"Tally trading activity is unavailable: {exc}") from exc
     return {**activity, **dashboard_source(client, from_date, to_date)}
@@ -49,14 +51,31 @@ async def get_trading_dashboard(
 
 @router.get("/trading-dashboard/position")
 async def get_trading_dashboard_position(
+    request: Request,
     as_of_date: date,
     client: Client = Depends(_require_report_client),
 ):
     try:
-        position = await dashboard_position(client, as_of_date)
+        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+            position = await dashboard_position(client, as_of_date)
     except Exception as exc:
         raise HTTPException(409, f"Tally closing balances are unavailable: {exc}") from exc
     return {**position, **dashboard_source(client, as_of_date, as_of_date)}
+
+
+@router.get("/trading-dashboard/profit")
+async def get_trading_dashboard_profit(
+    request: Request,
+    from_date: date,
+    to_date: date,
+    client: Client = Depends(_require_report_client),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+            return await get_tally_report(client.id, "profit_loss", str(from_date), str(to_date), db)
+    except (ConnectionError, ValueError) as exc:
+        raise HTTPException(409, f"Tally profit and loss is unavailable: {exc}") from exc
 
 
 # ── Tally XML builders ────────────────────────────────────────────────────────

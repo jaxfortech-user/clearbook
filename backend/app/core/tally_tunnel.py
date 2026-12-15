@@ -96,6 +96,9 @@ class TallyTunnelManager:
 
     # ── Request / response ────────────────────────────────────────────────────
 
+    def has_pending_request(self, connector_id: str) -> bool:
+        return any(key.startswith(f"{connector_id}:") and not future.done() for key, future in self._pending.items())
+
     async def send_and_wait(
         self,
         connector_id: str,

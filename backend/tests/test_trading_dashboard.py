@@ -1,10 +1,13 @@
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 import xml.etree.ElementTree as ET
 
 from app.services.tally_report_data import _voucher_row
-from app.services.trading_dashboard import closing_position, trading_activity
+from app.core.tally_routing import dashboard_tally_read, route_tally_xml
+from app.services.trading_dashboard import closing_position, dashboard_activity, trading_activity
 
 
 def voucher(date_text, kind, party, entries, stock="", invoice=False):
@@ -58,3 +61,34 @@ class TradingDashboardTests(unittest.TestCase):
         self.assertEqual(result["balances"]["Current Liabilities"], 40)
         self.assertEqual(result["balances"]["Sundry Debtors"], -15)
         self.assertEqual(result["balances"]["Sundry Creditors"], 40)
+
+
+class DashboardReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vouchers_use_month_windows_and_stop_after_first_failed_window(self):
+        client = SimpleNamespace(tally_company="Sample", tally_setup={"company_guid": "verified"})
+        with patch("app.services.trading_dashboard.TallyGateway.object", AsyncMock(return_value=ET.fromstring("<COMPANY><GUID>verified</GUID></COMPANY>"))), \
+             patch("app.services.trading_dashboard.ledger_chart", AsyncMock(return_value=[])), \
+             patch("app.services.trading_dashboard.report_voucher_window", AsyncMock(side_effect=[[], TimeoutError("Slow Tally")])) as window:
+            with self.assertRaises(TimeoutError):
+                await dashboard_activity(client, date(2026, 7, 10), date(2026, 9, 8))
+        self.assertEqual([call.args[1:] for call in window.call_args_list], [
+            (date(2026, 7, 10), date(2026, 7, 31)),
+            (date(2026, 8, 1), date(2026, 8, 31)),
+        ])
+
+    async def test_dashboard_rejects_another_company_on_same_connector_and_does_not_retry(self):
+        client = SimpleNamespace(id="a", tally_company="First", tally_direct_mode=False)
+        other = SimpleNamespace(id="b", tally_company="Second", tally_direct_mode=False)
+        connector = SimpleNamespace(id="shared-pc", name="Tally PC")
+        with patch("app.core.tally_routing._connector_for_client", AsyncMock(return_value=connector)), \
+             patch("app.core.tally_routing.tunnel_manager.is_connected", return_value=True), \
+             patch("app.core.tally_routing.tunnel_manager.tally_alive", return_value=True), \
+             patch("app.core.tally_routing.tunnel_manager.send_and_wait", AsyncMock(side_effect=TimeoutError("Slow Tally"))) as send:
+            async with dashboard_tally_read(client):
+                with self.assertRaisesRegex(ConnectionError, "already reading"):
+                    async with dashboard_tally_read(other):
+                        self.fail("The second dashboard was admitted")
+                with self.assertRaises(TimeoutError):
+                    await route_tally_xml(client, "<TALLYREQUEST>Export</TALLYREQUEST>")
+            async with dashboard_tally_read(other):
+                send.assert_awaited_once()

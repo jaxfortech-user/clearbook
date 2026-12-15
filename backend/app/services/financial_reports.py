@@ -93,6 +93,11 @@ async def cash_flow_ledger_chart(client):
     if not guid or guid != (client.tally_setup or {}).get("company_guid"):
         raise ValueError("The selected Tally company identity is not verified")
 
+    return await ledger_chart(gateway)
+
+
+async def ledger_chart(gateway):
+    """Read account groups using an already verified company gateway."""
     group_nodes = await gateway.collection("CashFlowGroups", "Group", ["Name", "Parent"])
     groups = {
         (node.get("NAME") or txt(node, "NAME")): txt(node, "PARENT")

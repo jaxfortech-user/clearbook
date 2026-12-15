@@ -1,10 +1,12 @@
 """Aggregate company-verified, read-only Tally exports for the trading dashboards."""
 from collections import defaultdict
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from app.services.financial_reports import cash_flow_ledger_chart, snapshot
-from app.services.tally_report_data import tally_report_vouchers
+from app.services.financial_reports import ledger_chart, snapshot
+from app.services.linked_tally import TallyGateway, txt
+from app.services.tally_report_data import report_voucher_window
 
 ZERO = Decimal(0)
 SIDES = {"sales": ("Sales Accounts", -1), "purchases": ("Purchase Accounts", 1)}
@@ -106,9 +108,21 @@ def trading_activity(vouchers, ledgers, start, end):
 
 
 async def dashboard_activity(client, start, end):
-    ledger_chart = await cash_flow_ledger_chart(client)
-    vouchers = await tally_report_vouchers(client, start, end, include_inventory=True)
-    return trading_activity(vouchers, ledger_chart, start, end)
+    gateway = TallyGateway(client, client.tally_company, start, end)
+    company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+    guid = txt(company, "GUID")
+    if not guid or guid != (client.tally_setup or {}).get("company_guid"):
+        raise ValueError("The selected Tally company identity is not verified")
+    ledgers = await ledger_chart(gateway)
+    vouchers = []
+    window_start = start
+    while window_start <= end:
+        window_end = min(end, window_start.replace(day=monthrange(window_start.year, window_start.month)[1]))
+        vouchers.extend(await report_voucher_window(gateway, window_start, window_end, include_inventory=True))
+        if window_end == end:
+            break
+        window_start = window_end + timedelta(days=1)
+    return trading_activity(vouchers, ledgers, start, end)
 
 
 def closing_position(data):
