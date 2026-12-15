@@ -38,7 +38,7 @@ function LoginForm() {
       <div className="login-content">
         <div className="login-brand">
           <span className="brand-mark"><BookOpen size={21} aria-hidden /></span>
-          <span>Clearbook</span>
+          <span>Jaxfor Finance<small>Financial Intelligence Platform</small></span>
         </div>
         <section className="login-card" aria-labelledby="sign-in-heading">
           <h1 id="sign-in-heading">Sign in</h1>

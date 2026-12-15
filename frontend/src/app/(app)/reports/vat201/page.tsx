@@ -86,7 +86,7 @@ export default function Vat201Page() {
     <div className={finance.page}>
       <Topbar
         title="VAT Form 201"
-        subtitle="Live Tally values · Clearbook stores reviewed box classifications"
+        subtitle="Live Tally values · Jaxfor Finance stores reviewed box classifications"
         actions={
           <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
             <RefreshCw size={12} /> Refresh

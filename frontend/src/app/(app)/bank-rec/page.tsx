@@ -47,7 +47,7 @@ export default function BankRecPage() {
     if (!rec || !canDeleteRec) return;
     const period = history.find(row => row.id === rec.id);
     const confirmed = window.confirm(
-      `Delete the unfinished statement "${rec.filename}"${period ? ` for ${period.period_start} to ${period.period_end}` : ""}? This permanently removes its imported statement lines and matches from Clearbook. It does not change Tally vouchers or the source PDF.`
+      `Delete the unfinished statement "${rec.filename}"${period ? ` for ${period.period_start} to ${period.period_end}` : ""}? This permanently removes its imported statement lines and matches from Jaxfor Finance. It does not change Tally vouchers or the source PDF.`
     );
     if (!confirmed) return;
     setUploading(true);
@@ -120,7 +120,7 @@ export default function BankRecPage() {
       <Topbar title="Bank Reconciliation" subtitle="Upload statement · match transactions" />
       <div className={finance.workspace}>
         <div className={finance.notice} role="note">
-          Matching here reconciles the statement in Clearbook. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
+          Matching here reconciles the statement in Jaxfor Finance. Tally bank clearance dates and native reconciliation require a separate check in Tally. Resolve charges, split settlements and timing differences before completing this reconciliation.
         </div>
 
         {/* Upload card */}
@@ -177,7 +177,7 @@ export default function BankRecPage() {
           </div>
 
           {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
-        {rec && <div className={`${finance.notice} ${finance.reconcileActions}`}>Clearbook reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Clearbook reconciliation"}</Button></div>}
+        {rec && <div className={`${finance.notice} ${finance.reconcileActions}`}>Jaxfor Finance reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Jaxfor Finance reconciliation"}</Button></div>}
 
         {uploadError && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px", fontSize: "12.5px", color: "#dc2626" }}>

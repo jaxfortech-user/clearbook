@@ -278,7 +278,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
     <div style={{ padding: compact ? "12px 14px" : "0 28px", minHeight: compact ? 56 : 64, display: "flex", alignItems: "center", gap: 10, background: "#fff", borderBottom: "1px solid #e3e8f2", flexShrink: 0 }}>
       <div style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "#eaf0fb" }}><Sparkles size={15} color="#2f52c4" /></div>
       <div style={{ minWidth: 100, flex: 1 }}>
-        <div style={{ fontWeight: 700, fontSize: 13.5, color: "#111" }}>Clearbook Assistant</div>
+        <div style={{ fontWeight: 700, fontSize: 13.5, color: "#111" }}>Jaxfor Finance Assistant</div>
         <div style={{ fontSize: 10.5, color: "#8a8f99", marginTop: 2 }}>{selectedClient?.name || "Choose client context"}{selectedPeriod ? ` · ${selectedPeriod.label || selectedPeriod.period_start}` : ""}</div>
       </div>
       <select aria-label="Conversation history" value={conversationId} onChange={(e) => chooseConversation(e.target.value)} style={{ maxWidth: compact ? 130 : 240, minWidth: 82, border: "1px solid #e5e7eb", borderRadius: 8, padding: "7px 8px", color: "#50555e", background: "#fff", fontSize: 11 }}>
@@ -296,7 +296,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
       <div style={{ padding: compact ? "10px 12px" : "10px 28px", background: "#fff", borderBottom: "1px solid #f0f0f0", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
         <label style={{ fontSize: 10, color: "#89909b", fontWeight: 700 }}>CLIENT</label>
         <select aria-label="Selected client" value={clientId} onChange={(e) => { setClientId(e.target.value); setPeriodId(""); beginNewConversation(); }} style={{ width: compact ? "100%" : 250, maxWidth: "100%", border: "1px solid #e2e4ea", borderRadius: 8, padding: "8px 10px", background: "#fff", color: "#30343b", fontSize: 12 }}>
-          <option value="">General Clearbook help</option>
+          <option value="">General Jaxfor Finance help</option>
           {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
         </select>
         <label style={{ fontSize: 10, color: "#89909b", fontWeight: 700 }}>PERIOD</label>
@@ -307,12 +307,12 @@ export function AssistantChat({ compact = false, onClose }: Props) {
         {selectedClient && <span style={{ fontSize: 10, color: "#9297a1" }}>Answers use only records you can access for this client.</span>}
         <label htmlFor="assistant-screen" style={{ fontSize: 10, color: "#89909b", fontWeight: 700 }}>SCREEN</label>
         <select id="assistant-screen" aria-label="Screen you want help with" value={screenContext} onChange={(e) => { setScreenContext(e.target.value as AssistantScreen); beginNewConversation(); }} style={{ width: compact ? "100%" : 220, maxWidth: "100%", border: "1px solid #e2e4ea", borderRadius: 8, padding: "8px 10px", background: "#fff", color: "#30343b", fontSize: 12 }}>
-          <option value="auto">Use current Clearbook screen</option>
+          <option value="auto">Use current Jaxfor Finance screen</option>
           <option value="tally_gateway">Tally: Gateway</option>
           <option value="tally_ledger_create">Tally: Create a ledger</option>
           <option value="tally_ledger_report">Tally: Ledger report</option>
           <option value="tally_voucher">Tally: Voucher entry</option>
-          <option value="tally_connector">Clearbook: Tally connection</option>
+          <option value="tally_connector">Jaxfor Finance: Tally connection</option>
         </select>
       </div>
       <div style={{ flex: 1, overflowY: "auto", padding: compact ? 12 : "22px max(24px, calc((100% - 850px)/2))", display: "flex", flexDirection: "column", gap: 14 }}>
@@ -332,7 +332,7 @@ export function AssistantChat({ compact = false, onClose }: Props) {
         {!messages.length && !contextBusy && <div style={{ maxWidth: 650, width: "100%", margin: "auto", textAlign: "center", padding: compact ? "12px 0" : "40px 0" }}>
           <div style={{ width: 48, height: 48, borderRadius: 15, background: "#eaf0fb", display: "grid", placeItems: "center", margin: "0 auto 14px" }}><Bot size={23} color="#2f52c4" /></div>
           <div style={{ fontWeight: 700, fontSize: compact ? 14 : 17, color: "#17191d" }}>What should we work through?</div>
-          <p style={{ color: "#858b96", fontSize: 12, lineHeight: 1.5, margin: "7px auto 16px", maxWidth: 490 }}>Choose a client and period for evidence-backed close support. Answers show the Clearbook records used; proposed work stays in draft until you review it.</p>
+          <p style={{ color: "#858b96", fontSize: 12, lineHeight: 1.5, margin: "7px auto 16px", maxWidth: 490 }}>Choose a client and period for evidence-backed close support. Answers show the Jaxfor Finance records used; proposed work stays in draft until you review it.</p>
           <div style={{ display: "flex", flexDirection: "column", gap: 7, maxWidth: 520, margin: "0 auto" }}>
             {PROMPTS.map((prompt) => <button key={prompt} type="button" onClick={() => handleSend(prompt)} style={{ textAlign: "left", border: "1px solid #e6e8ef", background: "#fff", borderRadius: 9, padding: "9px 12px", fontSize: 11.5, color: "#515762", cursor: "pointer" }}>{prompt}</button>)}
           </div>
@@ -345,18 +345,18 @@ export function AssistantChat({ compact = false, onClose }: Props) {
             {message.role === "assistant" && !!message.actions?.length && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 6 }}>{message.actions.map((action) => <button key={action.id} type="button" onClick={() => performAction(action)} style={{ border: "1px solid #dce1ff", borderRadius: 8, padding: "7px 9px", background: "#f6f7ff", color: "#485bd7", fontSize: 10.5, fontWeight: 650, cursor: "pointer" }}>{action.label}</button>)}</div>}
           </div>
         </div>)}
-        {loading && <div style={{ padding: "10px 13px", background: "#fff", border: "1px solid #e9eaf0", borderRadius: 10, color: "#7b8190", fontSize: 12, alignSelf: "flex-start" }}>Checking the selected Clearbook records…</div>}
+        {loading && <div style={{ padding: "10px 13px", background: "#fff", border: "1px solid #e9eaf0", borderRadius: 10, color: "#7b8190", fontSize: 12, alignSelf: "flex-start" }}>Checking the selected Jaxfor Finance records…</div>}
         {error && <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, background: "#fff5f5", color: "#bd3434", border: "1px solid #f2cccc", padding: "9px 11px", borderRadius: 8, fontSize: 11 }}><AlertCircle size={14} />{error}</div>}
         {draft && <div style={{ border: "1px solid #cfd5ff", borderRadius: 10, background: "#fff", padding: 12 }}><div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12, color: "#303545" }}><FileText size={14} color="#2f52c4" /> Draft for your review</div><textarea aria-label="Draft client request" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} style={{ width: "100%", marginTop: 8, border: "1px solid #e2e4ea", borderRadius: 8, padding: 9, font: "inherit", fontSize: 11, lineHeight: 1.5, resize: "vertical" }} /><button type="button" onClick={copyDraft} style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 6, border: 0, borderRadius: 7, padding: "7px 10px", background: "#2f52c4", color: "white", cursor: "pointer", fontSize: 11 }}><Copy size={12} />Copy draft</button>{copyNotice && <div style={{ marginTop: 7, fontSize: 10.5, color: "#737a89" }}>{copyNotice}</div>}</div>}
         <div ref={bottomRef} />
       </div>
       <div style={{ flexShrink: 0, padding: compact ? "10px 12px 7px" : "13px 24px 16px", background: "#fff", borderTop: "1px solid #e9e9e9" }}>
         <div style={{ display: "flex", gap: 8, alignItems: "flex-end", maxWidth: 900, margin: "0 auto" }}>
-          <textarea ref={inputRef} aria-label="Message the Clearbook Assistant" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Clearbook, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#2f52c4", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
+          <textarea ref={inputRef} aria-label="Message the Jaxfor Finance Assistant" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }} placeholder={selectedClient ? `Ask about ${selectedClient.name}…` : "Ask about Jaxfor Finance, Tally, VAT, or accounting…"} rows={1} style={{ flex: 1, minHeight: 39, maxHeight: 110, resize: "vertical", border: "1px solid #e1e3e9", borderRadius: 10, padding: "10px 12px", outlineColor: "#2f52c4", font: "inherit", fontSize: 12, lineHeight: 1.5 }} />
           <button type="button" onClick={() => void handleSend()} disabled={!input.trim() || loading || contextBusy} aria-label="Send message" style={{ width: 39, height: 39, display: "grid", placeItems: "center", flexShrink: 0, border: 0, borderRadius: 10, background: input.trim() && !loading && !contextBusy ? "#2f52c4" : "#e6e8ee", cursor: input.trim() && !loading && !contextBusy ? "pointer" : "not-allowed" }}><Send size={15} color={input.trim() && !loading && !contextBusy ? "#fff" : "#999"} /></button>
         </div>
         {copyNotice && !draft && <div style={{ textAlign: "center", fontSize: 10, color: "#6e7480", marginTop: 5 }}>{copyNotice}</div>}
-        <div style={{ textAlign: "center", fontSize: 9.5, color: "#a0a5ad", marginTop: 6 }}>Clearbook evidence is shown with answers. Review work before saving; approvals, Tally posting, and filing remain separate.</div>
+        <div style={{ textAlign: "center", fontSize: 9.5, color: "#a0a5ad", marginTop: 6 }}>Jaxfor Finance evidence is shown with answers. Review work before saving; approvals, Tally posting, and filing remain separate.</div>
       </div>
     </div>
   );

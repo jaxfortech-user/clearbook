@@ -50,7 +50,7 @@ export default function VoucherRegisterPage() {
 
   return (
     <div className={finance.page}>
-      <Topbar title="Voucher Register" subtitle="Live Tally vouchers · Clearbook approval status is not included"
+      <Topbar title="Voucher Register" subtitle="Live Tally vouchers · Jaxfor Finance approval status is not included"
         actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
       <div className={finance.workspace}>
         <div className={finance.filters}>

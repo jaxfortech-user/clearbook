@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Clearbook — CA Practice Platform",
+  title: "Jaxfor Finance — Financial Intelligence Platform",
   description: "AI-powered CA Practice Management & Tax Automation for UAE",
 };
 

@@ -13,13 +13,13 @@ export function MissingVoucherLedgers({ plan, voucherId, disabled, onCreated }: 
   useEffect(() => { setApproved(false); }, [signature]);
   if (automatic.length) return <div role="status" style={{ marginTop: 14, padding: 16, border: "1px solid #c7d2fe", borderRadius: 8 }}>
     <h3>Invoice ledgers prepared for automatic setup</h3>
-    <p>When a CA admin posts this approved invoice, Clearbook will create and verify these missing ledgers in <strong>{plan?.tally_inventory?.company}</strong> before posting:</p>
+    <p>When a CA admin posts this approved invoice, Jaxfor Finance will create and verify these missing ledgers in <strong>{plan?.tally_inventory?.company}</strong> before posting:</p>
     <ul>{automatic.map((item: any) => <li key={item.name}><strong>{item.name}</strong> — {item.group}</li>)}</ul>
   </div>;
   if (!items.length) return message ? <p role="status">{message}</p> : null;
   return <div style={{ marginTop: 14, padding: 16, border: "1px solid #c7d2fe", borderRadius: 8 }}>
     <h3>Missing invoice ledgers</h3>
-    <p>Clearbook can create these ledgers in <strong>{plan?.tally_inventory?.company}</strong> and verify them. The invoice stays unposted.</p>
+    <p>Jaxfor Finance can create these ledgers in <strong>{plan?.tally_inventory?.company}</strong> and verify them. The invoice stays unposted.</p>
     <ul>{items.map((item: any) => <li key={item.name}><strong>{item.name}</strong> — {item.group}</li>)}</ul>
     <label><input type="checkbox" checked={approved} disabled={disabled || busy} onChange={e => setApproved(e.target.checked)} /> I reviewed these ledger names and groups and approve their creation in this company.</label>
     <p><button type="button" disabled={!approved || disabled || busy || !plan?.tally_inventory?.company_guid} onClick={async () => {

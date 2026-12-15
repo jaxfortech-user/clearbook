@@ -216,7 +216,7 @@ export default function ConnectorsPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
-      <Topbar title="Tally PCs" subtitle="Manage the computers that connect Clearbook to Tally."
+      <Topbar title="Tally PCs" subtitle="Manage the computers that connect Jaxfor Finance to Tally."
         actions={<a href={EXE_URL} download style={{ ...btn(true), textDecoration: "none" }}>
           <Download size={14} /> Download connector
         </a>}

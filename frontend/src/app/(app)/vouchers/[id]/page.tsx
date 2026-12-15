@@ -248,7 +248,7 @@ function VoucherDetailPage() {
   }
 
   async function markCancelledInTally() {
-    if (!window.confirm(voucher?.tally_linked_posting ? "Cancel every created linked note and the invoice in Tally first. Clearbook will verify their cancellation before allowing a replacement. Continue?" : "Only continue after you have cancelled this voucher in Tally. Mark it cancelled in Clearbook?")) return;
+    if (!window.confirm(voucher?.tally_linked_posting ? "Cancel every created linked note and the invoice in Tally first. Jaxfor Finance will verify their cancellation before allowing a replacement. Continue?" : "Only continue after you have cancelled this voucher in Tally. Mark it cancelled in Jaxfor Finance?")) return;
     setMarking(true);
     setMarkError("");
     try {
@@ -297,7 +297,7 @@ function VoucherDetailPage() {
 
   async function handlePostToTally(repost: boolean = false, retryAsNew: boolean = false) {
     if (!voucher) return;
-    if (retryAsNew && !window.confirm(`Before continuing, confirm you checked Tally company "${voucher.tally_company || clients.find((c: any) => c.id === voucher.client_id)?.tally_company || "the saved company"}" in Day Book for ${voucher.date || voucher.voucher_date}, and no voucher with reference ${voucher.reference_number || "shown on this voucher"} exists. Clearbook will run its own duplicate checks; if either check finds a possible match, it will stop. Continue with a new posting only if the Day Book search was empty.`)) return;
+    if (retryAsNew && !window.confirm(`Before continuing, confirm you checked Tally company "${voucher.tally_company || clients.find((c: any) => c.id === voucher.client_id)?.tally_company || "the saved company"}" in Day Book for ${voucher.date || voucher.voucher_date}, and no voucher with reference ${voucher.reference_number || "shown on this voucher"} exists. Jaxfor Finance will run its own duplicate checks; if either check finds a possible match, it will stop. Continue with a new posting only if the Day Book search was empty.`)) return;
     if (repost && !window.confirm(voucher.logistics_mode === "linked_notes" ? "Recovery checks the existing notes and invoice, then continues missing steps. Keep the same invoice; review any stock or mapping mismatch before retrying. Continue?" : "Re-post will update the voucher already in Tally. Continue?")) return;
 
     // Use the client's saved Tally config (from the client record)
@@ -344,7 +344,7 @@ function VoucherDetailPage() {
             setVoucher((prev: any) => ({ ...prev, status: "synced_to_tally", tally_verified_at: new Date().toISOString() }));
           } else {
             setVoucher((prev: any) => ({ ...prev, status: "verification_failed", tally_verified_at: null }));
-            setPostError("Tally may have accepted the voucher, but Clearbook could not verify it by read-back. Reconcile in Tally and retry the existing posting; do not create another voucher.");
+            setPostError("Tally may have accepted the voucher, but Jaxfor Finance could not verify it by read-back. Reconcile in Tally and retry the existing posting; do not create another voucher.");
           }
         }
       } else {

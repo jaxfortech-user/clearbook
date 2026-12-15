@@ -189,7 +189,7 @@ function ClientDetailInner() {
       if (updated.masters) {
         const m = updated.masters;
         if (m.error) setMastersResult({ ok: false, message: `Masters sync failed: ${m.error}` });
-        else if (m.tally_connected === false) setMastersResult({ ok: true, message: `${m.db_seeded ?? 0} ledgers saved to Clearbook. Connect TallyPrime connector to sync with Tally.` });
+        else if (m.tally_connected === false) setMastersResult({ ok: true, message: `${m.db_seeded ?? 0} ledgers saved to Jaxfor Finance. Connect TallyPrime connector to sync with Tally.` });
         else if (m.errors?.length) setMastersResult({ ok: false, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist. ${m.errors.length} failed: ${m.errors.slice(0, 3).join("; ")}` });
         else setMastersResult({ ok: true, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist in Tally` });
       }
@@ -252,10 +252,10 @@ function ClientDetailInner() {
       if (!res.ok) throw new Error(data.detail || "Push failed")
       let msg: string
       if (!data.tally_connected) {
-        msg = `${data.db_seeded} ledgers saved to Clearbook. Connect TallyPrime connector to sync with Tally.`
+        msg = `${data.db_seeded} ledgers saved to Jaxfor Finance. Connect TallyPrime connector to sync with Tally.`
       } else {
         msg = `${data.created} created, ${data.already_exists} already exist in Tally`
-        if (data.db_seeded > 0) msg += ` (+${data.db_seeded} in Clearbook)`
+        if (data.db_seeded > 0) msg += ` (+${data.db_seeded} in Jaxfor Finance)`
         if (data.errors?.length) {
           msg += `. ${data.errors.length} failed: ${data.errors.slice(0, 3).join("; ")}`
           setMastersResult({ ok: false, message: msg })

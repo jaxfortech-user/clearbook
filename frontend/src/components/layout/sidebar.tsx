@@ -129,14 +129,14 @@ export function Sidebar() {
           onClick={() => mobileOpen ? closeNavigation() : setMobileOpen(true)}>
           {mobileOpen ? <X size={20} /> : <Menu size={20} />}
         </button>
-        <span>Clearbook</span>
+        <span>Jaxfor Finance</span>
       </div>
       {mobileOpen && <button type="button" className="navigation-backdrop" tabIndex={-1}
         aria-label="Close navigation" onClick={closeNavigation} />}
       <aside id="app-sidebar" className="app-sidebar" data-open={mobileOpen}>
         <Link className="sidebar-brand" href="/dashboard" onClick={closeNavigation}>
           <span className="brand-mark"><BookOpen size={21} strokeWidth={2} aria-hidden /></span>
-          <span><strong>Clearbook</strong><small>CA Practice Platform</small></span>
+          <span><strong>Jaxfor Finance</strong><small>Financial Intelligence Platform</small></span>
         </Link>
         <nav aria-label="Workspace navigation" className="sidebar-nav">
           <div className="sidebar-group">

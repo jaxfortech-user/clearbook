@@ -100,7 +100,7 @@ export default function TenantsPage() {
         <div className={styles.headerInner}>
           <div className={styles.brand}>
             <span className="brand-mark"><BookOpen size={21} aria-hidden /></span>
-            <div><strong>Clearbook</strong><span>Super Admin</span></div>
+            <div><strong>Jaxfor Finance</strong><span>Super Admin</span></div>
           </div>
           <button className={styles.signOut} type="button" onClick={handleLogout}>
             <LogOut size={16} aria-hidden /> Sign out
@@ -112,7 +112,7 @@ export default function TenantsPage() {
         <div className={styles.heading}>
           <div>
             <h1>CA Firms</h1>
-            <p>Manage firms, plans, and access to Clearbook.</p>
+            <p>Manage firms, plans, and access to Jaxfor Finance.</p>
           </div>
           <Button type="button" onClick={openForm}><Plus aria-hidden /> Add CA firm</Button>
         </div>

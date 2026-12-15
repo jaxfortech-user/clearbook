@@ -107,7 +107,7 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
             }); }}><option value="">Choose an equivalent item…</option>{catalog.stock_items.map((master: any) => <option key={master.name} value={master.name}>{master.name} · {master.unit}</option>)}</select>
           </label>}
         </li>)}</ul>
-        <p className={styles.hint}>You can also confirm item matches on an invoice. Clearbook remembers those matches for this company. Set opening stock in Opening balances and migration.</p>
+        <p className={styles.hint}>You can also confirm item matches on an invoice. Jaxfor Finance remembers those matches for this company. Set opening stock in Opening balances and migration.</p>
         <div className={styles.inventoryActions}>
         <a className={buttonVariants({ variant: "secondary" })} download="inventory-items.csv" href="data:text/csv;charset=utf-8,name%2Cunit%2Cparent_group%2Cbatchwise%2Cdecimal_places%0A"><Download />Download item-list template</a>
         <Button variant="outline" className="my-2 h-auto min-h-10 max-w-full whitespace-normal py-2.5" type="button" disabled={busy} onClick={addMissing}><ListPlus />Prepare missing items from documents</Button>

@@ -16,7 +16,7 @@ export function VoucherPartyGroupReview({ plan, voucherId, disabled, onVerified 
     <h3>Review customer or supplier group</h3>
     <p><strong>{proposal.name}</strong> in <strong>{proposal.company}</strong></p>
     <p>Current group: <strong>{proposal.old_group}</strong><br />Proposed group: <strong>{proposal.new_group}</strong><br />Invoice TRN: {proposal.trn}</p>
-    <p>Clearbook will apply this correction and fill any blank party details from the invoice. Existing opening balances and bill allocations will be checked for changes. The invoice stays unposted.</p>
+    <p>Jaxfor Finance will apply this correction and fill any blank party details from the invoice. Existing opening balances and bill allocations will be checked for changes. The invoice stays unposted.</p>
     <p><a href={`/documents/${proposal.source_document_id}`} target="_blank" rel="noopener noreferrer">Review source invoice</a></p>
     {!canReview && <p>A CA admin must review and apply this correction.</p>}
     <label><input type="checkbox" checked={reviewed} disabled={disabled || busy || !canReview} onChange={event => setReviewed(event.target.checked)} /> I reviewed this party and approve the proposed group correction.</label>
