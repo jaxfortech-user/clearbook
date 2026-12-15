@@ -56,7 +56,7 @@ def _ledger_nodes(voucher):
     return result
 
 
-def _voucher_row(node):
+def _voucher_row(node, include_inventory=False):
     raw_date = txt(node, "DATE")
     try:
         voucher_date = datetime.strptime(raw_date, "%Y%m%d").date()
@@ -72,7 +72,7 @@ def _voucher_row(node):
     voucher_type=txt(node,"VOUCHERTYPENAME").casefold()
     if voucher_type in {"sales", "sales invoice", "purchase", "purchase invoice", "credit note", "debit note"} and not party_amount:
         raise ValueError("Tally did not return the party ledger amount for an invoice voucher")
-    return {
+    row = {
         "id": txt(node, "GUID") or txt(node, "MASTERID") or txt(node, "VOUCHERNUMBER"),
         "date": voucher_date,
         "type": txt(node, "VOUCHERTYPENAME"),
@@ -92,6 +92,14 @@ def _voucher_row(node):
         "tax_signed": sum((entry["signed"] for entry in entries
                            if "vat" in entry["ledger_name"].casefold()), Decimal(0)),
     }
+    if include_inventory:
+        row["is_invoice"] = txt(node, "ISINVOICE").casefold() == "yes"
+        lines = node.findall("ALLINVENTORYENTRIES.LIST") or node.findall("INVENTORYENTRIES.LIST")
+        row["inventory_lines"] = [
+            {"name": txt(line, "STOCKITEMNAME"), "amount": num(line.findtext("AMOUNT"))}
+            for line in lines if txt(line, "STOCKITEMNAME") and line.findtext("AMOUNT", "").strip()
+        ]
+    return row
 
 
 def tally_control_movements(vouchers, input_ledger: str, output_ledger: str) -> dict[str, Decimal]:
@@ -119,7 +127,7 @@ def tally_control_movements(vouchers, input_ledger: str, output_ledger: str) -> 
     return movements
 
 
-async def tally_report_vouchers(client, start: date, end: date) -> list[dict]:
+async def tally_report_vouchers(client, start: date, end: date, *, include_inventory=False) -> list[dict]:
     """Export active voucher rows from Tally for the selected period."""
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection before loading reports")
@@ -144,7 +152,7 @@ async def tally_report_vouchers(client, start: date, end: date) -> list[dict]:
     # date before any report consumes the data.
     rows = [
         row for node in nodes if active(node)
-        for row in [_voucher_row(node)]
+        for row in [_voucher_row(node, include_inventory=include_inventory)]
         if start <= row["date"] <= end
     ]
     return sorted(rows, key=lambda row: (row["date"], row["number"], row["id"]))

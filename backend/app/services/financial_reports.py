@@ -19,6 +19,14 @@ ROOTS = {
 }
 
 
+def group_ancestry(parent, groups):
+    ancestry = set()
+    while parent and parent not in ancestry:
+        ancestry.add(parent)
+        parent = groups.get(parent)
+    return ancestry
+
+
 async def dated_collection(gateway, label, kind, fields):
     xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
         f'<TYPE>Collection</TYPE><ID>CB{label}</ID></HEADER><BODY><DESC><STATICVARIABLES>'
@@ -110,13 +118,11 @@ async def cash_flow_ledger_chart(client):
             # Match snapshot behavior: omit accounts whose group ancestry cannot
             # be classified; a voucher using one will be reported as an exception.
             continue
-        ancestry, current = set(), parent
-        while current and current not in ancestry:
-            ancestry.add(current)
-            current = groups.get(current)
+        ancestry = group_ancestry(parent, groups)
         ledgers.append({
             "name": name,
             "parent": parent,
+            "groups": ancestry,
             "category": resolved,
             "cash_account": bool(ancestry & {"Bank Accounts", "Cash-in-Hand", "Bank OD A/c", "Bank OCC A/c"}),
             "investing_account": bool(ancestry & {"Fixed Assets", "Investments"}),
@@ -150,12 +156,9 @@ async def snapshot(client, as_of):
             except ValueError:
                 if balance: raise
                 continue
-            ancestry, current = set(), parent
-            while current and current not in ancestry:
-                ancestry.add(current)
-                current = groups.get(current)
+            ancestry = group_ancestry(parent, groups)
             ledgers.append({"name": node.get("NAME") or txt(node,"NAME"), "parent": parent,
-                "category": resolved, "balance": balance,
+                "category": resolved, "balance": balance, "groups": ancestry,
                 "bank_account": bool(ancestry & {"Bank Accounts","Bank OD A/c","Bank OCC A/c"}),
                 "cash_account": bool(ancestry & {"Bank Accounts","Cash-in-Hand","Bank OD A/c","Bank OCC A/c"}),
                 "investing_account": bool(ancestry & {"Fixed Assets","Investments"})})

@@ -12,6 +12,7 @@ from app.core.tally_routing import route_tally_xml
 from app.models.client import Client
 from app.models.user import User
 from app.services.tally_report_data import tally_report_vouchers, tally_bill_rows
+from app.services.trading_dashboard import dashboard_activity, dashboard_position, dashboard_source
 
 async def _require_report_client(
     client_id: str = Query(...),
@@ -29,6 +30,33 @@ async def _require_report_client(
 
 
 router = APIRouter(dependencies=[Depends(_require_report_client)])
+
+
+@router.get("/trading-dashboard")
+async def get_trading_dashboard(
+    from_date: date,
+    to_date: date,
+    client: Client = Depends(_require_report_client),
+):
+    if from_date > to_date:
+        raise HTTPException(422, "Start date must be on or before end date")
+    try:
+        activity = await dashboard_activity(client, from_date, to_date)
+    except Exception as exc:
+        raise HTTPException(409, f"Tally trading activity is unavailable: {exc}") from exc
+    return {**activity, **dashboard_source(client, from_date, to_date)}
+
+
+@router.get("/trading-dashboard/position")
+async def get_trading_dashboard_position(
+    as_of_date: date,
+    client: Client = Depends(_require_report_client),
+):
+    try:
+        position = await dashboard_position(client, as_of_date)
+    except Exception as exc:
+        raise HTTPException(409, f"Tally closing balances are unavailable: {exc}") from exc
+    return {**position, **dashboard_source(client, as_of_date, as_of_date)}
 
 
 # ── Tally XML builders ────────────────────────────────────────────────────────
