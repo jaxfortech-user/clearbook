@@ -1,0 +1,37 @@
+.panel {
+  min-width: 0; overflow: hidden; background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+}
+.sectionHeader { padding: 14px var(--detail-inset, 20px); background: var(--sidebar-navy); color: white; }
+.sectionHeader h2 { display: flex; align-items: center; gap: 10px; font-size: 1rem; font-weight: 650; }
+.sectionHeader svg { color: var(--brand-gold); flex-shrink: 0; }
+.body { padding: var(--detail-inset, 20px); }
+.intro { margin-bottom: 16px; color: var(--color-text-muted); }
+.address { grid-column: 1 / -1; font-weight: 600; color: var(--color-text-secondary); }
+
+.subheading { margin-block: 20px 10px; }
+.subheading h3 { color: var(--sidebar-navy); font-weight: 650; }
+.movementHeading { padding-top: 16px; border-top: 1px solid var(--color-border); }
+.movementHeading > p { margin-block: 5px 10px; color: var(--color-text-muted); }
+.noteFields, .allocation { display: grid; gap: 12px; }
+.noteFields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); margin-top: 14px; align-items: end; }
+.allocation { grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); margin-bottom: 12px; align-items: start; }
+.removeAllocation { grid-column: 1 / -1; justify-self: start; }
+
+.stockTable, .progressTable { width: 100%; border-collapse: collapse; text-align: left; }
+.stockTable { min-width: 780px; margin-bottom: 10px; }
+.stockTable[data-return="true"] { min-width: 1000px; }
+.stockTable :is(th, td) { padding: 6px; vertical-align: top; }
+.stockTable :is(th, td):first-child { padding-inline-start: 0; }
+.stockTable th, .progressTable th { color: var(--color-text-secondary); font-size: .875rem; font-weight: 650; }
+.stockTable td input, .stockTable td select { margin-top: 0 !important; }
+.stockTable td[data-field="name"] { min-width: 180px; }
+.stockTable td[data-field="ledger_name"] { min-width: 135px; }
+.readValue { display: block; padding-block: 8px; overflow-wrap: anywhere; }
+.progressTable { min-width: 500px; }
+.progressTable :is(th, td) { padding: 9px 12px; border-top: 1px solid var(--color-border); vertical-align: top; }
+.progressTable th { background: var(--color-background-soft); text-align: left; }
+.progressTable td:nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1100px) { .allocation { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .allocation { grid-template-columns: minmax(0, 1fr); } }

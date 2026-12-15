@@ -751,29 +751,29 @@ function VoucherDetailPage() {
                 </div>
               )}
 
-              <div style={{ padding: "16px 20px", minWidth: 0 }}>
+              <div className={styles.ledgerBody}>
                 <div className="table-scroll" tabIndex={0} role="region" aria-label="Ledger entries">
-                <div style={{ minWidth: 800 }}>
+                <div className={styles.ledgerTable} data-editable={canEditEntries}>
                 {/* Table header */}
-                <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginBottom: "6px", padding: "0 4px" }}>
+                <div className={`${styles.ledgerGrid} ${styles.ledgerColumns}`}>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Ledger Name</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Dr / Cr</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Amount (AED)</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>VAT</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Bill ref</span>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em" }}>Cost centre</span>
-                  <span />
+                  {canEditEntries && <span />}
                 </div>
 
                 {/* Entry rows */}
                 {entries.length === 0 && (
                   <div style={{ padding: "24px 0", textAlign: "center", color: "#5a6b89", fontSize: "13px" }}>
-                    No entries yet. Click <strong>Add Row</strong> to begin.
+                    No entries yet.{canEditEntries && <> Click <strong>Add Row</strong> to begin.</>}
                   </div>
                 )}
 
                 {entries.map((entry, idx) => (
-                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginBottom: "7px", alignItems: "center" }}>
+                  <div key={idx} className={`${styles.ledgerGrid} ${styles.ledgerRow}`}>
                     {/* Ledger name — picks from master, falls back to free text */}
                     <div style={{ position: "relative" }}>
                       <input
@@ -862,26 +862,24 @@ function VoucherDetailPage() {
                       >
                         <Trash2 size={13} />
                       </button>
-                    ) : <div />}
+                    ) : null}
                   </div>
                 ))}
 
                 {/* Totals row */}
                 {entries.length > 0 && (
-                  <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 1fr) 80px 110px 75px 100px 120px 32px", gap: "6px", marginTop: "10px", paddingTop: "10px", borderTop: "2px solid #e3e8f2" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#525252", textAlign: "right", paddingRight: "8px" }}>Total</span>
-                    <span />
-                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", padding: "0 4px", fontSize: "12px", fontWeight: 700 }}>
-                      <span style={{ color: "#1d4ed8" }}>DR {totalDebit.toFixed(2)}</span>
-                      <span style={{ color: "#16a34a" }}>CR {totalCredit.toFixed(2)}</span>
+                  <div className={`${styles.ledgerGrid} ${styles.ledgerTotals}`}>
+                    <strong>Total</strong>
+                    <div className={styles.ledgerAmounts}>
+                      <span>DR {totalDebit.toFixed(2)}</span>
+                      <span>CR {totalCredit.toFixed(2)}</span>
                     </div>
-                    <span />
                   </div>
                 )}
 
                 {!canEditEntries && (
                   <p style={{ fontSize: "12px", color: "#5a6b89", marginTop: "12px" }}>
-                    Entries are locked — this voucher has been posted to Tally.
+                    Entries are read-only for this voucher status.
                   </p>
                 )}
                 </div>
