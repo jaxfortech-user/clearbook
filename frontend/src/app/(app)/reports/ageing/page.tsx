@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useTallyReport, type TallyReportSource } from "@/lib/use-tally-report";
 import { Topbar } from "@/components/layout/topbar";
 import { Button } from "@/components/ui/button";
 import finance from "@/components/finance-report.module.css";
-import { api, getClients, type Client } from "@/lib/api";
 import { AlertCircle, RefreshCw } from "lucide-react";
 
 function fmt(n: number) {
@@ -25,10 +25,7 @@ interface AgeingLedger {
   grand_total: number;
 }
 
-interface AgeingReport {
-  client_id: string;
-  as_of_date: string;
-  source: string;
+interface AgeingReport extends TallyReportSource {
   ar: AgeingLedger;
   ap: AgeingLedger;
 }
@@ -84,51 +81,9 @@ function AgeingTable({ title, data, collapsed }: { title: string; data: AgeingLe
 }
 
 export default function AgeingPage() {
-  const [clients, setClients] = useState<Client[]>([]);
-  const [clientId, setClientId] = useState("");
-  const [asOfDate, setAsOfDate] = useState("");
-  const [report, setReport] = useState<AgeingReport | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [clientsError, setClientsError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"ar" | "ap" | "both">("both");
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  useEffect(() => {
-    setAsOfDate(new Date().toISOString().slice(0, 10));
-    let cancelled = false;
-    getClients().then(rows => {
-      if (cancelled) return;
-      setClients(rows);
-      setClientId(rows[0]?.id ?? "");
-      if (!rows.length) setClientsError("Add a client before generating the ageing report.");
-    }).catch(error => {
-      if (!cancelled) setClientsError(error instanceof Error ? error.message : "Could not load clients.");
-    });
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    setReport(null);
-    setError(null);
-    if (!clientId || !asOfDate) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    const query = new URLSearchParams({ client_id: clientId, as_of_date: asOfDate });
-    void api.get<AgeingReport>(`/api/v1/reports/ageing?${query}`).then(result => {
-      if (cancelled) return;
-      if (result.source !== "tally_live") throw new Error("The ageing report could not confirm a live Tally source.");
-      setReport(result);
-    }).catch(error => {
-      if (!cancelled) setError(error instanceof Error ? error.message : "Could not load the ageing report.");
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, [clientId, asOfDate, refreshKey]);
+  const { clients, clientId, asOfDate, report, loading, error, load, setClientId, setAsOfDate } =
+    useTallyReport<AgeingReport>("ageing");
 
   return (
     <div className={finance.page}>
@@ -136,8 +91,8 @@ export default function AgeingPage() {
         title="AR/AP Ageing"
         subtitle="Outstanding Tally bills by age"
         actions={
-          <Button type="button" onClick={() => setRefreshKey(key => key + 1)} disabled={loading || !clientId || !asOfDate}>
-            <RefreshCw aria-hidden /> Refresh
+          <Button type="button" onClick={load} disabled={loading || !clientId || !asOfDate}>
+            <RefreshCw aria-hidden /> {loading ? "Reading..." : "Read Tally"}
           </Button>
         }
       />
@@ -146,13 +101,13 @@ export default function AgeingPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="ageing-client">Client</label>
-            <select id="ageing-client" value={clientId} onChange={event => setClientId(event.target.value)}>
+            <select id="ageing-client" disabled={loading} value={clientId} onChange={event => setClientId(event.target.value)}>
               {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
           </div>
           <div className={finance.field}>
             <label htmlFor="ageing-as-of">As of date</label>
-            <input id="ageing-as-of" type="date" value={asOfDate} onChange={event => setAsOfDate(event.target.value)} />
+            <input id="ageing-as-of" type="date" disabled={loading} value={asOfDate} onChange={event => setAsOfDate(event.target.value)} />
           </div>
           <div className={`${finance.segments} ${finance.alignEnd}`} role="group" aria-label="Ageing view">
             {([["both", "Both"], ["ar", "Receivables"], ["ap", "Payables"]] as const).map(([option, label]) => (
@@ -161,10 +116,11 @@ export default function AgeingPage() {
           </div>
         </div>
 
+        {!loading && !report && !error && <p className={finance.notice}>Check the client and date, then select Read Tally.</p>}
         {loading && <p className={finance.notice} role="status">Reading outstanding bills from Tally…</p>}
 
-        {(clientsError || (!loading && error)) && (
-          <p className={finance.error} role="alert"><AlertCircle size={16} aria-hidden /> {clientsError || error}</p>
+        {(!loading && error) && (
+          <p className={finance.error} role="alert"><AlertCircle size={16} aria-hidden /> {error}</p>
         )}
 
         {!loading && report?.client_id === clientId && report.as_of_date === asOfDate && (

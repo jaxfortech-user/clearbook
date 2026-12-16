@@ -72,13 +72,13 @@ async def _connector_for_client(client: Client) -> TallyConnector | None:
 
 @asynccontextmanager
 async def dashboard_tally_read(client: Client, *, is_disconnected=None):
-    """Run one manually requested dashboard read at a time per Tally PC."""
+    """Run one manually requested report read at a time per Tally PC."""
     if not client.tally_company:
-        raise ValueError("Configure this company's Tally connection before reading the dashboard.")
+        raise ValueError("Configure this company's Tally connection before reading the report.")
     connector = await _connector_for_client(client)
     key = ("connector", connector.id) if connector else ("direct", client.tally_host, client.tally_port)
     if key in _active_dashboard_pcs:
-        raise ConnectionError("This Tally PC is already reading a dashboard. Wait for that read to finish.")
+        raise ConnectionError("This Tally PC is already reading a report. Wait for that read to finish.")
     _active_dashboard_pcs.add(key)
     token = _dashboard_route.set((connector, is_disconnected))
     try:
@@ -93,7 +93,7 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
     if dashboard is not None:
         connector, is_disconnected = dashboard
         if is_disconnected and await is_disconnected():
-            raise ConnectionError("The dashboard was closed before the next Tally export.")
+            raise ConnectionError("The report was closed before the next Tally export.")
     else:
         connector = await _connector_for_client(client)
     direct = settings.DEBUG or getattr(client, "tally_direct_mode", False)

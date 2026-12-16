@@ -1,14 +1,13 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useTallyReport, type TallyReportSource } from "@/lib/use-tally-report";
 import { Topbar } from "@/components/layout/topbar";
 import finance from "@/components/finance-report.module.css";
-import { getClients, type Client } from "@/lib/api";
-import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
+import { fmt, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle, TrendingUp } from "lucide-react";
 
 interface BSRow { name: string; amount: number; }
-interface BalanceSheet {
-  as_of_date: string; assets: BSRow[]; liabilities: BSRow[]; equity: BSRow[];
+interface BalanceSheet extends TallyReportSource {
+  assets: BSRow[]; liabilities: BSRow[]; equity: BSRow[];
   total_assets: number; total_liabilities: number; total_equity: number;
   total_liabilities_and_equity: number; balanced: boolean;
 }
@@ -51,49 +50,29 @@ function Section({ title, rows, color }: { title: string; rows: BSRow[]; color: 
 }
 
 export default function BalanceSheetPage() {
-  const [clients, setClients] = useState<Client[]>([]);
-  const [clientId, setClientId] = useState("");
-  const [asOfDate, setAsOfDate] = useState("");
-  const [report, setReport] = useState<BalanceSheet | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setAsOfDate(new Date().toISOString().slice(0, 10));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
-  }, []);
-
-  const load = async () => {
-    if (!clientId) return;
-    setLoading(true); setError(null);
-    try { setReport(await reportFetch(`/api/v1/reports/balance-sheet?client_id=${clientId}&as_of_date=${asOfDate}`)); }
-    catch (e: unknown) { setError(e instanceof Error ? e.message : "Error"); }
-    finally { setLoading(false); }
-  };
-
-  useEffect(() => { if (clientId && asOfDate) load(); }, [clientId]);
-
+  const { clients, clientId, asOfDate, report, loading, error, load, setClientId, setAsOfDate } =
+    useTallyReport<BalanceSheet>("balance-sheet");
 
   return (
     <div className={finance.page}>
       <Topbar title="Balance Sheet" subtitle="Live Tally data · Assets · Liabilities · Equity"
-        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+        actions={<button onClick={load} disabled={loading || !clientId || !asOfDate} className={finance.action}><RefreshCw size={12} /> {loading ? "Reading..." : "Read Tally"}</button>} />
       <div className={finance.workspace}>
         {/* Controls */}
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" disabled={loading} value={clientId} onChange={e => setClientId(e.target.value)}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label htmlFor="finance-as-of">As of Date</label>
-            <input id="finance-as-of" type="date" value={asOfDate} onChange={e => setAsOfDate(e.target.value)} />
+            <input id="finance-as-of" type="date" disabled={loading} value={asOfDate} onChange={e => setAsOfDate(e.target.value)} />
           </div>
-          <button onClick={load} className={finance.action}>Load</button>
         </div>
 
+        {!loading && !report && !error && <p className={finance.notice}>Check the client and date, then select Read Tally.</p>}
         {loading && <div style={{ flexWrap: "wrap",  display: "flex", justifyContent: "center", padding: "60px 0", gap: 10 }}><div style={{ width: 18, height: 18, border: "2px solid #e3e8f2", borderTopColor: COLORS.primary, borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /><span style={{ fontSize: 13, color: COLORS.muted }}>Computing Balance Sheet…</span></div>}
         {!loading && error && <div style={{ flexWrap: "wrap",  display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8 }}><AlertCircle size={14} color="#dc2626" /><span style={{ fontSize: 13, color: "#dc2626" }}>{error}</span></div>}
 

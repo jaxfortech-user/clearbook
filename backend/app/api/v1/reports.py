@@ -479,6 +479,7 @@ async def get_vat201(
 
 @router.get("/ageing")
 async def get_ageing(
+    request: Request,
     client_id: str = Query(...),
     as_of_date: str = Query(None),
     db: AsyncSession = Depends(get_db),
@@ -490,7 +491,9 @@ async def get_ageing(
 
     client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
     try:
-        bills=tally_bill_rows(await tally_report_vouchers(client,date(1900,1,1),today),today)
+        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+            vouchers = await tally_report_vouchers(client, date(1900, 1, 1), today)
+        bills = tally_bill_rows(vouchers, today)
     except Exception as exc:
         raise HTTPException(409,f"Live Tally ageing data unavailable: {exc}")
     ar_invoices = {i:r for i,r in enumerate(bills) if r["side"] == "ar"}
@@ -553,6 +556,7 @@ async def get_ageing(
 
 @router.get("/balance-sheet")
 async def get_balance_sheet(
+    request: Request,
     client_id: str = Query(...),
     as_of_date: str = Query(None),
     db: AsyncSession = Depends(get_db),
@@ -562,7 +566,8 @@ async def get_balance_sheet(
     client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
     from app.services.financial_reports import snapshot, balance_sheet
     try:
-        data = await snapshot(client, today)
+        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+            data = await snapshot(client, today)
         result = balance_sheet(data)
         if not result["balanced"]:
             raise ValueError("The live balance sheet does not balance; resolve ledger or inventory policy differences")
