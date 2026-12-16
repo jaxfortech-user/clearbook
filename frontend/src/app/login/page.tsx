@@ -2,7 +2,11 @@
 
 import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { BookOpen } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Mail, LockKeyhole, ShieldCheck } from "lucide-react";
+import Image from "next/image";
+import skyline from "../skyline.png";
+import { PublicHeader } from "../public-header";
+import styles from "../public.module.css";
 import { Button } from "@/components/ui/button";
 import { login } from "@/lib/api";
 import { setToken, setAuthUser } from "@/lib/auth";
@@ -12,6 +16,9 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const next = searchParams.get("next") ?? "/dashboard";
 
+  const [signup, setSignup] = useState(false);
+  const [admin, setAdmin] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -19,6 +26,11 @@ function LoginForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (signup) {
+      const body = `Hello,\n\nPlease arrange Jaxfor Finance access for my work email ${email}.\n\nThank you.`;
+      window.location.href = `mailto:${encodeURIComponent(admin)}?subject=Jaxfor%20Finance%20access&body=${encodeURIComponent(body)}`;
+      return;
+    }
     setError("");
     setLoading(true);
     try {
@@ -33,42 +45,67 @@ function LoginForm() {
     }
   }
 
+  function switchMode(value: boolean) {
+    if (signup === value) return;
+    setSignup(value);
+    setError("");
+    setPassword("");
+    setShowPassword(false);
+  }
+
   return (
-    <main className="login-shell">
-      <div className="login-content">
-        <div className="login-brand">
-          <span className="brand-mark"><BookOpen size={21} aria-hidden /></span>
-          <span>Jaxfor Finance<small>Financial Intelligence Platform</small></span>
+    <div className={styles.shell}>
+      <PublicHeader />
+      <main className={styles.hero}>
+        <Image src={skyline} alt="" fill priority sizes="100vw" className={styles.scene} />
+        <div className={styles.intro}>
+          <h1>Your financial<br /><span>workspace.</span></h1>
+          <p>One place for accountants and clients to work together.</p>
         </div>
-        <section className="login-card" aria-labelledby="sign-in-heading">
-          <h1 id="sign-in-heading">Sign in</h1>
-          <p>Access Your Financial Practice Workspace.</p>
+        <section className={styles.card} aria-labelledby="access-title">
+          <div className={styles.tabs}>
+            <button disabled={loading} aria-pressed={!signup} onClick={() => switchMode(false)}>Sign in</button>
+            <button disabled={loading} aria-pressed={signup} onClick={() => switchMode(true)}>Sign up</button>
+          </div>
+          <h2 id="access-title">{signup ? "Request access" : "Welcome back"}</h2>
+          <p>{signup ? "Your firm administrator manages access. Send them a request from your email app." : "Sign in to your Jaxfor Finance account."}</p>
           {error && <div role="alert">{error}</div>}
           <form onSubmit={handleSubmit} aria-busy={loading}>
-            <label>
-              Email
-              <input type="email" name="email" autoComplete="username" required
+            <label htmlFor="email">{signup ? "Your work email" : "Email address"}</label>
+            <div className={styles.input}>
+              <Mail size={18} aria-hidden />
+              <input id="email" type="email" name="email" autoComplete="email" required placeholder="you@company.com"
                 value={email} onChange={event => setEmail(event.target.value)} />
-            </label>
-            <label>
-              Password
-              <input type="password" name="password" autoComplete="current-password" required
-                value={password} onChange={event => setPassword(event.target.value)} />
-            </label>
+            </div>
+            {signup ? <>
+              <label htmlFor="admin">Firm administrator’s email</label>
+              <div className={styles.input}>
+                <Mail size={18} aria-hidden />
+                <input id="admin" type="email" autoComplete="off" required placeholder="admin@firm.com"
+                  value={admin} onChange={event => setAdmin(event.target.value)} />
+              </div>
+            </> : <>
+              <label htmlFor="password">Password</label>
+              <div className={styles.input}>
+                <LockKeyhole size={18} aria-hidden />
+                <input id="password" type={showPassword ? "text" : "password"} name="password" autoComplete="current-password"
+                  required placeholder="Enter your password" value={password} onChange={event => setPassword(event.target.value)} />
+                <button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(!showPassword)}>
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+            </>}
             <Button type="submit" size="lg" disabled={loading}>
-              {loading ? "Signing in…" : "Sign in"}
+              {signup ? "Open email draft" : loading ? "Signing in…" : "Sign in"} <ArrowRight size={18} />
             </Button>
           </form>
+          <div className={styles.note}><ShieldCheck size={16} aria-hidden /> {signup ? "Access requires approval from your firm" : "Secure access for accountants and clients"}</div>
         </section>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }
 
 export default function LoginPage() {
-  return (
-    <Suspense>
-      <LoginForm />
-    </Suspense>
-  );
+  return <Suspense fallback={<PublicHeader />}><LoginForm /></Suspense>;
 }
