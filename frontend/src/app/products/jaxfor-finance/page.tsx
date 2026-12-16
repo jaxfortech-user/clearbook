@@ -12,13 +12,13 @@ const features = [
 
 export default function FinanceProduct() {
   return <>
-    <PublicHeader product />
+    <PublicHeader marketing />
     <main>
       <section className={styles.pitch}>
         <div>
           <h1>A clearer <span>month-end.</span></h1>
           <p>Jaxfor Finance brings invoice review, Tally posting and financial reporting into one workspace for accounting firms.</p>
-          <Link href="/login" className={styles.cta}>Sign in <ArrowRight size={17} /></Link>
+          <Link href="/login?mode=signup" className={styles.cta}>Sign up <ArrowRight size={17} /></Link>
         </div>
         <video controls playsInline preload="none" poster="/jaxfor-poster.jpg" src="/jaxfor-finance.mp4"
           aria-label="Jaxfor Finance demo with music. A purchase invoice becomes a voucher ready for review." />

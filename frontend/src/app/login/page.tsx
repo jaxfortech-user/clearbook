@@ -16,7 +16,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const next = searchParams.get("next") ?? "/dashboard";
 
-  const [signup, setSignup] = useState(false);
+  const [signup, setSignup] = useState(searchParams.get("mode") === "signup");
   const [admin, setAdmin] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState("");
