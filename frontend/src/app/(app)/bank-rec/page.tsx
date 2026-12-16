@@ -1,4 +1,5 @@
 "use client";
+import { TallyPanel } from "@/components/tally-view";
 import { Button } from "@/components/ui/button";
 import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
@@ -66,7 +67,6 @@ export default function BankRecPage() {
 
   useEffect(() => {
     let active = true;
-    if(clientId) api.get<{accounts:string[]}>(`/api/v1/clients/${clientId}/tally-setup/bank-accounts`).then(data=>{if(active)setBankAccounts(data.accounts);}).catch(e=>{if(active)setUploadError(e.message);});
     if (clientId) getReconciliationsByClient(clientId).then(rows => { if (active) setHistory(rows.filter(row => row.status !== "archived")); }).catch(e => { if (active) setUploadError(e.message); });
     return () => { active = false; };
   }, [clientId]);
@@ -134,6 +134,16 @@ export default function BankRecPage() {
             </div>
             {clientId && <div className={finance.field}>
               <label htmlFor="statement-bank-account">Statement bank account</label>
+              <button type="button" className={finance.action} disabled={uploading} onClick={async () => {
+                setUploading(true);
+                setUploadError(null);
+                try {
+                  const result = await api.get<{accounts:string[]}>(`/api/v1/clients/${clientId}/tally-setup/bank-accounts`);
+                  setBankAccounts(result.accounts);
+                  if (!result.accounts.length) setUploadError("No Tally bank accounts found.");
+                } catch(e) { setUploadError(e instanceof Error ? e.message : "Bank account discovery failed."); }
+                finally { setUploading(false); }
+              }}>Read bank accounts</button>
               <select id="statement-bank-account" value={bankLedger} onChange={event => setBankLedger(event.target.value)}>
                 <option value="">Match the account printed on the statement</option>
                 {bankAccounts.map(name => <option key={name} value={name}>{name}</option>)}
@@ -157,6 +167,7 @@ export default function BankRecPage() {
               </button>
             </div>
           </div>
+        {clientId && <TallyPanel key={clientId} view="bank-statements" client={clientId}/>}
           <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>Accepts PDF, CSV, XLSX — AI suggests matches to voucher bank movements. Completion requires verified postings and a balanced reconciliation.</p>
           <div style={{ display: "flex", alignItems: "end", gap: "10px", flexWrap: "wrap" }}>
             <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
@@ -196,7 +207,7 @@ export default function BankRecPage() {
                 { label: "Unmatched", value: rec.summary.unmatched, unit: "txns", color: "#b45309", bg: "#fef3c7" },
                 { label: "Closing Balance", value: fmt(rec.summary.closing_balance), unit: "AED", color: "#2f52c4", bg: "#eaf0fb" },
               ].map(({ label, value, unit, color, bg }) => (
-                <div key={label} style={{ padding: "14px 18px", background: bg, border: "1px solid #e3e8f2", borderRadius: "12px" }}>
+                <div key={label} style={{ padding: "14px 18px", background: bg, border: "1px solid #e3e8f2", borderTop: "var(--metric-edge)", borderRadius: "12px" }}>
                   <div style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "6px" }}>{label}</div>
                   <div style={{ fontSize: "20px", fontWeight: 700, color, fontFamily: "monospace" }}>{value} <span style={{ fontSize: "12px", fontWeight: 500, color: "#5a6b89" }}>{unit}</span></div>
                 </div>

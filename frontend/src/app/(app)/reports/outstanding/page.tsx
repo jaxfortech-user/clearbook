@@ -1,5 +1,6 @@
 "use client";
 
+import { localToday, useReportRequest } from "@/lib/use-tally-report";
 import { useEffect, useState } from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { Topbar } from "@/components/layout/topbar";
@@ -33,13 +34,16 @@ export default function OutstandingPage() {
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<"age" | "amount">("age");
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [asOf, setAsOf] = useState("");
+  const startRequest = useReportRequest();
 
   useEffect(() => {
+
     let active = true;
     getClients().then(rows => {
       if (!active) return;
       setClients(rows);
+      setAsOf(localToday());
       setClientId(rows[0]?.id ?? "");
       if (!rows.length) setError("Add a client before loading outstanding invoices.");
     }).catch(error => {
@@ -48,31 +52,30 @@ export default function OutstandingPage() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    if (!clientId) return;
-    const controller = new AbortController();
+  function load() {
+    if (!clientId || loading || !asOf) return;
+    const signal = startRequest();
     setReport(null);
     setLoading(true);
     setError("");
-    const query = new URLSearchParams({ client_id: clientId });
-    api.get<OutstandingReport>(`/api/v1/reports/outstanding?${query}`, controller.signal)
+    const query = new URLSearchParams({ client_id: clientId, as_of_date: asOf });
+    api.get<OutstandingReport>(`/api/v1/reports/outstanding?${query}`, signal)
       .then(result => {
         if (result?.source !== "tally_live" || result.client_id !== clientId ||
-            typeof result.as_of_date !== "string" || !Number.isFinite(result.total_outstanding) ||
+            result.as_of_date !== asOf || !Number.isFinite(result.total_outstanding) ||
             !Array.isArray(result.rows) || result.rows.some(row =>
               typeof row?.party !== "string" || typeof row.oldest_invoice_date !== "string" ||
               !Number.isFinite(row.outstanding) || !Number.isInteger(row.invoice_count) ||
               !Number.isInteger(row.days_overdue))) {
           throw new Error("Tally returned an incomplete outstanding invoices report.");
         }
-        if (!controller.signal.aborted) setReport(result);
+        if (!signal.aborted) setReport(result);
       })
       .catch(error => {
-        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load outstanding invoices.");
+        if (!signal.aborted) setError(error instanceof Error ? error.message : "Could not load outstanding invoices.");
       })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [clientId, refreshKey]);
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+  }
 
   const visibleReport = report?.client_id === clientId ? report : null;
   const query = search.trim().toLowerCase();
@@ -86,18 +89,19 @@ export default function OutstandingPage() {
       <Topbar
         title="Outstanding Invoices"
         subtitle="Open customer balances from Tally"
-        actions={<Button type="button" disabled={!clientId || loading} onClick={() => setRefreshKey(key => key + 1)}>
-          <RefreshCw aria-hidden /> Refresh
+        actions={<Button type="button" disabled={!clientId || loading} onClick={load}>
+          <RefreshCw aria-hidden /> Read Tally
         </Button>}
       />
       <main className={finance.workspace}>
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="outstanding-client">Client</label>
-            <select id="outstanding-client" value={clientId} onChange={event => setClientId(event.target.value)}>
+            <select id="outstanding-client" value={clientId} disabled={loading} onChange={event => {setReport(null);setClientId(event.target.value);}}>
               {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
           </div>
+          <label className={finance.field}>As of<input disabled={loading} type="date" value={asOf} onChange={e=>{setReport(null);setAsOf(e.target.value);}} /></label>
           {visibleReport && <>
             <div className={finance.field}>
               <label htmlFor="outstanding-search">Search customers</label>

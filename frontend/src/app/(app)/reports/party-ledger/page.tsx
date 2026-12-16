@@ -1,15 +1,18 @@
 "use client";
+import { localToday, useReportRequest } from "@/lib/use-tally-report";
+import { api } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
-import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
+import { fmt, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
 
 interface LedgerRow { date: string; type: string; ref: string; narration: string; debit: number; credit: number; balance: number; }
 interface PartyLedger { party_name: string; from_date: string; to_date: string; rows: LedgerRow[]; closing_balance: number; total_debit: number; total_credit: number; }
 
 export default function PartyLedgerPage() {
+  const startRequest = useReportRequest();
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
   const [parties, setParties] = useState<string[]>([]);
@@ -22,23 +25,40 @@ export default function PartyLedgerPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const d = new Date();
-    setFromDate(`${d.getFullYear()}-01-01`);
-    setToDate(d.toISOString().slice(0, 10));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    getClients().then(rows => {
+      if (!active) return;
+      const today = localToday();
+      setFromDate(params.get("from_date") || today.slice(0, 8) + "01");
+      setToDate(params.get("to_date") || today);
+      setClients(rows);
+      setClientId(rows.find(c => c.id === params.get("client_id"))?.id ?? rows[0]?.id ?? "");
+      if (!rows.length) setError("Add a client before reading Tally.");
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    if (!clientId) return;
-    reportFetch<{ parties: string[] }>(`/api/v1/reports/parties?client_id=${clientId}`)
-      .then(r => setParties(r.parties)).catch(() => {});
-  }, [clientId]);
+  async function loadParties() {
+    if (!clientId || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await api.get<{parties: string[]}>(`/api/v1/reports/parties?client_id=${clientId}`, startRequest());
+      setParties(result.parties);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Cannot read Tally parties.");
+    } finally { setLoading(false); }
+  }
 
   const load = async () => {
     if (!clientId || !partyInput.trim()) return;
+    if (loading || !fromDate || !toDate || fromDate > toDate) return;
+    const signal = startRequest();
+    setReport(null);
     setLoading(true); setError(null);
     try {
-      setReport(await reportFetch(`/api/v1/reports/party-ledger?client_id=${clientId}&party_name=${encodeURIComponent(partyInput)}&from_date=${fromDate}&to_date=${toDate}`));
+      setReport(await api.get(`/api/v1/reports/party-ledger?client_id=${clientId}&party_name=${encodeURIComponent(partyInput)}&from_date=${fromDate}&to_date=${toDate}`, signal));
     } catch (e: unknown) { setError(e instanceof Error ? e.message : "Error"); }
     finally { setLoading(false); }
   };
@@ -48,28 +68,28 @@ export default function PartyLedgerPage() {
   return (
     <div className={finance.page}>
       <Topbar title="Party Ledger" subtitle="Live Tally data · Statement of account per party"
-        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Load</button>} />
+        actions={<button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={load} className={finance.action}><RefreshCw size={12} /> Load</button>} />
       <div className={finance.workspace}>
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" value={clientId} disabled={loading} onChange={e => {setReport(null); setParties([]); setPartyInput(""); setClientId(e.target.value);}}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minWidth: 220 }}>
             <label className={finance.fieldLabel}>Party Name</label>
-            <input list="party-list" value={partyInput} onChange={e => setPartyInput(e.target.value)}
+            <input list="party-list" value={partyInput} disabled={loading} onChange={e => {setReport(null); setPartyInput(e.target.value);}}
               placeholder="Type or select party…" style={{ width: "100%" }} />
-            <datalist id="party-list">{parties.map(p => <option key={p} value={p} />)}</datalist>
+            <button className={finance.action} disabled={loading || !clientId} onClick={loadParties}>Read party list</button><datalist id="party-list">{parties.map(p => <option key={p} value={p} />)}</datalist>
           </div>
           {[["From", fromDate, setFromDate], ["To", toDate, setToDate]].map(([lbl, val, set]) => (
             <div key={lbl as string} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label htmlFor={`finance-${lbl}`}>{lbl as string}</label>
-              <input id={`finance-${lbl}`} type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} />
+              <input id={`finance-${lbl}`} type="date" value={val as string} disabled={loading} onChange={e => {setReport(null); (set as (v: string) => void)(e.target.value);}} />
             </div>
           ))}
-          <button onClick={load} className={finance.action}>Load</button>
+          <button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={load} className={finance.action}>Load</button>
         </div>
 
         {report && (

@@ -1,5 +1,6 @@
 "use client";
 
+import { Topbar } from "@/components/layout/topbar";
 import { useEffect, useState } from "react";
 import { Plus, Trash2, Pencil, Check, X } from "lucide-react";
 import { getLedgers, createLedger, updateLedger, type Ledger } from "@/lib/api";
@@ -57,19 +58,16 @@ export default function LedgerMasterPage() {
   const inp: React.CSSProperties = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", width: "100%", outline: "none", fontFamily: "var(--font-family-sans)", boxSizing: "border-box" };
 
   return (
-    <div style={{ maxWidth: "900px", padding: "32px 24px", fontFamily: "var(--font-family-sans)" }}>
-      <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px" }}>
-        <div>
-          <h1 style={{ fontSize: "18px", fontWeight: 700, color: "#192952", margin: 0 }}>Ledger Master</h1>
-          <p style={{ fontSize: "13px", color: "#6b7280", margin: "4px 0 0" }}>
-            Define your ledger accounts. The Tally Name must exactly match the ledger name in Tally.
-          </p>
-        </div>
-        <button onClick={() => { setShowNew(true); setEditId(null); setForm({ name: "", tally_name: "", group: "", description: "" }); }}
-          style={{ display: "flex", alignItems: "center", gap: "7px", height: "34px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-          <Plus size={13} /> Add Ledger
-        </button>
-      </div>
+    <>
+      <Topbar title="Ledger Master" subtitle="Define your accounts using the exact ledger names in Tally."
+        actions={
+          <button onClick={() => { setShowNew(true); setEditId(null); setForm({ name: "", tally_name: "", group: "", description: "" }); }}
+            style={{ display: "flex", alignItems: "center", gap: "7px", height: "34px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+            <Plus size={13} /> Add Ledger
+          </button>
+        }
+      />
+      <main style={{ padding: "var(--workspace-block) var(--workspace-gutter)" }}>
 
       {error && <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px", fontSize: "13px", color: "#991b1b", marginBottom: "14px" }}>{error}</div>}
 
@@ -112,7 +110,7 @@ export default function LedgerMasterPage() {
       {/* Table */}
       <div style={{ background: "#fff", border: "1px solid #e3e8f2", borderRadius: "10px", overflow: "hidden" }}>
         <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable register"><div style={{ minWidth: 700 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 80px", padding: "10px 16px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, color: "#a0a0a0", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+        <div className="workspace-columns" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 80px", padding: "10px 16px", borderBottom: "1px solid #f0f0f0", fontSize: "11px", fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase" }}>
           <span>Platform Name</span><span>Tally Name</span><span>Group</span><span>Description</span><span></span>
         </div>
         {loading && <div style={{ padding: "24px", textAlign: "center", color: "#a0a0a0", fontSize: "13px" }}>Loading…</div>}
@@ -139,6 +137,7 @@ export default function LedgerMasterPage() {
         ))}
         </div></div>
       </div>
-    </div>
+      </main>
+    </>
   );
 }

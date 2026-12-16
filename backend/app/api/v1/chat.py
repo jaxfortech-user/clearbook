@@ -405,12 +405,13 @@ async def _evidence_context(db: AsyncSession, user, client, period, question: st
                 "vat": lambda: report_api.get_vat_workings(client.id, date_from, date_to, None, None, db),
                 "trial_balance": lambda: report_api.get_tally_report(client.id, "trial_balance", date_from, date_to, db),
                 "profit_loss": lambda: report_api.get_tally_report(client.id, "profit_loss", date_from, date_to, db),
-                "balance_sheet": lambda: report_api.get_balance_sheet(client.id, date_to, db),
+                "balance_sheet": lambda: report_api.get_balance_sheet(None, client.id, date_to, db),
                 "cash_flow": lambda: report_api.get_cash_flow(client.id, date_from, date_to, db),
-                "ageing": lambda: report_api.get_ageing(client.id, date_to, db),
-                "stock": lambda: report_api.get_stock_on_hand(client.id, db),
+                "ageing": lambda: report_api.get_ageing(None, client.id, date_to, db),
+                "stock": lambda: report_api.get_stock_on_hand(client.id, db, end),
             }[detailed_report_kind]
-            report_data = await asyncio.wait_for(report_call(), timeout=68)
+            async with report_api.dashboard_tally_read(client):
+                report_data = await asyncio.wait_for(report_call(), timeout=68)
             report_context = {key: value for key, value in report_data.items() if key not in ("rows", "output_entries", "input_entries")}
             if "rows" in report_data:
                 report_context["rows"] = report_data["rows"][:30]
@@ -515,7 +516,9 @@ async def _evidence_context(db: AsyncSession, user, client, period, question: st
         as_of = period.period_end if period else date.today()
         try:
             from app.services.tally_report_data import tally_report_vouchers, tally_bill_rows
-            bill_vouchers = await asyncio.wait_for(tally_report_vouchers(client, date(1900, 1, 1), as_of), timeout=68)
+            from app.core.tally_routing import dashboard_tally_read
+            async with dashboard_tally_read(client):
+                bill_vouchers = await asyncio.wait_for(tally_report_vouchers(client, date(1900, 1, 1), as_of), timeout=68)
             bills = [row for row in tally_bill_rows(bill_vouchers, as_of) if row["outstanding"] > 0]
             totals = {side: round(sum(float(row["outstanding"]) for row in bills if row["side"] == side), 2) for side in ("ar", "ap")}
             facts["outstanding_bills"] = {"available": True, "as_of": _date(as_of), "count": len(bills), "totals": totals,
@@ -534,7 +537,9 @@ async def _evidence_context(db: AsyncSession, user, client, period, question: st
     if wants_live:
         try:
             from app.services.tally_report_data import tally_report_vouchers
-            live_rows = await asyncio.wait_for(tally_report_vouchers(client, start, end), timeout=68)
+            from app.core.tally_routing import dashboard_tally_read
+            async with dashboard_tally_read(client):
+                live_rows = await asyncio.wait_for(tally_report_vouchers(client, start, end), timeout=68)
             groups: dict[str, dict] = {}
             for row in live_rows:
                 kind = row["type"] or "Other"

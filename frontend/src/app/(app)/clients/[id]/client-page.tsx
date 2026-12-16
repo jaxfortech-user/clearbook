@@ -9,7 +9,7 @@ import ManualVoucherModal from "@/components/ManualVoucherModal";
 import { Suspense } from "react";
 import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Topbar } from "@/components/layout/topbar";
+import { Topbar, WorkspaceLoading } from "@/components/layout/topbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -397,14 +397,7 @@ function ClientDetailInner() {
     { key: "periods", label: "Periods", icon: <ClipboardList size={13} /> },
   ];
 
-  if (loading) {
-    return (
-      <div style={{ minHeight: "100vh", background: "#f3f5fa", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <Loader2 size={20} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
-        <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
-      </div>
-    );
-  }
+  if (loading) return <WorkspaceLoading title="Client Detail" />;
 
   if (clientError) {
     return (
@@ -1081,12 +1074,7 @@ function ClientDetailInner() {
 
 export default function ClientDetailPage() {
   return (
-    <Suspense fallback={
-      <div style={{ minHeight: "100vh", background: "#f3f5fa", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <Loader2 size={20} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} />
-        <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
-      </div>
-    }>
+    <Suspense fallback={<WorkspaceLoading title="Client Detail" />}>
       <ClientDetailInner />
     </Suspense>
   );

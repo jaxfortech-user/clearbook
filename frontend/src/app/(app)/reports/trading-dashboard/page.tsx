@@ -1,4 +1,5 @@
 "use client";
+import { usePathname, useRouter } from "next/navigation";
 
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, CalendarDays, Landmark, RefreshCw } from "lucide-react";
@@ -128,7 +129,9 @@ export default function TradingDashboardPage() {
   const [clientsError, setClientsError] = useState("");
   const [draft, setDraft] = useState<Filters>({ client: "", start: "", end: "" });
   const [applied, setApplied] = useState<Filters>();
-  const [view, setView] = useState<View>("overview");
+  const path = usePathname();
+  const router = useRouter();
+  const view: View = path.endsWith("/sales-dashboard") ? "sales" : path.endsWith("/purchase-dashboard") ? "purchases" : "overview";
   const [activity, setActivity] = useState<Reading<ActivityReport>>({ loading: false });
   const [position, setPosition] = useState<Reading<Position>>({ loading: false });
   const [profit, setProfit] = useState<Reading<Profit>>({ loading: false });
@@ -218,12 +221,12 @@ export default function TradingDashboardPage() {
   const side = view === "overview" ? undefined : trades?.[view];
 
   return <>
-    <Topbar title="Trading dashboards" />
+    <Topbar title={view === "overview" ? "Financial Dashboard" : view === "sales" ? "Sales Dashboard" : "Purchase Dashboard"} />
     <main className={`${finance.workspace} ${styles.workspace}`}>
       <div className={styles.toolbar}>
         <nav className={styles.views} aria-label="Trading dashboard views">
           {(["overview", "sales", "purchases"] as const).map(item => <button key={item} type="button"
-            aria-pressed={view === item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}
+            aria-pressed={view === item} onClick={() => router.push("/reports/" + ({overview:"trading-dashboard",sales:"sales-dashboard",purchases:"purchase-dashboard"})[item])}>{item[0].toUpperCase() + item.slice(1)}</button>)}
         </nav>
         <form className={styles.filters} onSubmit={event => {
           event.preventDefault();

@@ -556,18 +556,18 @@ export interface PLReport {
   net_profit: number;
 }
 
-export function getTrialBalance(clientId: string, fromDate?: string, toDate?: string) {
+export function getTrialBalance(clientId: string, fromDate?: string, toDate?: string, signal?: AbortSignal) {
   const p = new URLSearchParams({ client_id: clientId, report_type: "trial_balance" });
   if (fromDate) p.set("from_date", fromDate);
   if (toDate) p.set("to_date", toDate);
-  return api.get<TrialBalanceReport>(`/api/v1/reports/tally?${p}`);
+  return api.get<TrialBalanceReport>(`/api/v1/reports/tally?${p}`, signal);
 }
 
-export function getPLReport(clientId: string, fromDate?: string, toDate?: string) {
+export function getPLReport(clientId: string, fromDate?: string, toDate?: string, signal?: AbortSignal) {
   const p = new URLSearchParams({ client_id: clientId, report_type: "profit_loss" });
   if (fromDate) p.set("from_date", fromDate);
   if (toDate) p.set("to_date", toDate);
-  return api.get<PLReport>(`/api/v1/reports/tally?${p}`);
+  return api.get<PLReport>(`/api/v1/reports/tally?${p}`, signal);
 }
 
 // ── Bank Reconciliation ────────────────────────────────────────────────────────

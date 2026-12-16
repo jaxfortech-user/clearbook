@@ -2,6 +2,7 @@
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 from datetime import date
+from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -29,7 +30,29 @@ async def _require_report_client(
     return client
 
 
-router = APIRouter(dependencies=[Depends(_require_report_client)])
+@asynccontextmanager
+async def _read_scope(request, client):
+    # Direct callers (including dashboard composition) also need protection.
+    if request is None or getattr(request, "scope", {}).get("report_client") == client.id:
+        yield
+    else:
+        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+            yield
+
+
+async def _protect_reports(request: Request, client: Client = Depends(_require_report_client)):
+    try:
+        async with _read_scope(request, client):
+            request.scope["report_client"] = client.id
+            try:
+                yield
+            finally:
+                request.scope.pop("report_client", None)
+    except (ConnectionError, TimeoutError, ValueError) as exc:
+        raise HTTPException(409, str(exc) or "Tally did not finish the report.") from exc
+
+
+router = APIRouter(dependencies=[Depends(_protect_reports)])
 
 
 @router.get("/trading-dashboard")
@@ -42,7 +65,7 @@ async def get_trading_dashboard(
     if from_date > to_date:
         raise HTTPException(422, "Start date must be on or before end date")
     try:
-        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+        async with _read_scope(request, client):
             activity = await dashboard_activity(client, from_date, to_date)
     except Exception as exc:
         raise HTTPException(409, f"Tally trading activity is unavailable: {exc}") from exc
@@ -56,7 +79,7 @@ async def get_trading_dashboard_position(
     client: Client = Depends(_require_report_client),
 ):
     try:
-        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+        async with _read_scope(request, client):
             position = await dashboard_position(client, as_of_date)
     except Exception as exc:
         raise HTTPException(409, f"Tally closing balances are unavailable: {exc}") from exc
@@ -72,7 +95,7 @@ async def get_trading_dashboard_profit(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+        async with _read_scope(request, client):
             return await get_tally_report(client.id, "profit_loss", str(from_date), str(to_date), db)
     except (ConnectionError, ValueError) as exc:
         raise HTTPException(409, f"Tally profit and loss is unavailable: {exc}") from exc
@@ -216,7 +239,7 @@ async def get_tally_report(
     _to = to_date or today.isoformat()
     period_label = f"{_from} – {_to}"
 
-    if not client.tally_company or (not client.connector_id and not client.tally_host):
+    if not client.tally_company:
         raise HTTPException(
             status_code=503,
             detail="Live data unavailable: configure this client's Tally company and connector.",
@@ -359,14 +382,14 @@ async def get_vat_workings(
 
 
 @router.get("/stock")
-async def get_stock_on_hand(client_id: str = Query(...), db: AsyncSession = Depends(get_db)):
+async def get_stock_on_hand(client_id: str = Query(...), db: AsyncSession = Depends(get_db), as_of_date: date | None = None):
     from app.services.financial_reports import snapshot
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
     try:
-        data=await snapshot(client,date.today())
+        data=await snapshot(client,as_of_date or date.today())
     except Exception as exc:
         raise HTTPException(409,f"Inventory report unavailable: {exc}")
-    return {"client_id":client_id,"items":data["stock_rows"],"total_value":float(data["stock"]),
+    return {"client_id":client_id,"as_of_date":as_of_date or date.today(),"items":data["stock_rows"],"total_value":float(data["stock"]),
         "source":"tally_live","company_guid":data["company_guid"],
         "note":"Includes actual Tally opening inventory and all physical movements."}
 
@@ -448,8 +471,8 @@ async def get_vat201(
                 "amount":float(v["amount"]),"tax_amount":float(v["tax_amount"]),"document_id":None,
                 "tally_verified_at":"live"} for v in live if v["id"] in source_ids]
 
-            before=await snapshot(client,start-timedelta(days=1))
-            after=await snapshot(client,end)
+            before=await snapshot(client,start-timedelta(days=1),include_stock=False)
+            after=await snapshot(client,end,include_stock=False)
             before_balances={r["name"].casefold():r["balance"] for r in before["ledgers"]}
             after_balances={r["name"].casefold():r["balance"] for r in after["ledgers"]}
             requested={role:configuration[f"{role}_ledger"] for role in ("input","output")}
@@ -491,7 +514,7 @@ async def get_ageing(
 
     client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
     try:
-        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+        async with _read_scope(request, client):
             vouchers = await tally_report_vouchers(client, date(1900, 1, 1), today)
         bills = tally_bill_rows(vouchers, today)
     except Exception as exc:
@@ -566,7 +589,7 @@ async def get_balance_sheet(
     client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
     from app.services.financial_reports import snapshot, balance_sheet
     try:
-        async with dashboard_tally_read(client, is_disconnected=request.is_disconnected):
+        async with _read_scope(request, client):
             data = await snapshot(client, today)
         result = balance_sheet(data)
         if not result["balanced"]:
@@ -767,10 +790,11 @@ async def get_parties(
     """Distinct party names for a client."""
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
     try:
-        vouchers=await tally_report_vouchers(client,date(1900,1,1),date.today())
+        from app.services.financial_reports import cash_flow_ledger_chart
+        chart = await cash_flow_ledger_chart(client)
     except Exception as exc:
         raise HTTPException(409,f"Live Tally party list unavailable: {exc}")
-    names=sorted({v["party"] for v in vouchers if v["party"]},key=str.casefold)
+    names = sorted({row["name"] for row in chart if row["groups"] & {"Sundry Debtors", "Sundry Creditors"}})
     return {"parties":names,"source":"tally_live"}
 
 
@@ -1019,3 +1043,16 @@ async def get_outstanding_invoices(
     for row in rows:row["outstanding"]=round(row["outstanding"],2)
     return {"client_id":client_id,"as_of_date":str(today),"rows":rows,
         "total_outstanding":round(sum(r["outstanding"] for r in rows),2),"count":len(rows),"source":"tally_live"}
+
+
+@router.get("/views/{view}")
+async def read_view(view: str, from_date: date, to_date: date,
+                    client: Client = Depends(_require_report_client), db: AsyncSession = Depends(get_db)):
+    from app.services.report_views import report_view
+    from decimal import InvalidOperation
+    try:
+        data = await report_view(client, from_date, to_date, view, db)
+    except (ValueError, InvalidOperation, ConnectionError, TimeoutError) as exc:
+        raise HTTPException(409, f"Tally report unavailable: {exc}") from exc
+    return {**data, "source": "tally_live", "company": client.tally_company,
+            "client_id": client.id, "from_date": from_date, "to_date": to_date, "view": view}

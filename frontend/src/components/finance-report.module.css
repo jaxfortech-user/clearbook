@@ -52,7 +52,7 @@
   font-size: 13px;
 }
 
-.field { display: grid; gap: 5px; min-width: 0; }
+.field, .filters label.field { display: grid; gap: 5px; min-width: 0; }
 .companyField { flex: 1 1 250px; max-width: 430px; }
 .filters input::placeholder { color: var(--color-text-secondary); }
 .upload { flex-direction: column; align-items: stretch; }
@@ -104,7 +104,7 @@
 }
 .muted { color: var(--color-text-secondary); font-size: 12px; }
 
-.metric { flex: 1 1 180px; padding: 15px 18px; }
+.metric { flex: 1 1 180px; padding: 15px 18px; border-top: var(--metric-edge); }
 .metricLabel { color: var(--color-text-secondary); font-size: 12px; font-weight: 600; }
 .metricValue { margin-top: 4px; color: var(--sidebar-navy); font-size: 21px; font-weight: 700; overflow-wrap: anywhere; }
 
@@ -114,10 +114,8 @@
   font-variant-numeric: tabular-nums;
 }
 .table th, .table td { padding: 9px 16px; text-align: left; }
-.table th {
+.table thead th {
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-raised);
-  color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
@@ -134,7 +132,7 @@
 .segments > button { padding: 6px 11px; border-radius: 6px; color: var(--color-text-secondary); font-size: 12px; font-weight: 650; cursor: pointer; }
 .segments > button[aria-pressed="true"] { background: var(--sidebar-navy); color: white; }
 .alignEnd { margin-inline-start: auto; }
-.notice { padding: 12px 16px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface); color: var(--color-text-secondary); font-size: 13px; }
+.notice { padding: 12px 16px; border: 1px solid var(--color-border-strong); border-inline-start: 3px solid var(--sidebar-active); border-radius: 9px; background: var(--color-accent-soft); color: var(--sidebar-navy); font-size: 13px; }
 .reconcileActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .error { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border: 1px solid #fecaca; border-radius: 9px; background: #fff5f5; color: #991b1b; font-size: 13px; overflow-wrap: anywhere; }
 .error svg { flex-shrink: 0; }

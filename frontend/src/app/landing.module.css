@@ -3,12 +3,13 @@
   display:flex;align-items:center;gap:10px
 }
 .header,.footer {padding:18px max(5%,calc((100% - 1200px)/2));background:white;justify-content:space-between;font-weight:600}
-.header {position:sticky;top:0;z-index:5;border-bottom:1px solid #e6ebf4}
+.header {position:sticky;top:0;z-index:5;background:var(--workspace-banner);color:white;border-bottom:1px solid var(--sidebar-panel)}
 .links,.actions,.footer {gap:24px}
 .actions button {display:none}
-.header a:hover,.footer a:hover,.buttons a:hover {color:#4263cd}
+.header a:hover {color:var(--brand-gold)}
+.footer a:hover,.buttons a:hover {color:#4263cd}
 .primary,.buttons .primary {display:inline-flex;background:#2f52c4;color:white;padding:14px 23px;border-radius:10px;font-weight:650;justify-content:center}
-.header .primary {padding:10px 19px}
+.header .primary {padding:10px 19px;background:white;color:var(--sidebar-navy)}
 .header .primary:hover,.buttons .primary:hover,.primary:hover {color:white;background:#203eac}
 .glow {background:radial-gradient(ellipse at 78% 64%,#dce7ff,transparent 54%),linear-gradient(155deg,#fff 20%,#f2f6ff)}
 .hero,.section,.demo {width:min(90%,1200px);margin:auto;padding:clamp(58px,7vw,110px) 0;scroll-margin-top:88px}
@@ -60,7 +61,7 @@
 .footer b {margin-right:auto}
 @media(max-width:1050px) {
   .links {display:none}
-  .links[data-open=true] {display:grid;position:absolute;top:100%;left:0;width:100%;background:white;padding:24px 5%;box-shadow:0 18px 20px #19295214}
+  .links[data-open=true] {display:grid;position:absolute;top:100%;left:0;width:100%;background:var(--sidebar-panel);padding:24px 5%;box-shadow:0 18px 20px #19295214}
   .actions button {display:block;cursor:pointer}
 }
 @media(max-width:820px) {

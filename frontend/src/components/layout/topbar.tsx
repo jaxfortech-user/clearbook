@@ -15,3 +15,12 @@ export function Topbar({ title, subtitle, actions }: TopbarProps) {
     </header>
   );
 }
+
+export function WorkspaceLoading({ title }: Pick<TopbarProps, "title">) {
+  return (
+    <div role="status">
+      <Topbar title={title} subtitle="Loading…" />
+      <div className="workspace-progress" aria-hidden />
+    </div>
+  );
+}

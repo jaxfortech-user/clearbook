@@ -15,6 +15,7 @@ tenant has exactly one; with several, the client must be assigned explicitly.
 """
 import asyncio
 import logging
+from time import monotonic
 import re
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -34,6 +35,9 @@ TUNNEL_WAIT_SECONDS = 20
 TALLY_READ_TIMEOUT_SECONDS = 60
 _dashboard_route = ContextVar("dashboard_tally_route", default=None)
 _active_dashboard_pcs = set()
+_report_backoff = {}
+REPORT_BUDGET = 90
+REPORT_PAUSE = 0.15
 
 
 async def _direct_http(host: str, port: int, xml_payload: str, timeout: float = 30.0) -> str:
@@ -80,7 +84,7 @@ async def dashboard_tally_read(client: Client, *, is_disconnected=None):
     if key in _active_dashboard_pcs:
         raise ConnectionError("This Tally PC is already reading a report. Wait for that read to finish.")
     _active_dashboard_pcs.add(key)
-    token = _dashboard_route.set((connector, is_disconnected))
+    token = _dashboard_route.set((connector, is_disconnected, key, monotonic() + REPORT_BUDGET))
     try:
         yield
     finally:
@@ -91,7 +95,13 @@ async def dashboard_tally_read(client: Client, *, is_disconnected=None):
 async def route_tally_xml(client: Client, xml_payload: str) -> str:
     dashboard = _dashboard_route.get()
     if dashboard is not None:
-        connector, is_disconnected = dashboard
+        connector, is_disconnected, key, deadline = dashboard
+        if _report_backoff.get(key, 0) > monotonic():
+            raise ConnectionError("Tally is recovering from a timeout. Reports pause for two minutes. Confirm Tally is responsive before trying again.")
+        _report_backoff.pop(key, None)
+        await asyncio.sleep(REPORT_PAUSE)
+        if monotonic() >= deadline:
+            raise TimeoutError("Report time limit reached. Select a shorter period or retry when Tally is idle.")
         if is_disconnected and await is_disconnected():
             raise ConnectionError("The report was closed before the next Tally export.")
     else:
@@ -111,6 +121,10 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
         raise ValueError("Dashboard requests can only export from Tally.")
     attempts = 2 if read_only and dashboard is None else 1
     timeout = TALLY_READ_TIMEOUT_SECONDS if read_only else 30.0
+    if dashboard is not None:
+        timeout = min(30.0, deadline - monotonic())
+        if timeout <= 0:
+            raise TimeoutError("Report time limit reached.")
     for attempt in range(attempts):
         try:
             if connector is not None and tunnel_manager.is_connected(connector.id):
@@ -129,6 +143,8 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
                 return await _direct_http(client.tally_host, client.tally_port, xml_payload, timeout=timeout)
             break
         except (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.ConnectError) as exc:
+            if dashboard and (isinstance(exc, (TimeoutError, httpx.TimeoutException)) or "did not respond" in str(exc)):
+                _report_backoff[key] = monotonic() + 120
             if attempt + 1 >= attempts:
                 raise
             logger.warning("Read-only Tally request timed out; retrying once client=%s error=%s", client.id, exc)

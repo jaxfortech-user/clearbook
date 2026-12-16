@@ -135,7 +135,53 @@ async def ledger_chart(gateway):
     return ledgers
 
 
-async def snapshot(client, as_of):
+async def stock_summary_nodes(gateway):
+    """Use the native item-wise report. Computing ClosingValue over a StockItem
+    master collection can keep Tally busy even after the caller disconnects.
+    Only fetch static master metadata and reject grouped or partial answers.
+    """
+    import xml.etree.ElementTree as ET
+    masters = await gateway.stock_collection("ReportItems", ["Name", "Parent", "BaseUnits", "OpeningValue"])
+    if not masters:
+        return []
+    xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
+           f'<TYPE>Data</TYPE><ID>Stock Summary</ID></HEADER><BODY><DESC><STATICVARIABLES>'
+           f'<SVCURRENTCOMPANY>{escape(gateway.company)}</SVCURRENTCOMPANY>'
+           f'<SVFROMDATE TYPE="Date">{gateway.first:%d-%b-%Y}</SVFROMDATE>'
+           f'<SVTODATE TYPE="Date">{gateway.last:%d-%b-%Y}</SVTODATE>'
+           '<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><ISITEMWISE>Yes</ISITEMWISE>'
+           '<DSPSHOWALLACCOUNTS>Yes</DSPSHOWALLACCOUNTS><DSPSHOWOPENING>Yes</DSPSHOWOPENING>'
+           '<DSPSHOWCL>Yes</DSPSHOWCL><DSPSHOWQTY>Yes</DSPSHOWQTY>'
+           '</STATICVARIABLES></DESC></BODY></ENVELOPE>')
+    root = xml_root(await route_tally_xml(gateway.client, xml))
+    seen = set()
+    name = None
+    for node in root.iter():
+        if node.tag in {"DSPACCNAME", "DSPSTKNAME"}:
+            name = txt(node, "DSPDISPNAME") or (node.text or "").strip()
+        if node.tag != "DSPSTKINFO":
+            continue
+        if name not in masters or name in seen:
+            raise ValueError("Tally returned a grouped or ambiguous Stock Summary. Check the item-wise view.")
+        seen.add(name)
+        master = masters[name]
+        closing = node.find(".//DSPCLQTY")
+        amount = node.find(".//DSPCLAMTA")
+        if amount is None:
+            amount = node.find(".//DSPCLAMT")
+        if closing is None or amount is None:
+            raise ValueError("Tally Stock Summary omitted quantity or value. Check the report settings.")
+        for target, source in (("CLOSINGBALANCE", closing), ("CLOSINGVALUE", amount),
+                               ("OPENINGBALANCE", node.find(".//DSPOPQTY"))):
+            if source is not None:
+                ET.SubElement(master, target).text = (source.text or "").strip().replace("(-)", "-").strip()
+        name = None
+    if seen != masters.keys():
+        raise ValueError("Incomplete Tally Stock Summary. Check that all items are visible before using these totals.")
+    return list(masters.values())
+
+
+async def snapshot(client, as_of, *, include_stock=True):
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection first")
     gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), as_of)
@@ -167,9 +213,11 @@ async def snapshot(client, as_of):
                 "bank_account": bool(ancestry & {"Bank Accounts","Bank OD A/c","Bank OCC A/c"}),
                 "cash_account": bool(ancestry & {"Bank Accounts","Cash-in-Hand","Bank OD A/c","Bank OCC A/c"}),
                 "investing_account": bool(ancestry & {"Fixed Assets","Investments"})})
+    if not include_stock:
+        return {"ledgers": ledgers, "company_guid": guid}
     stock_rows = []
     opening_stock = Decimal(0)
-    for node in await dated_collection(gateway, "FinancialStock", "StockItem", ["Name", "BaseUnits", "OpeningValue", "ClosingBalance", "ClosingValue"]):
+    for node in await stock_summary_nodes(gateway):
         from app.services.linked_tally import quantity
         raw = node.findtext("CLOSINGVALUE")
         if raw is None:
@@ -177,12 +225,12 @@ async def snapshot(client, as_of):
         opening = node.findtext("OPENINGVALUE")
         if opening is None:
             raise ValueError("Tally stock export omitted opening valuation")
-        opening_stock += abs(num(opening))
+        opening_stock += abs(num(opening or "0"))
         qty = quantity(txt(node,"CLOSINGBALANCE"))[0] if txt(node,"CLOSINGBALANCE") else Decimal(0)
-        if qty < 0 or (qty == 0 and num(raw) != 0):
+        if qty < 0 or (qty == 0 and num(raw or "0") != 0):
             raise ValueError("Resolve negative stock or inconsistent stock valuation before final reporting")
         stock_rows.append({"item_name": node.get("NAME") or txt(node,"NAME"), "unit": txt(node,"BASEUNITS"),
-            "qty": float(qty), "value": float(abs(num(raw)))})
+            "qty": float(qty), "value": float(abs(num(raw or "0")))})
     stock = sum((Decimal(str(r["value"])) for r in stock_rows), Decimal(0))
     manual_stock = sum((r["balance"] for r in ledgers if r["category"] == "stock"), Decimal(0))
     if manual_stock and abs(manual_stock-stock) > Decimal("0.01"):

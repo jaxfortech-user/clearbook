@@ -174,6 +174,7 @@ export default function DashboardPage() {
                     style={{
                       background: "#ffffff",
                       border: "1px solid #e3e8f2",
+                      borderTop: "var(--metric-edge)",
                       borderRadius: "12px",
                       padding: "20px",
                       display: "flex",
@@ -292,6 +293,7 @@ export default function DashboardPage() {
                     style={{
                       background: "#ffffff",
                       border: "1px solid #e3e8f2",
+                      borderTop: "var(--metric-edge)",
                       borderRadius: "12px",
                       padding: "16px 20px",
                       display: "flex",

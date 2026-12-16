@@ -275,19 +275,19 @@ export function AssistantChat({ compact = false, onClose }: Props) {
   );
 
   const header = (
-    <div style={{ padding: compact ? "12px 14px" : "0 28px", minHeight: compact ? 56 : 64, display: "flex", alignItems: "center", gap: 10, background: "#fff", borderBottom: "1px solid #e3e8f2", flexShrink: 0 }}>
-      <div style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "#eaf0fb" }}><Sparkles size={15} color="#2f52c4" /></div>
-      <div style={{ minWidth: 100, flex: 1 }}>
-        <div style={{ fontWeight: 700, fontSize: 13.5, color: "#111" }}>Ria</div>
-        <div style={{ fontSize: 10.5, color: "#8a8f99", marginTop: 2 }}>{selectedClient?.name || "Choose client context"}{selectedPeriod ? ` · ${selectedPeriod.label || selectedPeriod.period_start}` : ""}</div>
+    <header aria-label="Ria" style={{ padding: compact ? "12px 14px" : "14px var(--workspace-gutter)", minHeight: compact ? 56 : 64, display: "flex", alignItems: "center", gap: 10, background: "var(--workspace-banner)", flexWrap: "wrap", borderBottom: "1px solid var(--sidebar-panel)", flexShrink: 0 }}>
+      <div style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "var(--brand-gold)" }}><Sparkles size={15} color="var(--sidebar-navy)" /></div>
+      <div style={{ minWidth: 100, flex: 1, overflowWrap: "anywhere" }}>
+        <div style={{ fontWeight: 700, fontSize: 13.5, color: "white" }}>Ria</div>
+        <div style={{ fontSize: 10.5, color: "var(--sidebar-text)", marginTop: 2 }}>{selectedClient?.name || "Choose client context"}{selectedPeriod ? ` · ${selectedPeriod.label || selectedPeriod.period_start}` : ""}</div>
       </div>
       <select aria-label="Conversation history" value={conversationId} onChange={(e) => chooseConversation(e.target.value)} style={{ maxWidth: compact ? 130 : 240, minWidth: 82, border: "1px solid #e5e7eb", borderRadius: 8, padding: "7px 8px", color: "#50555e", background: "#fff", fontSize: 11 }}>
         <option value="">New chat</option>
         {conversations.map((thread) => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
       </select>
       <button type="button" onClick={beginNewConversation} title="Start a new conversation" style={{ background: "#f0f3f9", color: "#2f52c4", border: 0, borderRadius: 8, padding: 8, display: "grid", placeItems: "center", cursor: "pointer" }}><MessageSquarePlus size={15} /></button>
-      {!compact && conversationId && <button type="button" onClick={archiveCurrent} title="Archive this conversation" style={{ border: 0, background: "transparent", color: "#8b9099", cursor: "pointer", fontSize: 11 }}>Archive</button>}
-    </div>
+      {!compact && conversationId && <button type="button" onClick={archiveCurrent} title="Archive this conversation" style={{ border: 0, background: "transparent", color: "white", cursor: "pointer", fontSize: 11 }}>Archive</button>}
+    </header>
   );
 
   return (

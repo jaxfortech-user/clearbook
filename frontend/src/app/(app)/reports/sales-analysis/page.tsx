@@ -1,9 +1,11 @@
 "use client";
+import { localToday, useReportRequest } from "@/lib/use-tally-report";
+import { api } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
-import { fmt, reportFetch, COLORS } from "@/lib/report-utils";
+import { fmt, COLORS } from "@/lib/report-utils";
 import { RefreshCw, AlertCircle } from "lucide-react";
 
 interface SalesReport {
@@ -18,6 +20,7 @@ function Bar({ value, max, color }: { value: number; max: number; color: string 
 }
 
 export default function SalesAnalysisPage() {
+  const startRequest = useReportRequest();
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -28,21 +31,32 @@ export default function SalesAnalysisPage() {
   const [view, setView] = useState<"month" | "customer">("month");
 
   useEffect(() => {
-    const d = new Date();
-    setFromDate(`${d.getFullYear()}-01-01`);
-    setToDate(d.toISOString().slice(0, 10));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    getClients().then(rows => {
+      if (!active) return;
+      const today = localToday();
+      setFromDate(params.get("from_date") || today.slice(0, 8) + "01");
+      setToDate(params.get("to_date") || today);
+      setClients(rows);
+      setClientId(rows.find(c => c.id === params.get("client_id"))?.id ?? rows[0]?.id ?? "");
+      if (!rows.length) setError("Add a client before reading Tally.");
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
   }, []);
 
   const load = async () => {
     if (!clientId) return;
+    if (loading || !fromDate || !toDate || fromDate > toDate) return;
+    const signal = startRequest();
+    setReport(null);
     setLoading(true); setError(null);
-    try { setReport(await reportFetch(`/api/v1/reports/sales-analysis?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`)); }
+    try { setReport(await api.get(`/api/v1/reports/sales-analysis?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`, signal)); }
     catch (e: unknown) { setError(e instanceof Error ? e.message : "Error"); }
     finally { setLoading(false); }
   };
 
-  useEffect(() => { if (clientId && fromDate) load(); }, [clientId]);
+
 
   const rows = view === "month" ? report?.by_month ?? [] : report?.by_customer ?? [];
   const maxVal = Math.max(...rows.map(r => r.amount), 1);
@@ -51,22 +65,22 @@ export default function SalesAnalysisPage() {
   return (
     <div className={finance.page}>
       <Topbar title="Sales Analysis" subtitle="Live Tally data · Net revenue by customer and period (excluding VAT)"
-        actions={<button onClick={load} className={finance.action}><RefreshCw size={12} /> Refresh</button>} />
+        actions={<button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={load} className={finance.action}><RefreshCw size={12} /> Read Tally</button>} />
       <div className={finance.workspace}>
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(e.target.value);}}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           {[["From", fromDate, setFromDate], ["To", toDate, setToDate]].map(([lbl, val, set]) => (
             <div key={lbl as string} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label htmlFor={`finance-${lbl}`}>{lbl as string}</label>
-              <input id={`finance-${lbl}`} type="date" value={val as string} onChange={e => (set as (v: string) => void)(e.target.value)} />
+              <input id={`finance-${lbl}`} type="date" value={val as string} disabled={loading} onChange={e => {setReport(null); (set as (v: string) => void)(e.target.value);}} />
             </div>
           ))}
-          <button onClick={load} className={finance.action}>Load</button>
+          <button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={load} className={finance.action}>Load</button>
           <div style={{ flexWrap: "wrap", minWidth: 0,  marginLeft: "auto", display: "flex", gap: 4, background: COLORS.subtle, borderRadius: 8, padding: 3 }}>
             <button onClick={() => setView("month")} style={tab(view === "month")}>By Month</button>
             <button onClick={() => setView("customer")} style={tab(view === "customer")}>By Customer</button>

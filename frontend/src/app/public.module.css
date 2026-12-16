@@ -1,12 +1,12 @@
 .header,.brand,.explore,.header nav,.header nav a,.input,.input button,.note,.cta {
   display:flex;align-items:center;gap:9px;
 }
-.header {justify-content:space-between;padding:20px 6vw;background:white;border-bottom:1px solid #dae3f1}
+.header {justify-content:space-between;padding:20px 6vw;background:var(--workspace-banner);color:white;border-bottom:1px solid var(--sidebar-panel)}
 .brand {font-size:19px;font-weight:740;letter-spacing:-.55px;line-height:1.3;gap:12px}
-.brand small {display:block;color:#546987;font-size:12px;letter-spacing:0;font-weight:450;margin-top:2px}
-.explore,.header nav {color:#284797;font-weight:600}
+.brand small {display:block;color:var(--sidebar-text);font-size:12px;letter-spacing:0;font-weight:450;margin-top:2px}
+.explore,.header nav {color:inherit;font-weight:600}
 .header nav {gap:28px}
-.header a:hover {color:#315be1}
+.header a:hover {color:var(--brand-gold)}
 .short {display:none}
 .hero {position:relative;isolation:isolate;display:flex;justify-content:space-between;min-height:calc(100svh - 83px);padding:48px 9%;background:#eaf5ff;align-items:center}
 .scene {z-index:-1}

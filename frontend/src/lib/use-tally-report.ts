@@ -18,11 +18,12 @@ export function useTallyReport<T extends TallyReportSource>(path: "ageing" | "ba
 
   useEffect(() => {
     let cancelled = false;
-    selectDate(new Date().toISOString().slice(0, 10));
+
     getClients().then(rows => {
       if (cancelled) return;
       setClients(rows);
       selectClient(rows[0]?.id ?? "");
+      selectDate(localToday());
       if (!rows.length) setError("Add a client before reading this report.");
     }).catch(err => {
       if (!cancelled) setError(err instanceof Error ? err.message : "Could not load clients.");
@@ -65,4 +66,19 @@ export function useTallyReport<T extends TallyReportSource>(path: "ageing" | "ba
     setClientId(value: string) { reset(); selectClient(value); },
     setAsOfDate(value: string) { reset(); selectDate(value); },
   };
+}
+
+export function useReportRequest() {
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  return function startRequest() {
+    active.current?.abort();
+    active.current = new AbortController();
+    return active.current.signal;
+  };
+}
+
+export function localToday() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
 }

@@ -4,7 +4,7 @@
 
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
-import { Topbar } from "@/components/layout/topbar";
+import { Topbar, WorkspaceLoading } from "@/components/layout/topbar";
 import { DocumentPartyReview } from "@/components/document-party-review";
 import { paymentDocumentSide } from "@/lib/payment-document-side";
 import { Badge } from "@/components/ui/badge";
@@ -998,13 +998,7 @@ function DocumentDetailPage() {
 
 export default function DocumentDetailPageWrapper() {
   return (
-    <Suspense fallback={
-      <div style={{ minHeight: "100vh", background: "#f3f5fa", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
-        <div style={{ width: "18px", height: "18px", border: "2px solid #e3e8f2", borderTopColor: "#2f52c4", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
-        <span style={{ fontSize: "13px", color: "#5a6b89" }}>Loading…</span>
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      </div>
-    }>
+    <Suspense fallback={<WorkspaceLoading title="Document" />}>
       <DocumentDetailPage />
     </Suspense>
   );

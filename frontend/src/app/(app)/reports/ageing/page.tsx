@@ -1,6 +1,7 @@
 "use client";
+import { usePathname, useRouter } from "next/navigation";
 
-import { useState } from "react";
+
 import { useTallyReport, type TallyReportSource } from "@/lib/use-tally-report";
 import { Topbar } from "@/components/layout/topbar";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ function fmt(n: number) {
 
 interface AgeingRow {
   party: string;
+  invoice_reference: string;
   outstanding: number;
   bucket: string;
   days: number;
@@ -37,7 +39,7 @@ function AgeingTable({ title, data, collapsed }: { title: string; data: AgeingLe
       <table className={`${finance.table} ${finance.ageingTable}`}>
         <thead><tr>
           <th scope="col">Party</th>
-          <th scope="col">Oldest invoice</th>
+          <th scope="col">Reference</th><th scope="col">Bill date</th>
           <th scope="col">Age bucket</th>
           <th scope="col" className={finance.numeric}>Days</th>
           <th scope="col" className={finance.numeric}>Outstanding (AED)</th>
@@ -46,7 +48,7 @@ function AgeingTable({ title, data, collapsed }: { title: string; data: AgeingLe
           {data.rows.map((row, index) => (
             <tr key={index}>
               <td>{row.party}</td>
-              <td>{row.oldest_invoice_date}</td>
+              <td>{row.invoice_reference}</td><td>{row.oldest_invoice_date}</td>
               <td><span className={finance.bucket} data-oldest={row.bucket === "90+"}>{row.bucket}</span></td>
               <td className={finance.numeric}>{row.days}</td>
               <td className={finance.numeric}><strong>{fmt(row.outstanding)}</strong></td>
@@ -81,14 +83,16 @@ function AgeingTable({ title, data, collapsed }: { title: string; data: AgeingLe
 }
 
 export default function AgeingPage() {
-  const [view, setView] = useState<"ar" | "ap" | "both">("both");
+  const path = usePathname();
+  const router = useRouter();
+  const view = path.endsWith("/receivables-ageing") ? "ar" : path.endsWith("/payables-ageing") ? "ap" : "both";
   const { clients, clientId, asOfDate, report, loading, error, load, setClientId, setAsOfDate } =
     useTallyReport<AgeingReport>("ageing");
 
   return (
     <div className={finance.page}>
       <Topbar
-        title="AR/AP Ageing"
+        title={view === "ar" ? "Receivables Ageing" : view === "ap" ? "Payables Ageing" : "AR/AP Ageing"}
         subtitle="Outstanding Tally bills by age"
         actions={
           <Button type="button" onClick={load} disabled={loading || !clientId || !asOfDate}>
@@ -111,7 +115,7 @@ export default function AgeingPage() {
           </div>
           <div className={`${finance.segments} ${finance.alignEnd}`} role="group" aria-label="Ageing view">
             {([["both", "Both"], ["ar", "Receivables"], ["ap", "Payables"]] as const).map(([option, label]) => (
-              <button key={option} type="button" aria-pressed={view === option} onClick={() => setView(option)}>{label}</button>
+              <button key={option} type="button" aria-pressed={view === option} onClick={() => router.push("/reports/" + ({both:"ageing",ar:"receivables-ageing",ap:"payables-ageing"})[option])}>{label}</button>
             ))}
           </div>
         </div>

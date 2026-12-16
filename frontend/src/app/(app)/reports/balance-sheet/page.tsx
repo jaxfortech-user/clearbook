@@ -14,7 +14,7 @@ interface BalanceSheet extends TallyReportSource {
 
 function KPI({ label, value, color }: { label: string; value: number; color: string }) {
   return (
-    <div style={{ padding: "20px 24px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderRadius: 12, flex: "1 1 180px" }}>
+    <div style={{ padding: "20px 24px", background: COLORS.card, border: `1px solid ${COLORS.border}`, borderTop: "var(--metric-edge)", borderRadius: 12, flex: "1 1 180px" }}>
       <div className={finance.metricLabel}>{label}</div>
       <div style={{ fontSize: 24, fontWeight: 700, color }}>{fmt(value)}</div>
       <div style={{ fontSize: 11, color: COLORS.muted, marginTop: 4 }}>AED</div>
@@ -82,7 +82,7 @@ export default function BalanceSheetPage() {
             <KPI label="Total Assets" value={report.total_assets} color={COLORS.primary} />
             <KPI label="Total Liabilities" value={report.total_liabilities} color={COLORS.red} />
             <KPI label="Total Equity" value={report.total_equity} color={COLORS.green} />
-            <div style={{ padding: "20px 24px", background: report.balanced ? "#f0fdf4" : "#fef2f2", border: `1px solid ${report.balanced ? "#bbf7d0" : "#fecaca"}`, borderRadius: 12, flex: "1 1 180px", display: "flex", flexDirection: "column", justifyContent: "center" }}>
+            <div style={{ padding: "20px 24px", background: report.balanced ? "#f0fdf4" : "#fef2f2", border: `1px solid ${report.balanced ? "#bbf7d0" : "#fecaca"}`, borderTop: "var(--metric-edge)", borderRadius: 12, flex: "1 1 180px", display: "flex", flexDirection: "column", justifyContent: "center" }}>
               <div className={finance.metricLabel}>Balance Check</div>
               <div style={{ fontSize: 20, fontWeight: 700, color: report.balanced ? COLORS.green : COLORS.red }}>{report.balanced ? "✓ Balanced" : "⚠ Out of balance"}</div>
             </div>

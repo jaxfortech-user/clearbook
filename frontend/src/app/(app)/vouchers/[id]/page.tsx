@@ -5,7 +5,7 @@ import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { Button, buttonVariants } from "@/components/ui/button";
 import styles from "./voucher-detail.module.css";
-import { Topbar } from "@/components/layout/topbar";
+import { Topbar, WorkspaceLoading } from "@/components/layout/topbar";
 import { AlertCircle, ArrowLeft, CheckCircle, Loader2, RefreshCw, Send, Plus, Trash2, Save, Download, Receipt, BookOpen, FileText, Link2 } from "lucide-react";
 import { approveVoucher, getLedgers, type Ledger } from "@/lib/api";
 import { TradingEditor } from "@/components/trading-editor";
@@ -911,7 +911,7 @@ function VoucherDetailPage() {
 
 export default function VoucherDetailPageWrapper() {
   return (
-    <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}><Loader2 size={20} color="#2f52c4" style={{ animation: "spin 1s linear infinite" }} /><style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style></div>}>
+    <Suspense fallback={<WorkspaceLoading title="Voucher Detail" />}>
       <VoucherDetailPage />
     </Suspense>
   );

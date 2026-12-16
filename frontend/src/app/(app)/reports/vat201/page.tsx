@@ -1,10 +1,12 @@
 "use client";
+import { localToday, useReportRequest } from "@/lib/use-tally-report";
+import { api } from "@/lib/api";
 
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import finance from "@/components/finance-report.module.css";
 import { getClients, type Client } from "@/lib/api";
-import { fmt, reportFetch } from "@/lib/report-utils";
+import { fmt } from "@/lib/report-utils";
 import { AlertCircle, RefreshCw } from "lucide-react";
 
 interface Vat201Report {
@@ -42,6 +44,7 @@ const BOX_ORDER: {box:string;section:string;total?:boolean;highlight?:boolean}[]
 ];
 
 export default function Vat201Page() {
+  const startRequest = useReportRequest();
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -51,19 +54,30 @@ export default function Vat201Page() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const d = new Date();
-    setFromDate(`${d.getFullYear()}-04-01`);
-    setToDate(d.toISOString().slice(0, 10));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    getClients().then(rows => {
+      if (!active) return;
+      const today = localToday();
+      setFromDate(params.get("from_date") || today.slice(0, 8) + "01");
+      setToDate(params.get("to_date") || today);
+      setClients(rows);
+      setClientId(rows.find(c => c.id === params.get("client_id"))?.id ?? rows[0]?.id ?? "");
+      if (!rows.length) setError("Add a client before reading Tally.");
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
   }, []);
 
   const fetchReport = async () => {
     if (!clientId) return;
+    if (loading || !fromDate || !toDate || fromDate > toDate) return;
+    const signal = startRequest();
+    setReport(null);
     setLoading(true);
     setError(null);
     setReport(null);
     try {
-      setReport(await reportFetch(`/api/v1/reports/vat201?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`));
+      setReport(await api.get(`/api/v1/reports/vat201?client_id=${clientId}&from_date=${fromDate}&to_date=${toDate}`, signal));
     } catch (e: unknown) {
       setReport(null);
       setError(e instanceof Error ? e.message : "Failed to load report");
@@ -72,7 +86,7 @@ export default function Vat201Page() {
     }
   };
 
-  useEffect(() => { if (clientId) fetchReport(); }, [clientId]);
+
 
 
   const sectionColor: Record<string, string> = {
@@ -88,8 +102,8 @@ export default function Vat201Page() {
         title="VAT Form 201"
         subtitle="Live Tally values · Jaxfor Finance stores reviewed box classifications"
         actions={
-          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
-            <RefreshCw size={12} /> Refresh
+          <button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}>
+            <RefreshCw size={12} /> Read Tally
           </button>
         }
       />
@@ -99,19 +113,19 @@ export default function Vat201Page() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(e.target.value);}}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <label htmlFor="finance-from">From</label>
-            <input id="finance-from" type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} />
+            <input id="finance-from" type="date" value={fromDate} disabled={loading} onChange={e => {setReport(null); setFromDate(e.target.value);}} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <label htmlFor="finance-to">To</label>
-            <input id="finance-to" type="date" value={toDate} onChange={e => setToDate(e.target.value)} />
+            <input id="finance-to" type="date" value={toDate} disabled={loading} onChange={e => {setReport(null); setToDate(e.target.value);}} />
           </div>
-          <button onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+          <button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={fetchReport} style={{ height: "34px", padding: "0 16px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
             Load
           </button>
         </div>

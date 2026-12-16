@@ -4,22 +4,31 @@ Clearbook stores review and workflow state, but report transaction facts must be
 read back from Tally. These helpers deliberately fail closed when the selected
 company cannot be verified or Tally does not return the requested collection.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from calendar import monthrange
 from decimal import Decimal
 
 from app.services.linked_tally import TallyGateway, active, txt, num
 
 
-REPORT_VOUCHER_FIELDS = (
-    "*,AllLedgerEntries.*,LedgerEntries.*,AllInventoryEntries.*"
-    ",AllInventoryEntries.AccountingAllocations.*,AllInventoryEntries.BatchAllocations.*"
-)
 DASHBOARD_VOUCHER_FIELDS = (
     "Date,GUID,MasterID,VoucherTypeName,VoucherNumber,PartyLedgerName,IsCancelled,IsOptional,IsInvoice,"
     "LedgerEntries.LedgerName,LedgerEntries.Amount,AllLedgerEntries.LedgerName,AllLedgerEntries.Amount,"
     "AllInventoryEntries.StockItemName,AllInventoryEntries.Amount,"
     "AllInventoryEntries.AccountingAllocations.LedgerName,AllInventoryEntries.AccountingAllocations.Amount,"
     "InventoryEntries.StockItemName,InventoryEntries.Amount"
+)
+
+
+REPORT_VOUCHER_FIELDS = (
+    DASHBOARD_VOUCHER_FIELDS + ",Reference,Narration,"
+    "AllLedgerEntries.BillAllocations.Name,AllLedgerEntries.BillAllocations.BillType,"
+    "AllLedgerEntries.BillAllocations.Amount,LedgerEntries.BillAllocations.Name,"
+    "LedgerEntries.BillAllocations.BillType,LedgerEntries.BillAllocations.Amount"
+)
+DETAIL_FIELDS = REPORT_VOUCHER_FIELDS + (
+    ",AllInventoryEntries.ActualQty,InventoryEntries.ActualQty,"
+    "AllInventoryEntries.BilledQty,InventoryEntries.BilledQty"
 )
 
 
@@ -100,11 +109,18 @@ def _voucher_row(node, include_inventory=False):
                            if "vat" in entry["ledger_name"].casefold()), Decimal(0)),
     }
     if include_inventory:
+        row["master_id"] = txt(node, "MASTERID")
+        row["guid"] = txt(node, "GUID")
         row["is_invoice"] = txt(node, "ISINVOICE").casefold() == "yes"
         lines = node.findall("ALLINVENTORYENTRIES.LIST") or node.findall("INVENTORYENTRIES.LIST")
         row["inventory_lines"] = [
             {"name": txt(line, "STOCKITEMNAME"), "amount": num(line.findtext("AMOUNT"))}
             for line in lines if txt(line, "STOCKITEMNAME") and line.findtext("AMOUNT", "").strip()
+        ]
+        row["stock_lines"] = [
+            {"item": txt(line, "STOCKITEMNAME"), "actual": txt(line, "ACTUALQTY"),
+             "billed": txt(line, "BILLEDQTY"), "amount": num(txt(line, "AMOUNT")) if txt(line, "AMOUNT") else None}
+            for line in lines if txt(line, "STOCKITEMNAME")
         ]
     return row
 
@@ -149,14 +165,24 @@ async def tally_report_vouchers(client, start: date, end: date, *, include_inven
         raw_begin = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
         try:
             query_start = max(start, datetime.strptime(raw_begin, "%Y%m%d").date())
-        except ValueError:
-            pass
-    return await report_voucher_window(gateway, query_start, end, include_inventory=include_inventory)
+        except ValueError as exc:
+            raise ValueError("Tally did not return the books start date. Cannot safely read outstanding bills.") from exc
+    if start > end:
+        raise ValueError("Choose an end date on or after the start date.")
+    rows = []
+    while query_start <= end:
+        last = min(end, query_start.replace(day=monthrange(query_start.year, query_start.month)[1]))
+        rows.extend(await report_voucher_window(gateway, query_start, last, include_inventory=include_inventory,
+                                                detail=include_inventory))
+        if last == end:
+            break
+        query_start = last + timedelta(days=1)
+    return rows
 
 
-async def report_voucher_window(gateway, start, end, *, include_inventory=False):
+async def report_voucher_window(gateway, start, end, *, include_inventory=False, detail=False):
     """Read and validate a voucher window from an already verified company."""
-    fields = DASHBOARD_VOUCHER_FIELDS if include_inventory else REPORT_VOUCHER_FIELDS
+    fields = DETAIL_FIELDS if detail else DASHBOARD_VOUCHER_FIELDS if include_inventory else REPORT_VOUCHER_FIELDS
     nodes = await gateway._vouchers(start, end, fields)
     # Tally's collection FILTER is an optimization, not the final authority for
     # the requested period. Some Tally exports include rows outside the static

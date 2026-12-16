@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -11,7 +11,7 @@ import {
   BookOpen,
   ChevronDown,
   LogOut,
-  TrendingUp,
+  TrendingUp, Boxes, Wallet, ShieldCheck, Scale, Settings, Library,
   Landmark,
   ClipboardCheck,
   Building2,
@@ -26,26 +26,8 @@ const nav = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { href: "/clients", label: "Clients", icon: Users },
   { href: "/documents", label: "Documents", icon: FileText },
-  { href: "/review", label: "Accounting review", icon: ClipboardCheck },
+  { href: "/review", label: "Accounting Review", icon: ClipboardCheck },
   { href: "/vouchers", label: "Vouchers", icon: Receipt },
-];
-
-const reportsNav = [
-  { href: "/reports/trading-dashboard", label: "Trading Dashboards", icon: LayoutDashboard },
-  { href: "/reports/vat", label: "VAT Workings", icon: TrendingUp },
-  { href: "/reports/vat201", label: "VAT Form 201", icon: TrendingUp },
-  { href: "/reports/ageing", label: "AR/AP Ageing", icon: TrendingUp },
-  { href: "/reports/balance-sheet", label: "Balance Sheet", icon: Landmark },
-  { href: "/reports/tax-invoice-register", label: "Tax Invoice Register", icon: TrendingUp },
-  { href: "/reports/purchase-register", label: "Purchase Register", icon: TrendingUp },
-  { href: "/reports/party-ledger", label: "Party Ledger", icon: TrendingUp },
-  { href: "/reports/sales-analysis", label: "Sales Analysis", icon: TrendingUp },
-  { href: "/reports/voucher-register", label: "Voucher Register", icon: TrendingUp },
-  { href: "/reports/cash-flow", label: "Cash Flow", icon: TrendingUp },
-  { href: "/reports/expense-analysis", label: "Expense Analysis", icon: TrendingUp },
-  { href: "/reports/outstanding", label: "Outstanding Invoices", icon: TrendingUp },
-  { href: "/bank-rec", label: "Bank Reconciliation", icon: Landmark },
-  { href: "/checklist", label: "Month-end Checklist", icon: ClipboardCheck },
 ];
 
 const settingsNav = [
@@ -74,20 +56,53 @@ function NavLinks({ items, pathname, onNavigate }: {
   });
 }
 
-const financeLinks = [{ href: "/reports", label: "Financial Reports", icon: Landmark }, ...reportsNav];
+const reportGroup = (title: string, icon: NavigationItem["icon"], rows: string[][]) => ({
+  title, icon, items: rows.map(([label, path]) => ({ label, icon, href: path.startsWith("/") ? path : "/reports/" + path })),
+});
+
+const groups = [
+  reportGroup("Business Intelligence", LayoutDashboard, [
+    ["Financial Dashboard", "trading-dashboard"], ["Sales Dashboard", "sales-dashboard"], ["Purchase Dashboard", "purchase-dashboard"],
+  ]),
+  reportGroup("Financial Statements", Landmark, [
+    ["Balance Sheet", "balance-sheet"], ["Profit & Loss", "profit-loss"], ["Trial Balance", "trial-balance"], ["Cash Flow", "cash-flow"],
+  ]),
+  reportGroup("Accounting Registers", Library, [
+    ["Day Book", "day-book"], ["Sales Register", "tax-invoice-register"], ["Purchase Register", "purchase-register"],
+    ["Voucher Register", "voucher-register"], ["Party Ledger", "party-ledger"],
+  ]),
+  reportGroup("Receivables & Payables", Wallet, [
+    ["Receivables Ageing", "receivables-ageing"], ["Payables Ageing", "payables-ageing"], ["Outstanding Invoices", "outstanding"],
+  ]),
+  reportGroup("Inventory", Boxes, [
+    ["Stock Summary", "stock-summary"], ["Stock Movement", "stock-movement"], ["Stock Valuation", "stock-valuation"], ["Inventory Analysis", "inventory-analysis"],
+  ]),
+  reportGroup("Tax & Compliance", Scale, [
+    ["VAT Dashboard", "vat-dashboard"], ["VAT Computation", "vat"], ["VAT 201", "vat201"], ["VAT Reconciliation", "vat-reconciliation"],
+  ]),
+  reportGroup("Banking", TrendingUp, [
+    ["Bank Reconciliation", "/bank-rec"], ["Bank Statements", "bank-statements"],
+  ]),
+  reportGroup("Audit & Verification", ShieldCheck, [
+    ["Invoice Audit Trail", "invoice-audit"], ["Tally Reconciliation", "tally-reconciliation"],
+    ["Accounting Exceptions", "accounting-exceptions"], ["Month-end Checklist", "/checklist"],
+  ]),
+  { title: "Settings", icon: Settings, items: settingsNav },
+];
 const adminLinks = [{ href: "/admin/tenants", label: "Tenants", icon: Building2 }];
+
+function onStorageChange(refresh: () => void) {
+  window.addEventListener("storage", refresh);
+  return () => window.removeEventListener("storage", refresh);
+}
 
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [userOpen, setUserOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [authUser, setAuthUser] = useState<ReturnType<typeof getAuthUser>>(null);
-  const inFinance = financeLinks.some(({ href }) => pathname === href || pathname.startsWith(href + "/"));
-
-  useEffect(() => {
-    setAuthUser(getAuthUser());
-  }, []);
+  const serializedUser = useSyncExternalStore(onStorageChange, () => JSON.stringify(getAuthUser()), () => "null");
+  const authUser: ReturnType<typeof getAuthUser> = JSON.parse(serializedUser);
 
   useEffect(() => {
     if (!mobileOpen && !userOpen) return;
@@ -143,18 +158,17 @@ export function Sidebar() {
             <p className="sidebar-label">Workspace</p>
             <NavLinks items={nav} {...linkProps} />
           </div>
-          <details className="sidebar-group sidebar-finance" key={String(inFinance)} open={inFinance}>
-            <summary className="sidebar-link">
-              <Landmark size={17} strokeWidth={1.8} aria-hidden />
-              <span>Dashboard</span>
-              <ChevronDown className="sidebar-chevron" size={15} aria-hidden />
-            </summary>
-            <div className="sidebar-nested"><NavLinks items={financeLinks} {...linkProps} /></div>
-          </details>
-          <div className="sidebar-group">
-            <p className="sidebar-label">Settings</p>
-            <NavLinks items={settingsNav} {...linkProps} />
-          </div>
+          {groups.map(({ title, icon: Icon, items }) => {
+            const current = items.some(item => item.href === pathname);
+            return <details className="sidebar-group sidebar-finance" key={title + String(current)} open={current}>
+              <summary className="sidebar-link">
+                <Icon size={17} strokeWidth={1.8} aria-hidden />
+                <span>{title}</span>
+                <ChevronDown className="sidebar-chevron" size={15} aria-hidden />
+              </summary>
+              <div className="sidebar-nested"><NavLinks items={items} {...linkProps} /></div>
+            </details>;
+          })}
           {authUser?.role === "super_admin" && (
             <div className="sidebar-group">
               <p className="sidebar-label">Platform admin</p>

@@ -1,0 +1,121 @@
+import unittest
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from xml.etree import ElementTree as ET
+
+from fastapi import FastAPI
+from httpx import AsyncClient, ASGITransport
+
+from app.api.v1 import reports
+from app.core.database import get_db
+from app.core import tally_routing as routing
+from app.services import report_views as views
+from app.services.tally_report_data import tally_report_vouchers
+
+AUG = date(2026, 8, 1)
+END = date(2026, 8, 31)
+COMPANY = ET.fromstring("<COMPANY><GUID>good</GUID><BOOKSFROM>20260729</BOOKSFROM></COMPANY>")
+BILL = ET.fromstring("""<VOUCHER><DATE>20260809</DATE><GUID>abc</GUID><MASTERID>77</MASTERID>
+<VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>21</VOUCHERNUMBER>
+<PARTYLEDGERNAME>Palm</PARTYLEDGERNAME>
+<LEDGERENTRIES.LIST><LEDGERNAME>Palm</LEDGERNAME><AMOUNT>-105</AMOUNT></LEDGERENTRIES.LIST>
+<LEDGERENTRIES.LIST><LEDGERNAME>Output VAT</LEDGERNAME><AMOUNT>5</AMOUNT></LEDGERENTRIES.LIST>
+<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Valve</STOCKITEMNAME><ACTUALQTY>-2 Pcs</ACTUALQTY>
+<AMOUNT>100</AMOUNT><ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Sales</LEDGERNAME>
+<AMOUNT>100</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST></VOUCHER>""")
+
+
+class ReportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = SimpleNamespace(id="test", tenant_id="firm", tally_company="Test",
+                                      tally_setup={"company_guid": "good"}, tally_direct_mode=False)
+        self.connector = SimpleNamespace(id="test-pc", name="Test PC")
+        self.enterContext(patch.object(routing, "_connector_for_client", AsyncMock(return_value=self.connector)))
+        self.enterContext(patch.object(routing, "REPORT_PAUSE", 0))
+        self.addCleanup(routing._report_backoff.pop, ("connector", "test-pc"), None)
+
+    async def test_all_routes_use_guard_and_busy_request_does_not_export(self):
+        app = FastAPI()
+        app.include_router(reports.router)
+        app.dependency_overrides[reports._require_report_client] = lambda: self.client
+        app.dependency_overrides[get_db] = lambda: None
+        for route in reports.router.routes:
+            self.assertIn(reports._protect_reports, [d.call for d in route.dependant.dependencies])
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://unit") as api:
+            with patch.object(views, "report_view", AsyncMock(return_value={"rows": [], "metrics": {}})) as read:
+                url = "/views/day-book?client_id=test&from_date=2026-08-01&to_date=2026-08-31"
+                async with routing.dashboard_tally_read(self.client):
+                    self.assertEqual((await api.get(url)).status_code, 409)
+                read.assert_not_awaited()
+                result = await api.get(url)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["source"], "tally_live")
+                read.assert_awaited_once()
+                self.assertFalse(routing._active_dashboard_pcs)
+
+    async def test_timeout_does_not_retry_and_next_read_cools_down(self):
+        xml = "<TALLYREQUEST>Export</TALLYREQUEST>"
+        manager = routing.tunnel_manager
+        with patch.object(manager, "is_connected", return_value=True), patch.object(manager, "tally_alive", return_value=True), patch.object(manager, "send_and_wait", AsyncMock(side_effect=TimeoutError())) as send:
+            async with routing.dashboard_tally_read(self.client):
+                with self.assertRaises(TimeoutError):
+                    await routing.route_tally_xml(self.client, xml)
+            async with routing.dashboard_tally_read(self.client):
+                with self.assertRaisesRegex(ConnectionError, "recovering"):
+                    await routing.route_tally_xml(self.client, xml)
+            send.assert_awaited_once()
+
+    async def test_month_windows_and_report_projections(self):
+        with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
+                views.TallyGateway, "_vouchers", AsyncMock(return_value=[BILL])) as export:
+            rows = await tally_report_vouchers(self.client, date(1900, 1, 1), END, include_inventory=True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([call.args[:2] for call in export.await_args_list],
+                         [(date(2026, 7, 29), date(2026, 7, 31)), (AUG, END)])
+        self.assertNotIn("*", export.await_args.args[2])
+        self.assertEqual(views.journal_rows(rows, "day-book")[0]["Credit"], 105)
+        self.assertEqual(views.journal_rows(rows, "stock-movement")[0]["Actual qty"], "-2 Pcs")
+        self.assertEqual(views.journal_rows(rows, "invoice-audit")[0]["Tally ID"], "abc")
+        self.assertEqual(views.vat_dashboard(rows)["metrics"]["Output VAT"], 5)
+        before = {"Palm": ("Debtors", Decimal(0)), "Sales": ("Income", Decimal(0)), "Output VAT": ("Tax", Decimal(0))}
+        after = {"Palm": ("Debtors", Decimal(105)), "Sales": ("Income", Decimal(-100)), "Output VAT": ("Tax", Decimal(-4))}
+        for view in views.CONTROLS:
+            data = views.reconcile(before, after, rows, view, {"Palm"}, [])
+            self.assertEqual(data["metrics"]["Ledger exceptions"], 0 if view == "bank-statements" else 1)
+            if view == "accounting-exceptions":
+                self.assertEqual(len(data["rows"]), 1)
+                self.assertEqual(data["rows"][0]["Difference"], 1)
+
+    async def test_native_stock_summary_never_requests_computed_stock_master_values(self):
+        gateway = views.TallyGateway(self.client, "Test", AUG, END)
+        def masters(*args):
+            return {"Valve": ET.fromstring('<STOCKITEM NAME="Valve"><OPENINGVALUE>-40</OPENINGVALUE></STOCKITEM>')}
+        xml = ("<ENVELOPE><DSPACCNAME><DSPDISPNAME>Valve</DSPDISPNAME></DSPACCNAME>"
+               "<DSPSTKINFO><DSPSTKCL><DSPCLQTY>3 Pcs</DSPCLQTY><DSPCLAMTA>-60</DSPCLAMTA>"
+               "</DSPSTKCL></DSPSTKINFO></ENVELOPE>")
+        with patch.object(gateway, "stock_collection", AsyncMock(side_effect=masters)) as catalog, patch(
+                "app.services.financial_reports.route_tally_xml",
+                AsyncMock(side_effect=[xml, "<ENVELOPE/>", xml.replace("Valve", "Primary")])) as send:
+            data = views.stock_rows(await views.stock_summary_nodes(gateway), "stock-valuation")
+            self.assertEqual(data["metrics"]["Closing value (AED)"], 60)
+            self.assertFalse({"ClosingBalance", "ClosingValue", "CostingMethod"} & set(catalog.await_args.args[1]))
+            self.assertIn("<ID>Stock Summary</ID>", send.await_args.args[1])
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    await views.stock_summary_nodes(gateway)
+
+    async def test_stock_identity_and_incomplete_response(self):
+        with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
+                views, "dated_collection", AsyncMock(return_value=[])) as export:
+            self.client.tally_setup = {"company_guid": "different"}
+            with self.assertRaises(ValueError):
+                await views.inventory(self.client, AUG, END, "stock-summary")
+            export.assert_not_awaited()
+        with self.assertRaises(ValueError):
+            views.stock_rows([ET.fromstring('<STOCKITEM NAME="Missing"/>')], "stock-summary")
+        item = ET.fromstring('<STOCKITEM NAME="Valve"><OPENINGBALANCE>5 Pcs</OPENINGBALANCE>'
+                             '<CLOSINGBALANCE>3 Pcs</CLOSINGBALANCE><CLOSINGVALUE>-60</CLOSINGVALUE></STOCKITEM>')
+        for view in views.INVENTORY:
+            self.assertEqual(views.stock_rows([item], view)["metrics"]["Closing value (AED)"], 60)

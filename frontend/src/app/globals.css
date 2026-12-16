@@ -68,6 +68,19 @@ body {
   background: var(--color-surface);
   box-shadow: -1px 0 0 var(--color-border), -4px 0 8px rgb(0 0 0 / 3%);
 }
+/* Legacy registers include inline cell colours. Keep sticky column headings
+   consistent without overriding body row labels, status colours or totals. */
+.app-content table > thead > tr > th, .workspace-columns {
+  background: var(--sidebar-panel) !important;
+  color: white !important;
+}
+@layer base {
+  .app-content table > thead > tr > th { padding: 9px 12px; }
+}
+.app-content thead th :where(button, a):focus-visible {
+  outline: 2px solid var(--brand-gold);
+  outline-offset: 1px;
+}
 .mobile-navigation, .navigation-backdrop { display: none; }
 
 @media (max-width: 720px) {
@@ -123,6 +136,8 @@ body {
   --sidebar-panel: #22345e;
   --sidebar-active: #3455a6;
   --sidebar-text: #d0daef;
+  --workspace-banner: linear-gradient(110deg, var(--sidebar-navy) 8%, var(--sidebar-panel) 55%, var(--sidebar-active));
+  --metric-edge: 3px solid var(--sidebar-active);
   --brand-gold: #e8b759;
   --workspace-gutter: clamp(18px, 3.15vw, 52px);
   --workspace-block: clamp(24px, 3vw, 40px);
@@ -202,7 +217,8 @@ body {
 .workspace-header {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px 24px;
   padding: clamp(24px, 3vw, 42px) var(--workspace-gutter) clamp(20px, 2.25vw, 32px);
-  background: var(--color-surface); border-bottom: 1px solid var(--color-border);
+  background: var(--workspace-banner);
+  border-bottom: 1px solid var(--sidebar-panel);
 }
 .workspace-heading { position: relative; padding-inline-start: 14px; }
 .workspace-heading::before {
@@ -211,11 +227,13 @@ body {
 }
 .workspace-heading h1 {
   font-size: clamp(1.7rem, 2.2vw, 2.55rem); font-weight: 720;
-  letter-spacing: -.035em; line-height: 1.14; color: var(--sidebar-navy);
+  letter-spacing: -.035em; line-height: 1.14; color: white;
 }
-.workspace-heading p { margin-top: 7px; font-size: 1rem; color: var(--color-text-muted); }
+.workspace-heading p { margin-top: 7px; font-size: 1rem; color: #e1e9fb; }
 .workspace-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .workspace-actions :where(button, a) { min-height: 38px; }
+.workspace-actions { background: white; padding: 4px; border-radius: 12px; }
+.workspace-actions:empty { display: none; }
 .dashboard-content { display: flex; flex-direction: column; gap: 26px; padding: var(--workspace-block) var(--workspace-gutter); }
 
 .login-shell {
@@ -262,3 +280,15 @@ body {
   border-radius: 12px; background: var(--color-accent-soft); color: var(--color-accent);
 }
 .document-dropzone-hint { max-width: 58ch; font-size: 12px; color: var(--color-text-muted); }
+
+.sidebar-group + .sidebar-finance { margin-top: 3px; }
+.sidebar-finance summary { font-size: 13px; }
+.sidebar-finance[open] summary { color: white; }
+.sidebar-finance[open] summary > svg:first-child { color: var(--brand-gold); }
+.sidebar-nested .sidebar-link { min-height: 34px; }
+
+.workspace-progress { height: 3px; background: var(--brand-gold); transform-origin: left; }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-progress { animation: workspace-loading 1.4s ease-in-out infinite alternate; }
+  @keyframes workspace-loading { from { transform: scaleX(.12); } to { transform: scaleX(.9); } }
+}

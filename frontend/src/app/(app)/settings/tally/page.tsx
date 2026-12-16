@@ -3,7 +3,7 @@ import { CompanyTallySetup } from "@/components/company-tally-setup";
 
 import { useEffect, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { Topbar } from "@/components/layout/topbar";
+import { Topbar, WorkspaceLoading } from "@/components/layout/topbar";
 import { AlertCircle, CheckCircle, Loader2, Plug, Copy, Check, Database, Monitor } from "lucide-react";
 import Link from "next/link";
 
@@ -449,7 +449,7 @@ function TallySettingsInner() {
 
 export default function TallySettingsPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<WorkspaceLoading title="Settings" />}>
       <TallySettingsInner />
     </Suspense>
   );

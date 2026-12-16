@@ -1,4 +1,7 @@
 "use client";
+import { localToday, useReportRequest } from "@/lib/use-tally-report";
+
+import { usePathname, useRouter } from "next/navigation";
 
 import { Fragment, useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
@@ -97,7 +100,7 @@ function PLView({ report }: { report: PLReport }) {
           { label: "Total Expenses", value: report.total_expenses, color: "#dc2626", bg: "#fef2f2" },
           { label: profit ? "Net Profit" : "Net Loss", value: Math.abs(report.net_profit), color: profit ? "#059669" : "#dc2626", bg: profit ? "#f0fdf4" : "#fef2f2" },
         ].map(({ label, value, color, bg }) => (
-          <div key={label} style={{ padding: "16px 20px", background: bg, border: "1px solid #e3e8f2", borderRadius: "12px" }}>
+          <div key={label} style={{ padding: "16px 20px", background: bg, border: "1px solid #e3e8f2", borderTop: "var(--metric-edge)", borderRadius: "12px" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#5a6b89", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "6px" }}>{label}</div>
             <div style={{ fontSize: "22px", fontWeight: 700, color, fontFamily: "monospace" }}>AED {fmt(value)}</div>
           </div>
@@ -159,28 +162,47 @@ function PLView({ report }: { report: PLReport }) {
 }
 
 export default function ReportsPage() {
+  const startRequest = useReportRequest();
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
-  const [reportType, setReportType] = useState<ReportType>("profit_loss");
+  const path = usePathname();
+  const router = useRouter();
+  const reportType: ReportType = path.endsWith("/trial-balance") ? "trial_balance" : "profit_loss";
   const [report, setReport] = useState<TrialBalanceReport | PLReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    getClients().then(rows => {
+      if (!active) return;
+      const today = localToday();
+      setFromDate(params.get("from_date") || today.slice(0, 8) + "01");
+      setToDate(params.get("to_date") || today);
+      setClients(rows);
+      setClientId(rows.find(c => c.id === params.get("client_id"))?.id ?? rows[0]?.id ?? "");
+      if (!rows.length) setError("Add a client before reading Tally.");
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
   }, []);
 
   const fetchReport = async () => {
     if (!clientId) return;
+    if (loading || !fromDate || !toDate || fromDate > toDate) return;
+    const signal = startRequest();
+    setReport(null);
     setLoading(true);
     setError(null);
     try {
       if (reportType === "profit_loss") {
-        const nextReport = await getPLReport(clientId);
+        const nextReport = await getPLReport(clientId, fromDate, toDate, signal);
         if (nextReport.source !== "tally_live") throw new Error("Live data unavailable. This report was not confirmed as coming from Tally.");
         setReport(nextReport);
       } else {
-        const nextReport = await getTrialBalance(clientId);
+        const nextReport = await getTrialBalance(clientId, fromDate, toDate, signal);
         if (nextReport.source !== "tally_live") throw new Error("Live data unavailable. This report was not confirmed as coming from Tally.");
         setReport(nextReport);
       }
@@ -193,20 +215,20 @@ export default function ReportsPage() {
     }
   };
 
-  useEffect(() => { if (clientId) fetchReport(); }, [clientId, reportType]);
+
 
 
   return (
     <div className={finance.page}>
       <Topbar
-        title="Financial Reports"
+        title={reportType === "trial_balance" ? "Trial Balance" : "Profit & Loss"}
         subtitle="Tally-sourced reports"
         actions={
-          <button onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
+          <button disabled={loading || !clientId || !fromDate || !toDate || fromDate > toDate} onClick={fetchReport} style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
             onMouseEnter={e => (e.currentTarget.style.background = "#2444a8")}
             onMouseLeave={e => (e.currentTarget.style.background = "#2f52c4")}
           >
-            <RefreshCw size={12} /> Refresh
+            <RefreshCw size={12} /> Read Tally
           </button>
         }
       />
@@ -216,13 +238,19 @@ export default function ReportsPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(e.target.value);}}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <label>From<input type="date" value={fromDate} disabled={loading} onChange={e => {setReport(null); setFromDate(e.target.value);}} /></label>
+          </div>
+          <div className={finance.field}>
+            <label>To<input type="date" value={toDate} disabled={loading} onChange={e => {setReport(null); setToDate(e.target.value);}} /></label>
+          </div>
+          <div className={finance.field}>
             <label htmlFor="finance-report-type">Report Type</label>
-            <select id="finance-report-type" value={reportType} onChange={e => setReportType(e.target.value as ReportType)}>
+            <select id="finance-report-type" value={reportType} onChange={e => router.push(e.target.value === "trial_balance" ? "/reports/trial-balance" : "/reports/profit-loss")}>
               <option value="profit_loss">Profit & Loss</option>
               <option value="trial_balance">Trial Balance</option>
             </select>

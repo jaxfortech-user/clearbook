@@ -35,7 +35,7 @@
 .sourceStamp { display: grid; gap: 3px; font-size: 12px; }
 
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 14px; margin: 0; }
-.metric { padding: 16px 18px; }
+.metric { padding: 16px 18px; border-top: var(--metric-edge); }
 .metric dt { display: flex; gap: 8px; align-items: center; color: var(--color-text-secondary); font-size: 13px; }
 .metric svg { flex-shrink: 0; color: var(--color-accent); }
 .metric dd { margin: 7px 0 0; color: var(--sidebar-navy); font-weight: 700; font-size: clamp(1.25rem, 2vw, 1.75rem); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -65,7 +65,7 @@
 .monthLabel { padding: 7px 0; color: var(--color-text-secondary); font-size: 11px; white-space: nowrap; }
 .reportLink { display: inline-flex; justify-self: start; gap: 8px; align-items: center; color: var(--color-accent); font-size: 13px; font-weight: 650; }
 .status, .error { padding: 12px 14px; margin: 0; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
-.status { background: var(--color-background-soft); color: var(--color-text-secondary); }
+.status { background: var(--color-accent-soft); color: var(--sidebar-navy); border-inline-start: var(--metric-edge); }
 .error { background: #fef2f2; color: #991b1b; }
 
 @media (max-width: 1100px) { .panels { grid-template-columns: minmax(0, 1fr); } }

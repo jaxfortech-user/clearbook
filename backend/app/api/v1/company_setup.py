@@ -56,6 +56,12 @@ async def refresh_setup(client_id: str, db=Depends(get_db), user=Depends(get_cur
 
 
 async def live_bank_accounts(client):
+    from app.core.tally_routing import dashboard_tally_read
+    async with dashboard_tally_read(client):
+        return await _read_bank_accounts(client)
+
+
+async def _read_bank_accounts(client):
     from datetime import date
     from app.services.linked_tally import TallyGateway, txt
     gateway=TallyGateway(client,client.tally_company,date.today(),date.today())

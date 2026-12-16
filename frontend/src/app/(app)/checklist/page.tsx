@@ -1,4 +1,5 @@
 "use client";
+import { TallyPanel } from "@/components/tally-view";
 
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
@@ -50,7 +51,7 @@ export default function ChecklistPage() {
     setPeriod(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
     setMonthOptions(Array.from({ length: 12 }, (_, i) => {
       const d = new Date(now);
-      d.setMonth(d.getMonth() - i);
+      d.setMonth(d.getMonth() - i, 1);
       const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
       return { val, label: d.toLocaleDateString("en-AE", { month: "long", year: "numeric" }) };
     }));
@@ -95,7 +96,7 @@ export default function ChecklistPage() {
   return (
     <div className={finance.page}>
       <Topbar
-        title="Accounting period checklist"
+        title="Month-end Checklist"
         subtitle={checklist ? `${checklist.summary.complete}/${checklist.summary.total} complete` : "Month-end closing tasks"}
       />
 
@@ -128,6 +129,8 @@ export default function ChecklistPage() {
             </div>
           )}
         </div>
+
+        {clientId && period && <TallyPanel key={clientId+period} view="month-end" month={period} client={clientId}/>}
 
         {loading && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "60px 0", gap: "10px" }}>
