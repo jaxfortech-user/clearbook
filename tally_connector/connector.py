@@ -40,20 +40,34 @@ log = logging.getLogger(__name__)
 _MUTEX_NAME = "Global\\ClearbookConnector_SingleInstance"
 
 
-def _acquire_single_instance():
+def _acquire_single_instance(*, notify=False):
     """Return a mutex handle or exit if another instance is already running."""
     import ctypes
     from ctypes import wintypes
-    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateMutexW
-    create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    # CreateMutexW requests full access to an existing object. An older
+    # elevated connector may grant a normal user only SYNCHRONIZE.
+    create = kernel.CreateMutexExW
+    create.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
     create.restype = wintypes.HANDLE
-    mutex = create(None, False, _MUTEX_NAME)
+    synchronize = 0x00100000
+    ctypes.set_last_error(0)
+    mutex = create(None, _MUTEX_NAME, 0, synchronize)
     err = ctypes.get_last_error()
-    if not mutex:
-        raise ctypes.WinError(err)
-    if err == 183:
-        log.info("Connector already running. Exiting duplicate.")
-        sys.exit(0)
+    if not mutex or err == 183:
+        if mutex:
+            kernel.CloseHandle(wintypes.HANDLE(mutex))
+            message = "Clearbook Connector is already running."
+            log.info(message)
+        else:
+            message = f"Windows could not check for another connector (error {err})."
+            log.error(message)
+        if notify:
+            ctypes.windll.user32.MessageBoxW(
+                None, message + "\n\nTo upgrade, open the Windows system tray, right-click "
+                "Clearbook Connector, choose Exit, then open the new connector again. "
+                "You can leave Tally open.", "Jaxfor Finance", 0x40)
+        sys.exit(0 if mutex else 1)
     return mutex  # keep reference alive for process lifetime
 
 
@@ -371,7 +385,7 @@ def _keep_awake() -> None:
 
 
 def main():
-    _mutex = _acquire_single_instance()   # exits if already running
+    _mutex = _acquire_single_instance(notify=True)
     _keep_awake()
 
     stop_event = threading.Event()

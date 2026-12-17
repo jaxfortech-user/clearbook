@@ -80,6 +80,18 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
 
+    def test_access_denied_stops_safely(self):
+        with patch.object(ctypes, "WinDLL") as dll:
+            create = dll.return_value.CreateMutexExW
+            def denied(*args):
+                ctypes.set_last_error(5)
+                return None
+            create.side_effect = denied
+            with self.assertRaises(SystemExit) as result:
+                c._acquire_single_instance()
+            self.assertEqual(result.exception.code, 1)
+            create.assert_called_once_with(None, c._MUTEX_NAME, 0, 0x100000)
+
     def test_autostart_uses_quoted_current_executable(self):
         with patch.object(c, "winreg") as reg, patch.object(c.sys, "frozen", True, create=True):
             c._set_autostart(True)
