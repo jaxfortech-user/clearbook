@@ -67,6 +67,37 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                     await routing.route_tally_xml(self.client, xml)
             send.assert_awaited_once()
 
+    async def test_connector_timeout_is_not_a_missing_collection(self):
+        manager = routing.tunnel_manager
+        with patch.object(manager, "is_connected", return_value=True), patch.object(
+                manager, "send_and_wait", AsyncMock(return_value="<ERROR>Tally did not respond.</ERROR>")) as send:
+            async with routing.dashboard_tally_read(self.client):
+                xml = "<TALLYREQUEST>Export</TALLYREQUEST>"
+                with self.assertRaisesRegex(ConnectionError, "did not respond"):
+                    await routing.route_tally_xml(self.client, xml)
+                with self.assertRaisesRegex(ConnectionError, "recovering"):
+                    await routing.route_tally_xml(self.client, xml)
+            send.assert_awaited_once()
+
+    async def test_bank_controls_only_read_bank_balances(self):
+        calls = []
+        async def read(gateway, kind, name, fields):
+            if kind == "Company":
+                return COMPANY
+            calls.append((name, gateway.last, fields[-1]))
+            return ET.fromstring('<LEDGER><CLOSINGBALANCE>-51454.05</CLOSINGBALANCE></LEDGER>')
+        groups = [ET.fromstring('<GROUP NAME="Local"><PARENT>Bank Accounts</PARENT></GROUP>')]
+        ledgers = [ET.fromstring('<LEDGER NAME="Bank"><PARENT>Local</PARENT></LEDGER>'),
+                   ET.fromstring('<LEDGER NAME="Sales"><PARENT>Sales Accounts</PARENT></LEDGER>')]
+        with patch.object(views.TallyGateway, "object", read), patch.object(
+                views.TallyGateway, "collection", AsyncMock(side_effect=[groups, ledgers])), patch.object(
+                views, "dated_collection", AsyncMock(side_effect=AssertionError)), patch.object(
+                views, "tally_report_vouchers", AsyncMock(return_value=[])):
+            report = await views.controls(self.client, AUG, END, "bank-statements")
+        self.assertEqual(calls, [("Bank", date(2026, 7, 31), "ClosingBalance"), ("Bank", END, "ClosingBalance")])
+        self.assertEqual(report["rows"][0]["Opening"], Decimal("51454.05"))
+        self.assertEqual(report["rows"][0]["Closing"], Decimal("51454.05"))
+
     async def test_month_windows_and_report_projections(self):
         with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
                 views.TallyGateway, "_vouchers", AsyncMock(return_value=[BILL])) as export:

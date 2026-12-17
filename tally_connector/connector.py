@@ -11,6 +11,7 @@ import logging
 import os
 import hashlib
 import re
+import subprocess
 import xml.etree.ElementTree as ET
 from urllib.parse import urlencode
 import sys
@@ -131,9 +132,30 @@ def company_id(name):
     return hashlib.sha256(name.strip().casefold().encode()).hexdigest()
 
 
+def pending_local_read(host, port):
+    """Don't queue more XML while Tally still holds a timed-out local request."""
+    if host not in ("localhost", "127.0.0.1"):
+        return False
+    try:
+        result = subprocess.run(
+            [str(Path(os.environ["SystemRoot"]) / "System32" / "netstat.exe"), "-an", "-p", "tcp"],
+            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError, KeyError):
+        return False
+    for line in result.stdout.splitlines():
+        row = line.split()
+        if (len(row) >= 4 and row[1] == f"127.0.0.1:{port}".encode()
+                and row[3] == b"CLOSE_WAIT"):
+            return True
+    return False
+
+
 async def probe(host, port):
     """Require a completed XML export. A frozen Tally can still accept TCP."""
     try:
+        if _state == "unresponsive" and await asyncio.to_thread(pending_local_read, host, port):
+            return "unresponsive", set()
         xml = await asyncio.wait_for(forward_to_tally(_HEALTH_XML, host, port), 4)
         root = ET.fromstring(xml.replace("\x00", "").lstrip("\ufeff"))
         if root.findtext("./HEADER/STATUS") != "1" or root.find(".//COLLECTION") is None:

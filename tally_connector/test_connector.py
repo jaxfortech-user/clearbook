@@ -12,6 +12,16 @@ import connector as c
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_for_tally_to_release_timed_out_connections(self):
+        with patch.object(c, "_state", "unresponsive"), patch.object(
+                c, "pending_local_read", side_effect=[True, False]), patch.object(
+                c, "forward_to_tally", AsyncMock(return_value="<ENVELOPE><HEADER><STATUS>1</STATUS>"
+                    "</HEADER><COLLECTION/></ENVELOPE>")) as read:
+            self.assertEqual((await c.probe("localhost", 9000))[0], "unresponsive")
+            read.assert_not_awaited()
+            self.assertEqual((await c.probe("localhost", 9000))[0], "no_company")
+            read.assert_awaited_once()
+
     async def test_application_response(self):
         body = '<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><COLLECTION>{}</COLLECTION></ENVELOPE>'
         for value, expected in [

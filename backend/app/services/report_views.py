@@ -187,6 +187,35 @@ def reconcile(opening, closing, vouchers, view, banks, vat_names):
     return {"metrics": metrics, "rows": rows}
 
 
+async def bank_snapshots(gateway, books, start, end):
+    """Discover bank masters cheaply, then read only those ledgers at each cutoff."""
+    groups = {n.get("NAME") or txt(n, "NAME"): txt(n, "PARENT")
+              for n in await gateway.collection("BankGroups", "Group", ["Name", "Parent"])}
+    banks = {}
+    for node in await gateway.collection("BankLedgers", "Ledger", ["Name", "Parent"]):
+        parent = txt(node, "PARENT")
+        if group_ancestry(parent, groups) & {"Bank Accounts", "Bank OD A/c", "Bank OCC A/c"}:
+            name = node.get("NAME") or txt(node, "NAME")
+            if not name or name in banks:
+                raise ValueError("Tally returned a missing or duplicate bank ledger name.")
+            banks[name] = parent
+    if not banks:
+        raise ValueError("No bank ledgers returned by Tally.")
+
+    async def snapshot(cutoff):
+        field = "OpeningBalance" if cutoff < books else "ClosingBalance"
+        point = TallyGateway(gateway.client, gateway.company, books, max(books, cutoff))
+        balances = {}
+        for name, parent in banks.items():
+            ledger = await point.object("Ledger", name, ["Name", field])
+            if ledger.find(field.upper()) is None:
+                raise ValueError(f"Tally omitted the balance for {name} at {cutoff}.")
+            balances[name] = (parent, -num(txt(ledger, field.upper()) or "0"))
+        return balances
+
+    return await snapshot(start - timedelta(days=1)), await snapshot(end)
+
+
 async def controls(client, start, end, view):
     gateway, company = await verified_gateway(client, start, end)
     raw = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
@@ -195,16 +224,13 @@ async def controls(client, start, end, view):
     books = datetime.strptime(raw, "%Y%m%d").date()
     if start < books:
         raise ValueError(f"Select a start date on or after {books}.")
-    opening = await ledger_balances(gateway, start - timedelta(days=1), books)
-    closing = await ledger_balances(gateway, end, books)
     banks = set()
     if view == "bank-statements":
-        groups = {n.get("NAME") or txt(n, "NAME"): txt(n, "PARENT")
-                  for n in await gateway.collection("BankGroups", "Group", ["Name", "Parent"])}
-        banks = {name for name, (parent, _) in {**opening, **closing}.items()
-                 if group_ancestry(parent, groups) & {"Bank Accounts", "Bank OD A/c", "Bank OCC A/c"}}
-        if not banks:
-            raise ValueError("No bank ledgers returned by Tally.")
+        opening, closing = await bank_snapshots(gateway, books, start, end)
+        banks = set(opening)
+    else:
+        opening = await ledger_balances(gateway, start - timedelta(days=1), books)
+        closing = await ledger_balances(gateway, end, books)
     vouchers = await tally_report_vouchers(client, start, end)
     return reconcile(opening, closing, vouchers, view, banks, (client.tally_setup or {}).get("vat_control_ledgers") or [])
 

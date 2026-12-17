@@ -140,7 +140,11 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
                         f"Open '{client.tally_company}' on '{connector.name}' and wait for the next 15-second check."
                     )
                 logger.info("[TallyRoute] Via connector=%s client=%s", connector.id, client.id)
-                return await tunnel_manager.send_and_wait(connector.id, xml_payload, timeout=timeout)
+                result = await tunnel_manager.send_and_wait(connector.id, xml_payload, timeout=timeout)
+                if dashboard and result.strip().startswith("<ERROR>"):
+                    from xml.etree.ElementTree import fromstring
+                    raise ConnectionError(fromstring(result).text or "Tally connector failed to read the report.")
+                return result
 
             if direct:
                 logger.info("[TallyRoute] Via direct HTTP: %s:%s", client.tally_host, client.tally_port)
