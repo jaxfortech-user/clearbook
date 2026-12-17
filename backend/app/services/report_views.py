@@ -187,7 +187,7 @@ def reconcile(opening, closing, vouchers, view, banks, vat_names):
     return {"metrics": metrics, "rows": rows}
 
 
-async def bank_snapshots(gateway, books, start, end):
+async def bank_snapshots(gateway, books, start, end, account=None):
     """Discover bank masters cheaply, then read only those ledgers at each cutoff."""
     groups = {n.get("NAME") or txt(n, "NAME"): txt(n, "PARENT")
               for n in await gateway.collection("BankGroups", "Group", ["Name", "Parent"])}
@@ -199,6 +199,8 @@ async def bank_snapshots(gateway, books, start, end):
             if not name or name in banks:
                 raise ValueError("Tally returned a missing or duplicate bank ledger name.")
             banks[name] = parent
+    if account is not None:
+        banks = {name: parent for name, parent in banks.items() if name == account}
     if not banks:
         raise ValueError("No bank ledgers returned by Tally.")
 
@@ -216,7 +218,7 @@ async def bank_snapshots(gateway, books, start, end):
     return await snapshot(start - timedelta(days=1)), await snapshot(end)
 
 
-async def controls(client, start, end, view):
+async def controls(client, start, end, view, *, bank_account=None):
     gateway, company = await verified_gateway(client, start, end)
     raw = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
     if not raw:
@@ -226,13 +228,16 @@ async def controls(client, start, end, view):
         raise ValueError(f"Select a start date on or after {books}.")
     banks = set()
     if view == "bank-statements":
-        opening, closing = await bank_snapshots(gateway, books, start, end)
+        opening, closing = await bank_snapshots(gateway, books, start, end, bank_account)
         banks = set(opening)
     else:
         opening = await ledger_balances(gateway, start - timedelta(days=1), books)
         closing = await ledger_balances(gateway, end, books)
     vouchers = await tally_report_vouchers(client, start, end)
-    return reconcile(opening, closing, vouchers, view, banks, (client.tally_setup or {}).get("vat_control_ledgers") or [])
+    report = reconcile(opening, closing, vouchers, view, banks, (client.tally_setup or {}).get("vat_control_ledgers") or [])
+    if bank_account is not None:
+        report["sources"] = vouchers
+    return report
 
 
 async def report_view(client, start: date, end: date, view, db):

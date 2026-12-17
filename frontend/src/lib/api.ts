@@ -609,6 +609,14 @@ export interface OutstandingBankItem {
 }
 
 export interface Reconciliation {
+  workflow?: { error?: string; movements?: number; opening?: number | string; closing?: number | string;
+    issues?: string[]; review?: Record<string,string> } | null;
+  final_brs?: {
+    company: string; account: string; start: string; end: string; approved_by: string;
+    approved_at: string; source: string; opening: string; book_opening: string;
+    bridge: NonNullable<Reconciliation["book_reconciliation"]>;
+    lines: {date:string; reference:string; movement:string; voucher_id:string; voucher:string; tally_id:string}[];
+  } | null;
   id: string;
   client_id: string;
   client_name: string;
@@ -668,9 +676,7 @@ export function matchTransaction(recId: string, transactionId: string, tallyRef:
 }
 
 export function unmatchTransaction(recId: string, transactionId: string) {
-  return api.post<Reconciliation>(`/api/v1/bank-reconciliation/${recId}/unmatch`, {
-    transaction_id: transactionId,
-  });
+  return api.post<Reconciliation>(`/api/v1/bank-reconciliation/${recId}/unmatch?transaction_id=${encodeURIComponent(transactionId)}`, {});
 }
 
 // ── Month-end Checklist ────────────────────────────────────────────────────────

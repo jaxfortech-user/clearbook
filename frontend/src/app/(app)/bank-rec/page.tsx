@@ -2,12 +2,13 @@
 import { statementHistory } from "@/lib/statement-history";
 import { TallyPanel } from "@/components/tally-view";
 import { Button } from "@/components/ui/button";
+import { BankRun } from "@/components/bank-run";
 import { BankOutstandingReview } from "@/components/bank-outstanding-review";
 
 import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import finance from "@/components/finance-report.module.css";
-import { api, getClients, uploadBankStatement, matchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, deleteReconciliation, refreshReconciliationMatches, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
+import { api, getClients, uploadBankStatement, matchTransaction, unmatchTransaction, updateReconciliation, getReconciliationsByClient, getReconciliation, deleteReconciliation, refreshReconciliationMatches, type Client, type Reconciliation, type BankTransaction } from "@/lib/api";
 import { Upload, CheckCircle, AlertCircle, Link2, Trash2, RefreshCw } from "lucide-react";
 
 function fmt(n: number) {
@@ -55,7 +56,7 @@ export default function BankRecPage() {
     if (request === historyRequest.current) setHistory(rows.filter(row => row.status !== "archived"));
   }
 
-  const canDeleteRec = !!rec && !["completed", "archived"].includes(rec.status) && rec.transactions.every(transaction => !transaction.matched);
+  const canDeleteRec = !!rec && !["completed", "archived"].includes(rec.status) && rec.transactions.every(transaction => !transaction.matched && !transaction.suggested_voucher_id);
 
   const handleDeleteReconciliation = async () => {
     if (!rec || !canDeleteRec) return;
@@ -205,12 +206,12 @@ export default function BankRecPage() {
             }}><option value="">Select a statement</option>{visibleHistory.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
             {rec && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <Button type="button" size="sm" disabled={uploading || rec.status !== "in_progress"} onClick={handleRefreshMatches}>
-                <RefreshCw size={14} /> Refresh matches
+                <RefreshCw size={14} /> Run auto reconciliation
               </Button>
               <Button type="button" variant="danger" size="sm" disabled={uploading || !canDeleteRec} onClick={handleDeleteReconciliation} aria-label={`Delete unfinished statement ${rec.filename}`}>
                 <Trash2 size={14} /> Delete this statement
               </Button>
-              {!canDeleteRec && <span style={{ color: "#737373", fontSize: 12 }}>Deletion is available only before completion and before any lines are matched.</span>}
+              {!canDeleteRec && <span style={{ color: "#737373", fontSize: 12 }}>Linked vouchers or completed statements must be reviewed before deletion.</span>}
             </div>}
           </div>
 
@@ -220,8 +221,9 @@ export default function BankRecPage() {
           {rec && selected && <div className={finance.notice} role="status">
             <strong>{rec.filename}</strong> · {selected.period_start} to {selected.period_end} · {selected.bank_account}
           </div>}
-          {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
-        {rec && <div className={`${finance.notice} ${finance.reconcileActions}`}>Jaxfor Finance reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Jaxfor Finance reconciliation"}</Button></div>}
+          {rec && <BankRun rec={rec} />}
+          {rec && !rec.final_brs && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
+        {rec && <div className={`${finance.notice} ${finance.reconcileActions}`}>Jaxfor Finance reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Sign off and generate BRS"}</Button></div>}
 
         {uploadError && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "7px", fontSize: "12.5px", color: "#dc2626" }}>
@@ -298,7 +300,7 @@ export default function BankRecPage() {
                             />
                           ) : (
                             <span style={{ fontSize: "12px", color: txn.suggested ? "#b45309" : "#c0c0c0" }}>
-                              {txn.suggested ? `Suggested: ${txn.suggested}` : "No suggestion"}
+                              {txn.suggested ? `Suggested: ${txn.suggested}` : rec.workflow?.review?.[txn.id] || "No suggestion"}
                               {txn.suggested_voucher ? <span style={{ display: "block", color: "#525252", marginTop: 4, lineHeight: 1.5 }}>
                                 {txn.suggested_voucher.party || "Party not identified"} · {txn.suggested_voucher.date || "Date unavailable"} · AED {fmt(txn.suggested_voucher.amount)} · {txn.suggested_voucher.verified ? "Posted and verified" : `Draft: ${txn.suggested_voucher.status}`}
                                 {txn.suggested_voucher.bill_ref ? ` · Bill ${txn.suggested_voucher.bill_ref}` : ""}
@@ -355,7 +357,14 @@ export default function BankRecPage() {
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: txn.credit > 0 ? "#059669" : "#c0c0c0" }}>{txn.credit > 0 ? fmt(txn.credit) : "—"}</td>
                       <td style={{ padding: "10px 16px", textAlign: "right", fontSize: "13px", color: "#525252" }}>{fmt(txn.balance)}</td>
                       <td style={{ padding: "10px 16px" }}><StatusPill matched={true} /></td>
-                      <td style={{ padding: "10px 16px", fontSize: "12.5px", color: "#525252" }}>{txn.suggested_voucher ? <>{txn.suggested_voucher.reference || txn.tally_ref || "Tally voucher"}<span style={{ display: "block", fontSize: 11, color: "#737373" }}>{txn.suggested_voucher.party} · {txn.suggested_voucher.date} · AED {fmt(txn.suggested_voucher.amount)}</span></> : txn.tally_ref ?? "—"}</td>
+                      <td style={{ padding: "10px 16px", fontSize: "12.5px", color: "#525252" }}>{txn.suggested_voucher ? <>{txn.suggested_voucher.reference || txn.tally_ref || "Tally voucher"}<span style={{ display: "block", fontSize: 11, color: "#737373" }}>{txn.suggested_voucher.party} · {txn.suggested_voucher.date} · AED {fmt(txn.suggested_voucher.amount)}</span></> : txn.tally_ref ?? "—"}
+                        {rec?.status === "in_progress" && <button type="button" style={{display:"block",color:"#2444a8",textDecoration:"underline"}} disabled={uploading}
+                          onClick={async () => {
+                            setUploading(true);
+                            try { setRec(await unmatchTransaction(rec.id, txn.id)); }
+                            catch (error) { setUploadError(error instanceof Error ? error.message : "Unable to unmatch"); }
+                            finally { setUploading(false); }
+                          }}>Undo match</button>}</td>
                     </tr>
                   ))}
                 </tbody>

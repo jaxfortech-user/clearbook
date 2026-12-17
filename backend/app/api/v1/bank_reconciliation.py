@@ -20,6 +20,9 @@ from app.models.voucher import Voucher
 from app.models.document import Document
 from app.services.ai_extraction_service import extract_bank_statement
 from app.services.audit_service import log as audit_log
+from app.services.bank_workflow import (read_book, coverage, prepare_lines, movement as line_amount,
+                                        NO_SOURCE, check_prior_clearances, document_reference)
+from app.models.audit_log import AuditLog
 from app.services.bank_statements import transaction_key
 from collections import Counter
 import hashlib
@@ -58,7 +61,7 @@ def _txn_out(t: BankTransaction) -> dict:
     }
 
 
-async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
+async def _rec_out(rec: BankReconciliation, db: AsyncSession, run=None) -> dict:
     result = await db.execute(
         select(BankTransaction)
         .where(BankTransaction.reconciliation_id == rec.id)
@@ -95,7 +98,7 @@ async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
             "net_movement": round(total_credits - total_debits, 2),
             "expected_closing": float(expected_closing), "statement_closing": float(closing),
             "difference": float(expected_closing - closing),
-            "balanced": abs(expected_closing - closing) <= Decimal("0.01")}
+            "balanced": expected_closing == closing}
 
     # Resolve client name
     client_name = ""
@@ -108,9 +111,33 @@ async def _rec_out(rec: BankReconciliation, db: AsyncSession) -> dict:
         pass
 
     from app.services.bank_reconciliation import reconciliation_bridge
-    bridge = await reconciliation_bridge(db, rec)
+    if not run and rec.status == "in_progress":
+        saved = (await db.execute(select(AuditLog.details).where(
+            AuditLog.tenant_id == rec.tenant_id, AuditLog.client_id == rec.client_id,
+            AuditLog.entity_type == "bank_reconciliation", AuditLog.entity_id == rec.id,
+            AuditLog.action == "bank_workflow_run"
+        ).order_by(AuditLog.created_at.desc()).limit(1))).scalar_one_or_none()
+    else:
+        saved = None
+    final = None
+    if rec.status == "completed":
+        final = (await db.execute(select(AuditLog.details).where(
+            AuditLog.tenant_id == rec.tenant_id, AuditLog.client_id == rec.client_id,
+            AuditLog.entity_type == "bank_reconciliation", AuditLog.entity_id == rec.id,
+            AuditLog.action == "clearbook_reconciliation_completed"
+        ).order_by(AuditLog.created_at.desc()).limit(1))).scalar_one_or_none()
+        final = (final or {}).get("brs")
+    if final:
+        bridge = final["bridge"]
+    elif run and run.get("error"):
+        bridge = {"available": False, "balanced": False, "error": run["error"], "outstanding": []}
+    else:
+        bridge = await reconciliation_bridge(db, rec, book_balance=run["closing"] if run else None)
+
     return {
         "book_reconciliation": bridge,
+        "workflow": run or saved,
+        "final_brs": final,
         "statement_balance_check": statement_balance_check,
         "id": rec.id,
         "reconciliation_scope": "clearbook_statement_matching",
@@ -144,6 +171,7 @@ async def _auto_match_and_suggest(
     db: AsyncSession,
     bank_account: str | None = None,
     actor: str | None = None,
+    eligible=None,
 ):
     """
     For each transaction, look for an existing voucher with matching amount+date.
@@ -152,16 +180,25 @@ async def _auto_match_and_suggest(
     from app.services.accounting import bank_leg
     if not bank_account:
         return  # No account identity means no safe automatic match.
-    # Fetch all vouchers for this client
-    result = await db.execute(
-        select(Voucher).where(
-            Voucher.client_id == client_id,
-            Voucher.tenant_id == tenant_id,
-            Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
-            Voucher.tally_verified_at.is_not(None),
-        ).with_for_update()
+    # Limit locks to eligible bank vouchers in stable order.
+    query = select(Voucher).where(
+        Voucher.client_id == client_id,
+        Voucher.tenant_id == tenant_id,
+        Voucher.status.in_(["synced_to_tally", "posted_to_tally"]),
+        Voucher.tally_verified_at.is_not(None),
     )
+    if eligible is not None:
+        query = query.where(Voucher.id.in_(eligible))
+    result = await db.execute(query.order_by(Voucher.id).with_for_update())
     vouchers = result.scalars().all()
+    sources = {}
+    if eligible is not None:
+        document_ids = {v.document_id for v in vouchers if v.id in eligible and v.document_id}
+        if document_ids:
+            sources = {doc.id: document_reference(doc) for doc in (await db.execute(
+                select(Document).where(Document.tenant_id == tenant_id, Document.client_id == client_id,
+                                       Document.status != "archived", Document.id.in_(document_ids))
+            )).scalars()}
     already_used = {
         str(t.suggested_voucher_id) for t in txns
         if t.is_matched and t.suggested_voucher_id
@@ -181,7 +218,7 @@ async def _auto_match_and_suggest(
         wanted_type = "Payment" if float(txn.debit or 0) > 0 else "Receipt"
         candidates = []
         for v in vouchers:
-            if str(v.id) in already_used:
+            if (eligible is not None and v.id not in eligible) or str(v.id) in already_used:
                 continue
             movement = bank_leg(v, bank_account)
             if not movement or (movement < 0) != (float(txn.debit or 0) > 0):
@@ -195,7 +232,7 @@ async def _auto_match_and_suggest(
                 continue
             delta = abs((v.voucher_date - txn.transaction_date).days)
             txn_ref = (txn.reference or "").strip().casefold()
-            voucher_refs = [v.voucher_number, v.bill_ref, v.tally_voucher_id]
+            voucher_refs = [v.voucher_number, v.bill_ref, sources.get(getattr(v, "document_id", None))]
             voucher_refs.extend(re.findall(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,}\b", v.narration or "", re.I))
             voucher_refs.extend(str(e.get("bill_ref") or "") for e in (v.approved_entries or v.ledger_entries or []))
             # Statements often put the bank's payment/deposit reference in the
@@ -204,9 +241,9 @@ async def _auto_match_and_suggest(
             # statement field as exact; never use a partial substring.
             statement_text = " ".join((txn.reference or "", txn.description or "")).casefold()
             exact_reference = any(
-                str(ref or "").strip()
+                len(str(ref or "").strip()) >= 4
                 and (txn_ref == str(ref).strip().casefold()
-                     or re.search(rf"(?<![a-z0-9]){re.escape(str(ref).strip().casefold())}(?![a-z0-9])", statement_text))
+                     or re.search(rf"(?<![a-z0-9_/-]){re.escape(str(ref).strip().casefold())}(?![a-z0-9_/-])", statement_text))
                 for ref in voucher_refs
             )
             if exact_reference or delta <= _MATCH_TOLERANCE_DAYS:
@@ -222,7 +259,9 @@ async def _auto_match_and_suggest(
             # Only auto-match when there is exactly one plausible voucher in
             # the full date/reference window. An exact reference must not hide
             # a second same-amount candidate that still needs review.
-            if len(candidates) == 1 and (best_candidates[0][3] or delta == 0) and abs(v_amount - txn_amount) <= _MATCH_AMOUNT_DIFF:
+            if (len(candidates) == 1 and best_candidates[0][3]
+                    and line_amount(txn) == bank_leg(v, bank_account)
+                    and sum(line_amount(other) == line_amount(txn) for other in txns) == 1):
                 txn.is_matched = True
                 txn.tally_ref = str(v.voucher_number or v.id)
                 await audit_log(db, "bank_transaction", txn.id, "bank_line_auto_matched",
@@ -232,7 +271,67 @@ async def _auto_match_and_suggest(
                         "scope": "clearbook_only"})
 
 
-async def refresh_reconciliation_matches(db: AsyncSession, rec_id: str, tenant_id: str, actor: str):
+async def _run_bank_workflow(db, rec, client, pending, user):
+    from app.services.accounting import verified_posting_filters, bank_leg
+    if rec.opening_balance is None or rec.statement_balance is None:
+        return {"error": "Confirm the statement opening and closing balances before running."}
+    lines = (await db.execute(select(BankTransaction).where(
+        BankTransaction.reconciliation_id == rec.id))).scalars().all()
+    if not lines or rec.opening_balance + sum(map(line_amount, lines)) != rec.statement_balance:
+        return {"error": "Statement totals differ. Review the source before preparing drafts."}
+    try:
+        ledger, rows = await read_book(client, rec)
+    except Exception:
+        # Keep the uploaded source available for a safe retry after recovery.
+        return {"error": "Live bank verification unavailable. Check Tally, company and bank balances, then retry."}
+    verified = (await db.execute(select(Voucher).where(
+        Voucher.tenant_id == rec.tenant_id, Voucher.client_id == rec.client_id,
+        Voucher.voucher_date <= rec.period_end, *verified_posting_filters()))).scalars().all()
+    linked, issues = coverage(verified, rows, rec, client.tally_company)
+    prior = {v.id for v in verified if v.voucher_date < rec.period_start
+             and v.tally_company == client.tally_company and v.declared_side != "opening_balances"
+             and bank_leg(v, rec.bank_account)}
+    reasons = {}
+    if pending:
+        undone = set((await db.execute(select(AuditLog.entity_id).where(
+            AuditLog.tenant_id == rec.tenant_id, AuditLog.client_id == rec.client_id,
+            AuditLog.entity_type == "bank_transaction", AuditLog.action == "bank_line_unmatched",
+            AuditLog.entity_id.in_([t.id for t in pending])))).scalars())
+        pending = [t for t in pending if t.id not in undone]
+        reasons.update({key: "Match removed by a reviewer. Select a verified voucher manually." for key in undone})
+    if pending:
+        # A second live movement with the same amount must never be hidden by a missing link.
+        if issues:
+            counts = Counter(amount for _, amount in rows)
+            linked = {v.id for v in verified if v.id in linked
+                      and counts[bank_leg(v, rec.bank_account)] == 1}
+            prior = {v.id for v in verified if v.id in prior
+                     and not counts[bank_leg(v, rec.bank_account)]}
+        for line in pending:
+            line.suggested_voucher_id = None
+            line.suggested_voucher_ref = None
+        await _auto_match_and_suggest(pending, rec.client_id, rec.tenant_id, db,
+                                      rec.bank_account, actor=user.email, eligible=linked | prior)
+        reasons.update(await prepare_lines(db, rec, pending, rows, user))
+        # Preserve the exact supplier-bill fallback for unique, uncovered lines.
+        uncovered = [t for t in pending if not issues and reasons.get(t.id) == NO_SOURCE
+                     and sum(line_amount(x) == line_amount(t) for x in pending) == 1]
+        if uncovered:
+            await _create_exact_supplier_settlement_drafts(uncovered, rec.client_id, rec.tenant_id,
+                                                          db, rec.bank_account, actor=user.email)
+            for line in uncovered:
+                if line.suggested_voucher_id:
+                    reasons[line.id] = "Exact supplier bill found. Review the draft."
+    summary = {"closing": str(ledger["Closing"]), "opening": str(ledger["Opening"]),
+               "movements": len(rows), "issues": issues, "review": reasons}
+    await audit_log(db, "bank_reconciliation", rec.id, "bank_workflow_run",
+                    client_id=rec.client_id, tenant_id=rec.tenant_id, actor=user.email,
+                    details=summary)
+    return {"closing": ledger["Closing"], "opening": ledger["Opening"],
+            "movements": len(rows), "issues": issues, "review": reasons}
+
+
+async def refresh_reconciliation_matches(db: AsyncSession, rec_id: str, tenant_id: str, user):
     """Idempotently refresh matches and invoice drafts for one open statement."""
     rec = (await db.execute(select(BankReconciliation).where(
         BankReconciliation.id == rec_id, BankReconciliation.tenant_id == tenant_id,
@@ -251,12 +350,9 @@ async def refresh_reconciliation_matches(db: AsyncSession, rec_id: str, tenant_i
     pending = (await db.execute(select(BankTransaction).where(
         BankTransaction.reconciliation_id == rec.id, BankTransaction.is_matched.is_(False),
     ).with_for_update())).scalars().all()
-    if pending:
-        await _auto_match_and_suggest(pending, rec.client_id, rec.tenant_id, db, rec.bank_account, actor=actor)
-        await _create_exact_supplier_settlement_drafts(pending, rec.client_id, rec.tenant_id, db,
-            rec.bank_account, actor=actor)
+    run = await _run_bank_workflow(db, rec, owner, pending, user)
     await db.commit()
-    return await _rec_out(rec, db)
+    return await _rec_out(rec, db, run)
 
 
 BANK_CHARGE_WORDS = ("bank charge", "bank fee")
@@ -345,7 +441,7 @@ async def _create_exact_supplier_settlement_drafts(
             continue
         bill = matching_bills[0]
         amount = Decimal(str(txn.debit)).quantize(Decimal("0.01"))
-        if abs(bill["outstanding"] - amount) > Decimal("0.01"):
+        if bill["outstanding"] != amount:
             continue
         invoice = next((v for v in invoices if v.id == bill["voucher_id"]), None)
         if invoice is None:
@@ -486,7 +582,7 @@ async def upload_bank_statement(
         tmp_path = tmp.name
 
     try:
-        ai_result = extract_bank_statement(tmp_path)
+        ai_result = await asyncio.to_thread(extract_bank_statement, tmp_path)
     except Exception as e:
         ai_result = {"transactions": [], "error": str(e)}
     finally:
@@ -661,12 +757,7 @@ async def upload_bank_statement(
 
     await db.flush()
 
-    # Auto-match against existing vouchers
-    await _auto_match_and_suggest(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name, actor=current_user.email)
-
-    # Only exact, unique supplier-bill references may produce a settlement draft.
-    # Other unmatched lines stay in the reconciliation queue for reviewer action.
-    await _create_exact_supplier_settlement_drafts(txn_objects, client_id, current_user.tenant_id, db, bank_ledger_name, actor=current_user.email)
+    run = await _run_bank_workflow(db, rec, client, txn_objects, current_user)
 
     # Balance proof: opening balance + net movement must equal the statement's closing balance
     net = sum((t.amount for t in txn_objects), Decimal("0"))
@@ -685,7 +776,7 @@ async def upload_bank_statement(
 
     await db.commit()
     await db.refresh(rec)
-    out = await _rec_out(rec, db)
+    out = await _rec_out(rec, db, run)
     out["balance_check"] = balance_check
     return out
 
@@ -762,7 +853,7 @@ async def refresh_matches(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return await refresh_reconciliation_matches(db, rec_id, current_user.tenant_id, current_user.email)
+    return await refresh_reconciliation_matches(db, rec_id, current_user.tenant_id, current_user)
 
 
 @router.patch("/{rec_id}")
@@ -809,21 +900,65 @@ async def patch_reconciliation(
                 raise HTTPException(403, "A CA admin must complete bank reconciliation")
             lines = (await db.execute(select(BankTransaction).where(BankTransaction.reconciliation_id == rec.id).with_for_update())).scalars().all()
             ids = {line.suggested_voucher_id for line in lines if line.suggested_voucher_id}
-            verified = set((await db.execute(select(Voucher.id).where(Voucher.id.in_(ids), Voucher.client_id == rec.client_id, Voucher.tally_verified_at.is_not(None), Voucher.status.in_(["synced_to_tally", "posted_to_tally"])))).scalars().all())
-            if any(not line.is_matched or line.suggested_voucher_id not in verified for line in lines):
+            from app.services.accounting import verified_posting_filters, bank_leg
+            verified = (await db.execute(select(Voucher).where(
+                Voucher.client_id == rec.client_id, Voucher.tenant_id == rec.tenant_id,
+                Voucher.voucher_date <= rec.period_end, *verified_posting_filters()
+            ).with_for_update())).scalars().all()
+            by_id = {v.id: v for v in verified if v.tally_company == owner.tally_company}
+            if not rec.source_document_id or not (await db.execute(select(Document.id).where(
+                Document.id == rec.source_document_id, Document.tenant_id == rec.tenant_id,
+                Document.client_id == rec.client_id, Document.status != "archived"
+            ))).scalar_one_or_none():
+                raise HTTPException(409, "Retain a source statement before final sign-off")
+            if not lines or len(lines) != len(ids) or any(
+                not line.is_matched or line.suggested_voucher_id not in by_id
+                or not rec.period_start <= line.transaction_date <= rec.period_end
+                or bank_leg(by_id[line.suggested_voucher_id], rec.bank_account) != line_amount(line)
+                or not line_amount(line) for line in lines
+            ):
                 raise HTTPException(409, "Resolve every statement line and verify the matched vouchers in Tally before completion")
             if rec.opening_balance is None:
                 raise HTTPException(409, "Review the statement's opening balance before completion")
             opening = Decimal(str(rec.opening_balance))
             closing = Decimal(str(payload.statement_balance if payload.statement_balance is not None else rec.statement_balance or 0))
             calculated = opening + sum(Decimal(str(line.credit or 0)) - Decimal(str(line.debit or 0)) for line in lines)
-            if abs(calculated - closing) > Decimal("0.01"):
+            if calculated != closing:
                 raise HTTPException(409, "Opening balance plus statement movements does not equal the closing statement balance")
             from app.services.bank_reconciliation import reconciliation_bridge
-            bridge = await reconciliation_bridge(db, rec)
+            try:
+                ledger, rows = await read_book(owner, rec)
+            except Exception as exc:
+                raise HTTPException(409, "Live bank verification failed. Check the Tally connection and retry.") from exc
+            _, issues = coverage(verified, rows, rec, owner.tally_company)
+            if issues:
+                raise HTTPException(409, issues[0])
+            bridge = await reconciliation_bridge(db, rec, book_balance=ledger["Closing"])
             if not bridge.get("available") or not bridge.get("balanced") or not bridge.get("all_reviewed"):
                 raise HTTPException(409, {"message": "Reconcile the book balance and review all outstanding items before completion", "bridge": bridge})
-            await audit_log(db, "bank_reconciliation", rec.id, "clearbook_reconciliation_completed", client_id=rec.client_id, tenant_id=rec.tenant_id, actor=current_user.email, details={"scope": "Clearbook statement matching only", "tally_native_reconciled": False})
+            historical = ids | {item["voucher_id"] for item in bridge["outstanding"]}
+            try:
+                await check_prior_clearances(owner, rec, [v for v in verified if v.id in historical])
+            except Exception as exc:
+                raise HTTPException(409, "Recheck prior-period vouchers against Tally before sign-off.") from exc
+            snapshot = {
+                "company": owner.tally_company, "account": rec.bank_account,
+                "start": str(rec.period_start), "end": str(rec.period_end),
+                "approved_by": current_user.email, "approved_at": datetime.utcnow().isoformat() + "Z",
+                "source": rec.filename, "opening": str(opening), "book_opening": str(ledger["Opening"]),
+                "bridge": bridge, "lines": [
+                    {"date": str(t.transaction_date), "reference": t.reference or t.description,
+                     "movement": str(line_amount(t)), "voucher_id": t.suggested_voucher_id,
+                     "voucher": by_id[t.suggested_voucher_id].voucher_number or t.tally_ref,
+                     "tally_id": (by_id[t.suggested_voucher_id].tally_verification or {}).get("tally_master_id")
+                     or by_id[t.suggested_voucher_id].tally_voucher_id}
+                    for t in sorted(lines, key=lambda t: (t.transaction_date, t.id))
+                ],
+            }
+            await audit_log(db, "bank_reconciliation", rec.id, "clearbook_reconciliation_completed",
+                            client_id=rec.client_id, tenant_id=rec.tenant_id, actor=current_user.email,
+                            details={"scope": "Clearbook statement matching only",
+                                     "tally_native_reconciled": False, "brs": snapshot})
         rec.status = payload.status
     if payload.statement_balance is not None:
         rec.statement_balance = Decimal(str(payload.statement_balance))
@@ -845,7 +980,7 @@ async def delete_reconciliation(
         select(BankReconciliation).where(
             BankReconciliation.id == rec_id,
             BankReconciliation.tenant_id == current_user.tenant_id,
-        )
+        ).with_for_update()
     )
     rec = result.scalar_one_or_none()
     if not rec:
@@ -853,7 +988,8 @@ async def delete_reconciliation(
     if rec.status in ("completed","archived"):
         raise HTTPException(409,"Signed or archived bank evidence cannot be deleted")
     rows=(await db.execute(select(BankTransaction).where(BankTransaction.reconciliation_id==rec.id))).scalars().all()
-    if any(t.is_matched for t in rows):raise HTTPException(409,"Matched bank evidence cannot be deleted")
+    if any(t.is_matched or t.suggested_voucher_id for t in rows):
+        raise HTTPException(409, "Resolve linked vouchers before deleting this statement")
     await db.delete(rec)
     await db.commit()
     return {"success": True}
@@ -948,6 +1084,10 @@ async def manual_unmatch(
     txn = result.scalar_one_or_none()
     if not txn:
         raise HTTPException(404, "Transaction not found")
+    owner = (await db.execute(select(Client).where(
+        Client.id == rec.client_id, Client.tenant_id == rec.tenant_id))).scalar_one()
+    if owner.period_locked_until and rec.period_start <= owner.period_locked_until:
+        raise HTTPException(409, "This bank period is signed and locked")
     txn.is_matched = False
     txn.tally_ref = None
     txn.suggested_voucher_id = None

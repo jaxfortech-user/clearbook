@@ -45,7 +45,7 @@ class StatementUploadTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(bank, "extract_bank_statement", return_value=parsed))
         self.enterContext(patch("app.api.v1.company_setup.live_bank_accounts", AsyncMock(return_value=["Bank"])))
         self.enterContext(patch("app.api.v1.documents._upload_to_s3"))
-        for name in ("_auto_match_and_suggest", "_create_exact_supplier_settlement_drafts", "_rec_out"):
+        for name in ("_run_bank_workflow", "_rec_out"):
             self.enterContext(patch.object(bank, name, AsyncMock(return_value={})))
         await bank.upload_bank_statement(
             client_id="client", bank_ledger="Bank", db=db,

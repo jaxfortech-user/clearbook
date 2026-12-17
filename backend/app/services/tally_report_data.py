@@ -90,6 +90,8 @@ def _voucher_row(node, include_inventory=False):
         raise ValueError("Tally did not return the party ledger amount for an invoice voucher")
     row = {
         "id": txt(node, "GUID") or txt(node, "MASTERID") or txt(node, "VOUCHERNUMBER"),
+        "master_id": txt(node, "MASTERID"),
+        "guid": txt(node, "GUID"),
         "date": voucher_date,
         "type": txt(node, "VOUCHERTYPENAME"),
         "number": txt(node, "VOUCHERNUMBER"),
@@ -109,8 +111,6 @@ def _voucher_row(node, include_inventory=False):
                            if "vat" in entry["ledger_name"].casefold()), Decimal(0)),
     }
     if include_inventory:
-        row["master_id"] = txt(node, "MASTERID")
-        row["guid"] = txt(node, "GUID")
         row["is_invoice"] = txt(node, "ISINVOICE").casefold() == "yes"
         lines = node.findall("ALLINVENTORYENTRIES.LIST") or node.findall("INVENTORYENTRIES.LIST")
         row["inventory_lines"] = [

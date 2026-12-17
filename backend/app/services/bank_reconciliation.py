@@ -15,7 +15,7 @@ def bridge_amounts(book, statement, outstanding):
     adjusted = book - sum(outstanding, Decimal(0))
     return {"book_balance": float(book), "statement_balance": float(statement),
             "adjusted_book_balance": float(adjusted), "variance": float(statement-adjusted),
-            "balanced": abs(statement-adjusted) <= Decimal("0.01")}
+            "balanced": statement == adjusted}
 
 
 def validate_clearance(voucher, transaction, account, reason=None):
@@ -28,21 +28,24 @@ def validate_clearance(voucher, transaction, account, reason=None):
         raise ValueError("Confirm the reason for delayed bank clearance (at least 10 characters)")
 
 
-async def reconciliation_bridge(db, rec, review=None):
+async def reconciliation_bridge(db, rec, review=None, *, book_balance=None):
     client = (await db.execute(select(Client).where(Client.id == rec.client_id,
         Client.tenant_id == rec.tenant_id))).scalar_one()
-    try:
-        gateway = TallyGateway(client, client.tally_company, rec.period_start, rec.period_end)
-        company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
-        if not txt(company, "GUID") or txt(company, "GUID") != (client.tally_setup or {}).get("company_guid"):
-            raise ValueError("Verify this company's identity in company setup first")
-        ledger = await gateway.object("Ledger", rec.bank_account, ["Name", "ClosingBalance"])
-        raw = ledger.findtext("CLOSINGBALANCE")
-        if raw is None:
-            raise ValueError("Tally did not supply the bank book balance")
-        book = -num(raw)
-    except Exception as exc:
-        return {"available": False, "balanced": False, "error": str(exc), "outstanding": []}
+    if book_balance is not None:
+        book = book_balance
+    else:
+        try:
+            gateway = TallyGateway(client, client.tally_company, rec.period_start, rec.period_end)
+            company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+            if not txt(company, "GUID") or txt(company, "GUID") != (client.tally_setup or {}).get("company_guid"):
+                raise ValueError("Verify this company's identity in company setup first")
+            ledger = await gateway.object("Ledger", rec.bank_account, ["Name", "ClosingBalance"])
+            raw = ledger.findtext("CLOSINGBALANCE")
+            if raw is None:
+                raise ValueError("Tally did not supply the bank book balance")
+            book = -num(raw)
+        except Exception as exc:
+            return {"available": False, "balanced": False, "error": str(exc), "outstanding": []}
     vouchers = (await db.execute(select(Voucher).where(Voucher.client_id == rec.client_id,
         Voucher.tenant_id == rec.tenant_id, Voucher.voucher_date <= rec.period_end,
         *verified_posting_filters()))).scalars().all()

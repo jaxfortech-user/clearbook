@@ -112,7 +112,7 @@ async def execute_job(job):
             if not rec or rec.status in ('completed','archived'):
                 return {'state':'done','message':'Statement is closed or no longer available'}
             from app.api.v1.bank_reconciliation import refresh_reconciliation_matches
-            refreshed=await refresh_reconciliation_matches(db,rec.id,job.tenant_id,user.email)
+            refreshed=await refresh_reconciliation_matches(db,rec.id,job.tenant_id,user)
             return {'state':'done','matched':refreshed.get('summary',{}).get('matched',0),
                     'unmatched':refreshed.get('summary',{}).get('unmatched',0)}
         if job.action in ('extract','prepare'):

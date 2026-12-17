@@ -905,6 +905,13 @@ async def create_voucher_from_document(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
+    result = await prepare_document_voucher(doc_id, db, user)
+    await db.commit()
+    return result
+
+
+async def prepare_document_voucher(doc_id, db, user):
+    """Build a reviewed-source draft within the caller's transaction."""
     result = await db.execute(select(Document).filter(Document.id == doc_id).with_for_update())
     doc = result.scalar_one_or_none()
     if not doc:
@@ -1057,8 +1064,7 @@ async def create_voucher_from_document(
 
     doc.status = "voucher_created"
     doc.updated_at = datetime.utcnow()
-    await db.commit()
-
+    await db.flush()
     return {
         "id": voucher.id,
         "voucher_id": voucher.id,
