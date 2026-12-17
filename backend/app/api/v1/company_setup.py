@@ -36,6 +36,48 @@ class MasterApproval(BaseModel):
     company_guid: str = Field(min_length=1, max_length=255)
     items: list[MasterItem] = Field(min_length=1, max_length=500)
 
+
+class CombinedImport(BaseModel):
+    party_csv: str = Field(min_length=1, max_length=2_000_000)
+    items: list[MasterItem] = Field(min_length=1, max_length=500)
+    review_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+
+
+@router.post("/{client_id}/tally-setup/master-import")
+async def master_import(client_id: str, body: CombinedImport, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.api.v1.parties import parse_party_csv
+    from app.services.master_import import plan_import, reserve_import
+    from app.services.linked_tally import TallyGateway
+    if user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "A CA admin must review and approve company imports")
+    client = await scoped_client(client_id, db, user, lock=True)
+    if not client.tally_company:
+        raise HTTPException(409, "Select the client's Tally company first")
+    data = body.party_csv.encode()
+    if len(data) > 2_000_000:
+        raise HTTPException(413, "Maximum CSV size is 2 MB")
+    parsed = parse_party_csv(data)
+    if parsed["errors"]:
+        first = parsed["errors"][0]
+        raise HTTPException(422, f"CSV row {first['row']} — {first['error'][:350]}")
+    try:
+        if body.review_key:
+            catalog = await TallyGateway(client, client.tally_company, date.today(), date.today()).inventory_masters()
+            if catalog.get("company_guid") != (client.tally_setup or {}).get("company_guid"):
+                raise HTTPException(409, "The connected company changed. Review the import again.")
+        else:
+            catalog = await refresh_company(db, client)
+        plan, saved = await plan_import(db, client, parsed["rows"], [r.model_dump() for r in body.items], catalog)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, f"Could not check live company masters. {str(exc)[:250]}")
+    if not body.review_key:
+        return plan
+    if plan["review_key"] != body.review_key:
+        raise HTTPException(409, "The company, masters or files changed. Review both files again.")
+    return await reserve_import(db, client, plan, saved, user.email)
+
 @router.get("/{client_id}/tally-setup")
 async def get_setup(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     client = await scoped_client(client_id, db, user)
@@ -101,6 +143,9 @@ async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Dep
     job = (await db.execute(select(TallySetupJob).where(TallySetupJob.id == job_id,
         TallySetupJob.client_id == client.id, TallySetupJob.tenant_id == client.tenant_id))).scalar_one_or_none()
     if not job: raise HTTPException(404, "Setup operation not found")
+    if job.payload.get("kind") == "master_import":
+        from app.services.master_import import advance_import
+        return await advance_import(db, client, job, user)
     if job.payload.get("kind") == "company_opening":
         if user.role not in ("ca_admin", "super_admin"):
             raise HTTPException(403, "Only a CA admin can resume an approved opening operation")

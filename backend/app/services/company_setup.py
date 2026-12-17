@@ -63,6 +63,23 @@ async def execute_master_job(db, client, job, actor):
         await db.commit()
         started = time.monotonic()
         try:
+            if job.payload.get("kind") == "master_import":
+                from app.api.v1.tally import _create_stock_group_xml
+                from app.services.master_import import check_inventory
+                changes = check_inventory(job.payload["items"], catalog)
+                if (set(changes["units"]) - set(job.payload["units"])
+                        or set(job.payload["existing_items"]) - set(changes["existing_items"])):
+                    raise ValueError("An existing unit or item disappeared. Review both files again.")
+                for group in changes["groups"]:
+                    if group not in job.payload["groups"] or inventory_key(group) == "primary":
+                        raise ValueError(f"Review missing stock group {group} again")
+                    xml_root(await route_tally_xml(client, _create_stock_group_xml(client.tally_company, group)))
+                    catalog = await refresh_company(db, client)
+                    if group not in catalog["stock_groups"] or catalog.get("master_warnings"):
+                        raise ValueError(f"Tally did not verify stock group {group}")
+                    job.state = "pending"
+                    await db.commit()
+                    return job_dict(job)
             for item in job.payload["items"]:
                 name, unit, parent = item["name"], item["unit"], item["parent_group"]
                 step_key = inventory_key(name)

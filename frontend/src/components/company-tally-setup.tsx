@@ -3,6 +3,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Download, ListPlus, RefreshCw } from "lucide-react";
 import styles from "./setup-form.module.css";
 import { parseInventoryImport } from "@/lib/inventory-import";
+import { MasterImport } from "./master-import";
 import { uploadDocument } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
 
@@ -26,7 +27,11 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Company setup could not be completed");
+    if (!response.ok) {
+      const issue = Array.isArray(result.detail) && result.detail[0];
+      throw new Error(typeof result.detail === "string" ? result.detail : issue ?
+        issue.loc.join(" · ") + " — " + issue.msg : "Company setup could not be completed");
+    }
     return result;
   }, [clientId]);
   const load = useCallback(async () => { const result = await request(""); setData(result); return result; }, [request]);
@@ -71,6 +76,7 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
   };
   return <section className={styles.panel} aria-label="Company Tally setup">
     <h2>Company Tally setup</h2>
+    {data?.configured && <MasterImport key={clientId} busy={busy} request={request} perform={perform} load={load} />}
     <p>Verify the connected company and review the stock items, units and godowns available in Tally.</p>
     <Button className="my-4 h-auto min-h-10 max-w-full whitespace-normal py-2.5" type="button" disabled={busy} onClick={() => void perform(async () => {
       await request("/refresh", {}); await load(); setApproved(false);
@@ -146,7 +152,7 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
       <summary>Setup history ({setupJobs.length}){unfinishedJobs > 0 && ` · ${unfinishedJobs} to check`}</summary>
       {setupJobs.length === 0 && <p className={styles.hint}>No setup operations recorded.</p>}
       {setupJobs.map((job: any, index: number) => <details key={job.id} className={styles.reviewDetails}>
-        <summary>Operation {index + 1} · {job.state.replaceAll("_", " ")}</summary>
+        <summary>{job.payload?.kind === "master_import" ? "Parties and inventory · " + job.payload.company : "Operation " + (index + 1)} · {job.state.replaceAll("_", " ")}</summary>
         {Object.entries(job.progress || {}).map(([key, step]: [string, any]) => <p key={key}>{key === "error" ? String(step) : key + ": " + (typeof step === "string" ? step.replaceAll("_", " ") : step?.state?.replaceAll("_", " ") || "Pending")}</p>)}
         {job.state !== "verified" && <Button variant="outline" className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={busy} onClick={() => void perform(async () => {
           let result = await request("/jobs/" + job.id + "/resume", {});

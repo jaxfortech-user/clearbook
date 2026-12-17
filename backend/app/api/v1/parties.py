@@ -208,6 +208,13 @@ async def preview(client_id: str, file: UploadFile = File(...), db=Depends(get_d
     data = await file.read(2_000_001)
     if len(data) > 2_000_000:
         raise HTTPException(413, "Maximum import size is 2 MB")
+    result = parse_party_csv(data)
+    if result["can_import"]:
+        await ensure_unique(db, client_id, [PartyInput.model_validate(r) for r in result["rows"]])
+    return result
+
+
+def parse_party_csv(data: bytes):
     try:
         reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
         if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
@@ -223,8 +230,6 @@ async def preview(client_id: str, file: UploadFile = File(...), db=Depends(get_d
                 errors.append({"row": index, "error": str(exc)})
         if not rows and not errors:
             raise ValueError("The file contains no party rows")
-        if not errors:
-            await ensure_unique(db, client_id, rows)
         return {"rows": [r.model_dump() for r in rows], "errors": errors, "can_import": not errors}
     except HTTPException:
         raise
@@ -309,6 +314,12 @@ def party_master_hash(ledger):
 
 @router.post("/{client_id}/{party_id}/sync")
 async def sync(client_id: str, party_id: str, replace_existing: bool = False, db=Depends(get_db), user=Depends(get_current_user), *, create_only: bool = False, expected_existing_hash: str | None = None, expected_party_version: int | None = None):
+    return await sync_party(client_id, party_id, replace_existing, db, user, create_only=create_only,
+                            expected_existing_hash=expected_existing_hash, expected_party_version=expected_party_version)
+
+
+async def sync_party(client_id, party_id, replace_existing, db, user, *, create_only=False,
+                     expected_existing_hash=None, expected_party_version=None, setup_guid=None, verify_only=False):
     if user.role not in ("ca_admin", "super_admin"):
         raise HTTPException(403, "A CA admin must synchronize party masters")
     client = await client_for(db, user, client_id)
@@ -329,11 +340,13 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
         existing = next((e for e in root.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
         if found and existing is None:
             raise ValueError('Tally listed this party but did not return its details; no master update was sent')
+        if verify_only and existing is None:
+            raise HTTPException(409, f"{p.name} is no longer in Tally. Review both files again.")
         if expected_existing_hash and party_master_hash(existing) != expected_existing_hash:
             raise HTTPException(409, 'The Tally party changed during automatic setup. Recheck the saved plan; no master update was sent')
         if existing is not None and create_only:
             raise HTTPException(409, 'A Tally master appeared during automatic creation. Recheck the invoice plan to verify it; no existing master was changed')
-        if existing is not None and (not p.synced_at or p.synced_company != client.tally_company) and not replace_existing:
+        if not setup_guid and existing is not None and (not p.synced_at or p.synced_company != client.tally_company) and not replace_existing:
             raise HTTPException(409, "An existing Tally ledger needs explicit review. Select 'Update existing Tally ledger' to synchronize its details")
         # Bind mailing details to the company's opening date, not the server's
         # current date, so historical test-period documents use the reviewed address.
@@ -341,20 +354,25 @@ async def sync(client_id: str, party_id: str, replace_existing: bool = False, db
         company = await TallyGateway(client, client.tally_company, date.today(), date.today()).object(
             "Company", client.tally_company, ["Name", "GUID", "BooksFrom"])
         bound_guid = (client.tally_setup or {}).get("company_guid")
-        if not bound_guid or company.findtext("GUID") != bound_guid:
+        if not bound_guid or company.findtext("GUID") != bound_guid or (setup_guid and bound_guid != setup_guid):
             raise ValueError("The connected company identity is not the verified company")
         effective_from = company.findtext("BOOKSFROM") or ""
         if not re.fullmatch(r"[0-9]{8}", effective_from):
             raise ValueError("The company books-beginning date could not be verified")
         before_opening = (num(existing.findtext("OPENINGBALANCE") or "0"), bill_signature(existing)) if existing is not None else None
         before_closing = num(existing.findtext('CLOSINGBALANCE') or '0') if existing is not None else None
-        phase = "updating reviewed supplier details"
-        reply = xml_root(await route_tally_xml(client, party_xml(p, client.tally_company, "Alter" if existing is not None else "Create", effective_from)))
-        if reply.findtext(".//LINEERROR") or sum(int(reply.findtext(f".//{tag}") or 0) for tag in ("CREATED", "ALTERED")) != 1:
-            raise ValueError("Tally did not confirm exactly one master update")
-        phase = "verifying updated supplier details"
-        verified = xml_root(await route_tally_xml(client, read_xml(client.tally_company, p.name)))
-        ledger = next((e for e in verified.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
+        if setup_guid and existing is not None:
+            # A retry may follow a lost write response. Never alter an existing master.
+            phase = "checking the existing master against approved details"
+            ledger = existing
+        else:
+            phase = "updating reviewed supplier details"
+            reply = xml_root(await route_tally_xml(client, party_xml(p, client.tally_company, "Alter" if existing is not None else "Create", effective_from)))
+            if reply.findtext(".//LINEERROR") or sum(int(reply.findtext(f".//{tag}") or 0) for tag in ("CREATED", "ALTERED")) != 1:
+                raise ValueError("Tally did not confirm exactly one master update")
+            phase = "verifying updated supplier details"
+            verified = xml_root(await route_tally_xml(client, read_xml(client.tally_company, p.name)))
+            ledger = next((e for e in verified.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)
         expected_group = "Sundry Debtors" if p.kind == "customer" else "Sundry Creditors"
         if ledger is None or ledger.findtext("PARENT") != expected_group or (ledger.findtext("VATTINNUMBER") or "") != (p.trn or "") or (ledger.findtext("ISBILLWISEON") or "").lower() != ("yes" if p.maintain_billwise else "no"):
             raise ValueError("Tally read-back did not confirm party group, TRN and bill-wise settings")
