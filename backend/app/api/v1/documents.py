@@ -491,6 +491,9 @@ async def update_extracted_data(
         raise HTTPException(409,'This source cannot be edited in its current state')
     doc.extracted_data = payload.get("extracted_data", doc.extracted_data)
     doc.status = "reviewed"
+    if doc.client_id and getattr(user, 'id', None):
+        from app.services.master_workflow import schedule_discovery
+        await schedule_discovery(db, doc.client_id, doc.tenant_id, user.id)
     doc.updated_at = datetime.utcnow()
     await audit_log(db,'document',doc.id,'source_extraction_corrected',client_id=doc.client_id,
                     tenant_id=doc.tenant_id,actor=user.email)
@@ -851,6 +854,8 @@ async def correct_document_fields(
     doc.updated_at = datetime.utcnow()
     if doc.client_id and getattr(user,'id',None):
         from app.services.accounting_jobs import enqueue_company_preparation
+        from app.services.master_workflow import schedule_discovery
+        await schedule_discovery(db, doc.client_id, doc.tenant_id, user.id)
         await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,str(uuid.uuid4()))
     await db.commit()
     return {"id": doc.id, "changed": sorted(changed), "trn_review": doc.extracted_data.get("trn_review") or []}
@@ -877,6 +882,8 @@ async def set_declared_side(
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     written = _write_back_resolution(doc, client_row)
     if doc.client_id and getattr(user,'id',None):
+        from app.services.master_workflow import schedule_discovery
+        await schedule_discovery(db, doc.client_id, doc.tenant_id, user.id)
         from app.services.accounting_jobs import enqueue_company_preparation
         await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,str(uuid.uuid4()))
     await db.commit()

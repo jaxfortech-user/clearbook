@@ -334,7 +334,11 @@ async def sync_party(client_id, party_id, replace_existing, db, user, *, create_
     try:
         from datetime import date
         gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
-        names = await gateway.collection('PartySyncNames', 'Ledger', ['Name'])
+        names = await gateway.collection('PartySyncNames', 'Ledger', ['Name', 'VATTINNUMBER'])
+        if p.trn and any((node.findtext('VATTINNUMBER') or '').strip() == p.trn and
+                         (node.get('NAME') or node.findtext('NAME') or '').casefold().strip() != p.name.casefold().strip()
+                         for node in names):
+            raise HTTPException(409, 'This TRN is already assigned to another Tally name. Resolve the duplicate before sync.')
         found = any((node.get('NAME') or node.findtext('NAME') or '').casefold().strip() == p.name.casefold().strip() for node in names)
         root = xml_root(await route_tally_xml(client, read_xml(client.tally_company, p.name))) if found else ET.Element('ENVELOPE')
         existing = next((e for e in root.iter("LEDGER") if (e.get("NAME") or e.findtext("NAME")) == p.name), None)

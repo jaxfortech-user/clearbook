@@ -24,7 +24,7 @@ PARTIES = {"Sundry Debtors", "Sundry Creditors"}
 GROUPS = PARTIES | {"Bank Accounts", "Cash-in-Hand", "Capital Account", "Fixed Assets",
     "Current Assets", "Current Liabilities", "Sales Accounts", "Purchase Accounts",
     "Indirect Expenses", "Direct Expenses", "Indirect Incomes", "Direct Incomes",
-    "Loans (Liability)", "Duties & Taxes"}
+    "Loans (Liability)", "Duties & Taxes", "Provisions"}
 HEADERS = ["Ledger name", "Group", "Opening AED", "Bill-wise"]
 
 
@@ -66,14 +66,18 @@ def parse_chart(source):
     return rows
 
 
-def guard(client, user, guid):
-    if user.role not in ("ca_admin", "super_admin"):
-        raise HTTPException(403, "A CA admin must review ledger setup")
+def check_identity(client, guid):
     if getattr(client, "is_active", True) is False:
         raise HTTPException(409, "Archived clients cannot import ledgers")
     if (not guid or (client.tally_setup or {}).get("company_guid") != guid
             or not client.tally_company or inventory_key(client.name) != inventory_key(client.tally_company)):
         raise HTTPException(409, "Verify the matching client and Tally company in Company Tally setup first")
+
+
+def guard(client, user, guid):
+    if user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "A CA admin must review ledger setup")
+    check_identity(client, guid)
 
 
 def fingerprint(data):
@@ -86,7 +90,7 @@ async def live(client, guid):
     if txt(company, "GUID") != guid or (company.get("NAME") or txt(company, "NAME")) != client.tally_company:
         raise HTTPException(409, "Connected Tally company identity changed. Check the mapping.")
     nodes = await gw.collection("LedgerSetup", "Ledger", ["Name", "Parent", "OpeningBalance",
-                                                        "IsBillWiseOn", "TaxType", "RateOfTaxCalculation"])
+                                                        "IsBillWiseOn", "TaxType", "RateOfTaxCalculation", "VATTINNUMBER"])
     result = {}
     for node in nodes:
         name = node.get("NAME") or txt(node, "NAME")
@@ -165,11 +169,12 @@ async def audit(db, client, user, event, details):
               actor=user.email, details=details)
 
 
-async def review(db, client, user, source, review_key):
+async def review(db, client, user, source, review_key, *, snapshot=None, commit=True):
     guid = (client.tally_setup or {}).get("company_guid")
     guard(client, user, guid)
     rows = parse_chart(source)
-    payload = plan(client, guid, rows, await live(client, guid), await local(db, client))
+    nodes, saved = snapshot if snapshot is not None else (await live(client, guid), await local(db, client))
+    payload = plan(client, guid, rows, nodes, saved)
     key = fingerprint(payload)
     if not review_key:
         return {**payload, "review_key": key}
@@ -186,7 +191,8 @@ async def review(db, client, user, source, review_key):
     elif job.state == "verified":
         job.state, job.progress = "pending", {}
     await audit(db, client, user, "ledger_import_approved", {"job_id": job.id, "plan": payload})
-    await db.commit()
+    if commit:
+        await db.commit()
     return job_dict(job)
 
 async def advance(db, client, user, job):

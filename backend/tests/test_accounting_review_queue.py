@@ -45,6 +45,74 @@ class Adapter:
         with self.session.begin_nested(): yield
 
 class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_coalesces_uploads_and_follows_running_work(self):
+        from app.services.master_workflow import schedule_discovery
+        async def schedule():
+            await schedule_discovery(self.db, self.client.id, self.client.tenant_id, self.user.id)
+            await self.db.commit()
+        await schedule()
+        await schedule()
+        task = self.session.execute(select(AccountingJob).where(AccountingJob.action == "master_discovery")).scalar_one()
+        task.state = "running"
+        await self.db.commit()
+        await schedule()
+        self.assertTrue(task.rerun_requested)
+
+    async def test_unified_setup_resume_and_voucher_continuation(self):
+        from app.api.v1 import company_setup as api
+        from app.services import master_workflow as flow, ledger_import
+        from app.models.tally_setup_job import TallySetupJob
+        from xml.etree import ElementTree as ET
+        nodes = {"cash": ET.fromstring('<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT></LEDGER>')}
+        catalog = dict(company_guid="guid-a", company="Company A", units=["Pcs"], unit_precision={"Pcs": 0},
+            stock_items=[dict(name="Box", unit="Pcs", parent="Primary", batchwise=False)], stock_groups=["Primary"])
+        with patch.object(ledger_import, "live", AsyncMock(return_value=nodes)), patch.object(
+                ledger_import.TallyGateway, "inventory_masters", AsyncMock(return_value=catalog)):
+            result = await api.generate_masters(self.client.id, self.db, self.user)
+            body = api.GeneratedSelection(unified=True, generation_key=result["generation_key"], parties=[],
+                items=[dict(name="Box", parent_group="Primary", unit="Pcs", decimal_places=0)],
+                ledger_csv="Ledger name,Group,Opening AED,Bill-wise\nCash,Cash-in-Hand,0,No")
+            preview = await api.generated_import(self.client.id, body, self.db, self.user)
+            self.assertFalse(self.session.query(TallySetupJob).count())
+            body.review_key = preview["review_key"]
+            response = await api.generated_import(self.client.id, body, self.db, self.user)
+            task = self.session.get(AccountingJob, response["id"])
+            batch = self.session.get(TallySetupJob, task.target_id)
+            first, second = [self.session.get(TallySetupJob, pk) for pk in batch.payload["children"]]
+            self.assertEqual(ledger_import.fingerprint(first.payload), first.request_key)
+            stamp = self.doc.updated_at
+            self.doc.updated_at = stamp + timedelta(seconds=1)
+            await self.db.commit()
+            with self.assertRaises(HTTPException) as error:
+                await flow.process(self.db, task, self.user)
+            self.assertIn("Source documents changed", error.exception.detail)
+            self.doc.updated_at = stamp
+            await self.db.commit()
+            with self.assertRaises(HTTPException):
+                await api.resume_setup(self.client.id, first.id, self.db, self.user)
+            with patch.object(flow.master_import, "advance_import", AsyncMock(return_value={
+                    "state": "needs_attention", "progress": {"error": "Offline"}})):
+                self.assertEqual((await flow.process(self.db, task, self.user))["state"], "needs_attention")
+            self.assertFalse(self.session.query(AccountingJob).filter_by(action="prepare").count())
+            task.state = "needs_attention"
+            await self.db.commit()
+            await flow.retry(self.db, self.client, self.user, task.id)
+            @asynccontextmanager
+            async def unlocked(*args):
+                yield
+            with patch.object(ledger_import, "company_post_lock", unlocked), patch(
+                    "app.services.company_setup.company_post_lock", unlocked), patch(
+                    "app.services.company_setup.refresh_company", AsyncMock(return_value=catalog)):
+                self.assertEqual((await flow.process(self.db, task, self.user))["state"], "queued")
+                self.assertEqual(first.state, "verified")
+                self.assertEqual((await flow.process(self.db, task, self.user))["state"], "queued")
+                self.assertEqual(second.state, "verified")
+            self.assertEqual((await flow.process(self.db, task, self.user))["state"], "done")
+            self.assertEqual(batch.state, "verified")
+            await flow.process(self.db, task, self.user)
+            self.assertEqual(self.session.query(AccountingJob).filter_by(action="prepare").count(), 1)
+            self.assertFalse(self.session.query(AccountingJob).filter_by(action="post").count())
+
     async def asyncSetUp(self):
         self.engine=create_engine('sqlite:///:memory:')
         Base.metadata.create_all(self.engine)
@@ -245,6 +313,20 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             uploaded=await upload_document(BackgroundTasks(),self.client.id,
                 UploadFile(filename='service.pdf',file=io.BytesIO(b'%PDF-service-invoice')),None,self.db,self.user)
         async def choose_expense(db,client,data): return {**data,'default_expense_ledger':'Courier Charges'}
+        async def discover():
+            from xml.etree import ElementTree as ET
+            from app.services import ledger_import
+            task = await jobs.claim_job()
+            self.assertEqual(task.action, "master_discovery")
+            nodes = {"cash": ET.fromstring('<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT></LEDGER>')}
+            catalog = dict(company_guid="guid-a", company="Company A", stock_items=[], units=[],
+                           unit_precision={}, stock_groups=["Primary"])
+            with patch.object(ledger_import, "live", AsyncMock(return_value=nodes)), patch.object(
+                    ledger_import.TallyGateway, "inventory_masters", AsyncMock(return_value=catalog)):
+                result = await jobs.execute_job(task)
+                self.assertEqual(result["state"], "done")
+                self.assertIn("1 parties", result["message"])
+                await jobs.finish(task, result["state"], result)
         with patch.object(jobs,'AsyncSessionLocal',self.factory),patch(
             'app.api.v1.documents.AsyncSessionLocal',self.factory),patch(
             'app.api.v1.documents._download_from_s3_to_temp',return_value='nonexistent-isolated-source.pdf'),patch(
@@ -254,6 +336,7 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             'app.services.company_setup.accounting_issues',new=AsyncMock(return_value=[])):
             extract_job=await jobs.claim_job(); self.assertEqual(extract_job.action,'extract')
             outcome=await jobs.execute_job(extract_job); await jobs.finish(extract_job,outcome['state'],outcome)
+            await discover()
             prepare_job=await jobs.claim_job(); self.assertEqual(prepare_job.action,'prepare')
             outcome=await jobs.execute_job(prepare_job); await jobs.finish(prepare_job,outcome['state'],outcome)
             self.session.expire_all()
@@ -265,6 +348,7 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             fresh_source=self.session.get(Document,uploaded['id'])
             await correct_document_fields(fresh_source.id,{'expected_updated_at':fresh_source.updated_at.isoformat(),
                 'fields':{'invoice_number':'SUP-2'}},self.db,self.user)
+            await discover()
             revision_job=await jobs.claim_job(); self.assertEqual(revision_job.action,'prepare')
             outcome=await jobs.execute_job(revision_job); await jobs.finish(revision_job,outcome['state'],outcome)
             self.session.expire_all()

@@ -1,0 +1,229 @@
+"use client";
+
+import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { Button } from "@/components/ui/button";
+import { MasterImport } from "./master-import";
+
+type Props = Pick<ComponentProps<typeof MasterImport>, "busy" | "request" | "perform" | "load">;
+type Party = {
+  confidence: number; sources: string[]; missing: string[];
+  data: { name: string; kind: string; address: string; city: string; country: string; trn?: string | null;
+    phone?: string | null; email?: string | null; credit_days: number; maintain_billwise: boolean };
+  source: string; saved: boolean; existing: boolean; conflict: boolean; selected?: boolean;
+};
+type Item = {
+  confidence: number; reason: string; sources?: string[];
+  name: string; unit: string; decimal_places: number; parent_group: string; batchwise: boolean;
+  source: string; existing: boolean; selected?: boolean;
+};
+type Ledger = { name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
+type Work = { id: string; state: string; message?: string; updated: string };
+type Status = { master_discovery?: Work; master_setup?: Work };
+type Preview = {
+  review_key: string;
+  masters: { company: string; rows: Party["data"][]; items: Item[]; units: string[]; groups: string[];
+    existing_parties: string[]; existing_items: string[] };
+  ledgers?: { rows: Ledger[] };
+};
+const active = (job?: Work) => !!job && ["queued", "retry", "running"].includes(job.state);
+type Proposal = {
+  generation_key: string; company: string; company_guid: string; documents: number;
+  parties: Party[]; items: Item[]; ledgers: Ledger[]; warnings: string[];
+};
+
+function chart(rows: Ledger[]) {
+  const quote = (s: string) => '"' + s.replaceAll('"', '""') + '"';
+  return ["Ledger name,Group,Opening AED,Bill-wise", ...rows.map(r =>
+    [r.name, r.group, "0", ["Sundry Debtors", "Sundry Creditors"].includes(r.group) ? "Yes" : "No"].map(quote).join(",")
+  )].join("\r\n");
+}
+
+export function AutomaticMasters(props: Props) {
+  const { busy, perform, request, load } = props;
+  const [plan, setPlan] = useState<Proposal>();
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [preview, setPreview] = useState<Preview>();
+  const [status, setStatus] = useState<Status>({});
+  const [pollError, setPollError] = useState("");
+  const seen = useRef("");
+  const lastSetup = useRef("");
+  const setup = status.master_setup;
+  const discovery = status.master_discovery;
+  const running = active(setup);
+  const hasPlan = !!plan;
+  const discovering = active(discovery);
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await request("/automation", undefined) as Status;
+        if (stopped) return;
+        setStatus(next);
+        setPollError("");
+        const job = next.master_setup;
+        if (job && !active(job) && lastSetup.current !== job.updated) {
+          lastSetup.current = job.updated;
+          await load();
+        }
+        const found = next.master_discovery;
+        if (!stopped && !busy && !hasPlan && !active(job) && found?.state === "done" && found.updated !== seen.current) {
+          seen.current = found.updated;
+          const result = await request("/generate-masters", {}) as Proposal;
+          if (!stopped) setPlan(result);
+        }
+      } catch (e) {
+        if (!stopped) setPollError(e instanceof Error ? e.message : "Cannot read setup status.");
+      } finally {
+        if (!stopped) timer = setTimeout(poll, running || discovering ? 4000 : 20000);
+      }
+    }
+    void poll();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [request, load, running, discovering, busy, hasPlan]);
+  const parties = plan?.parties.filter(p => p.selected).map(p => p.data) ?? [];
+  const items = plan?.items.filter(i => i.selected).map(({ name, unit, decimal_places, parent_group, batchwise }) =>
+    ({ name, unit, decimal_places, parent_group, batchwise })) ?? [];
+  const ledgers = plan?.ledgers.filter(r => r.selected) ?? [];
+
+  function edit(fields: Partial<Proposal>) {
+    if (plan) setPlan({ ...plan, ...fields });
+    setPreview(undefined);
+    setError("");
+  }
+  const run: Props["perform"] = action => perform(async () => {
+    setError("");
+    try { await action(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Unable to review masters."); }
+  });
+  function generate() {
+    void run(async () => {
+      setPreview(undefined);
+      seen.current = discovery?.updated || "";
+      setPlan(undefined);
+      setMessage("Reading Tally and checking company documents…");
+      try { setPlan(await request("/generate-masters", {}) as Proposal); }
+      finally { setMessage(""); }
+    });
+  }
+
+  function submit() {
+    if (!plan) return;
+    void run(async () => {
+      const result = await request("/generated-import", { unified: true, generation_key: plan.generation_key,
+        parties, items, ledger_csv: ledgers.length ? chart(ledgers) : null, review_key: preview?.review_key });
+      if (!preview) { setPreview(result as Preview); return; }
+      setStatus({ ...status, master_setup: result as Work });
+      setPreview(undefined);
+      setPlan(undefined);
+    });
+  }
+
+  return <section className="my-4 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
+    <Button type="button" className="h-auto max-w-full whitespace-normal" disabled={busy || running} onClick={generate}>
+      Generate Accounting Masters Automatically
+    </Button>
+    <p>Compare Tally with extracted invoices, saved parties, bank statements and pending stock entries for this client. Generation makes no changes. New accounts start at zero.</p>
+    {message && <p role="status">{message}</p>}
+    {pollError && <p role="alert">{pollError}</p>}
+    {discovery && <p>Document discovery · {discovery.state.replaceAll("_", " ")} · {discovery.message}</p>}
+    {setup && <div role={setup.state === "needs_attention" ? "alert" : "status"}>
+      <strong>Approved setup · {setup.state.replaceAll("_", " ")}</strong> {setup.message}
+      {running && <p>Background verification continues if you close this page.</p>}
+      {setup.state === "done" && <p><a className="underline" href="/review">Open Accounting Review</a></p>}
+      {setup.state === "needs_attention" && <Button type="button" disabled={busy} onClick={() => void run(async () => {
+        const result = await request("/automation/" + setup.id + "/retry", {}) as Work;
+        setStatus({ ...status, master_setup: result });
+      })}>Recheck and resume</Button>}
+    </div>}
+    {plan && <>
+      <strong>{plan.company}</strong> · {plan.documents} documents
+      <div className="break-all text-xs">Tally company ID · {plan.company_guid}</div>
+      {plan.warnings.length > 0 && <details className="my-3 rounded-lg bg-amber-50 p-3" open>
+        <summary>Check {plan.warnings.length} exceptions</summary>
+        <ul className="max-h-40 list-disc overflow-auto pl-5">{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul>
+      </details>}
+      <p>Select parties, inventory and ledgers for one approval. Scores out of 100 reflect extraction quality and matching rules. Check low scores and confirm starter accounts.</p>
+      <fieldset disabled={busy}>
+        <legend>Customers and suppliers · {parties.length} of {plan.parties.length} selected</legend>
+        {!plan.parties.length && <p>Save parties or extract invoices with a confirmed customer or supplier side to generate party details.</p>}
+        <div className="max-h-72 divide-y overflow-auto">{plan.parties.map((p, index) => {
+          const change = (values: Partial<Party>) => edit({ parties: plan.parties.map((v, i) => i === index ? { ...p, ...values } : v) });
+          return <div key={index} className="py-2">
+            <label><input type="checkbox" checked={!!p.selected} disabled={p.conflict}
+              onChange={e => change({ selected: e.target.checked })} />
+              {p.data.name} · {p.data.kind} · {p.conflict ? "Conflict" : p.existing ? "In Tally" : "New"} · {p.confidence}/100 · {p.data.trn || "No TRN"}</label>
+            <div className="ml-6 text-xs">{p.sources.join(", ") || p.source}{p.missing.length > 0 && " · Check " + p.missing.join(", ")}</div>
+            {p.selected && !p.saved && <div className="mt-2 grid gap-2 sm:grid-cols-3">
+              {(["address", "city", "country", "email", "phone"] as const).map(field => <label key={field}>{field}
+                <input value={p.data[field] ?? ""} onChange={e => change({ data: { ...p.data, [field]: e.target.value || (field === "email" || field === "phone" ? null : "") } })} />
+              </label>)}
+              <label>Credit days<input type="number" min={0} max={3650} value={p.data.credit_days}
+                onChange={e => change({ data: { ...p.data, credit_days: Number(e.target.value) } })} /></label>
+              <span>TRN · {p.data.trn || "Not identified"}</span>
+            </div>}
+          </div>;
+        })}</div>
+      </fieldset>
+      <fieldset disabled={busy}>
+        <legend>Inventory · {items.length} of {plan.items.length} selected</legend>
+        {!plan.items.length && <p>Extract item invoices with quantities and units or prepare stock vouchers to suggest items.</p>}
+        <div className="max-h-72 divide-y overflow-auto">{plan.items.map((item, index) => {
+          const change = (values: Partial<Item>) => edit({ items: plan.items.map((v, i) => i === index ? { ...item, ...values } : v) });
+          return <div key={index} className="py-2">
+            <label><input type="checkbox" checked={!!item.selected} disabled={item.existing && item.decimal_places == null}
+              onChange={e => change({ selected: e.target.checked })} />
+              {item.name} · {item.unit} · {item.parent_group} · {item.confidence}/100 · {item.reason}</label>
+            <div className="ml-6 text-xs">{item.sources?.join(", ") || item.source}</div>
+            {item.selected && !item.existing && <div className="mt-2 grid gap-2 sm:grid-cols-3">
+              <label>Stock group<input value={item.parent_group} onChange={e => change({ parent_group: e.target.value })} /></label>
+              <label>Unit decimals<input type="number" min={0} max={6} value={item.decimal_places}
+                onChange={e => change({ decimal_places: Number(e.target.value) })} /></label>
+              <label><input type="checkbox" checked={item.batchwise} onChange={e => change({ batchwise: e.target.checked })} />Track batches</label>
+            </div>}
+          </div>;
+        })}</div>
+      </fieldset>
+      <fieldset disabled={busy}>
+        <legend>Accounting ledgers · {ledgers.length} of {plan.ledgers.length} selected</legend>
+        <p>Choose applicable starter accounts and confirm VAT registration and rates. Check for equivalent accounts with different names. Existing balances stay unchanged.</p>
+        <div className="max-h-96 overflow-auto rounded-lg bg-white"><table>
+          <thead className="sticky top-0"><tr><th>Ledger</th><th>Group</th><th>Source</th><th>Action</th></tr></thead>
+          <tbody>{plan.ledgers.map((r, index) => {
+            const change = (values: Partial<Ledger>) => edit({ ledgers: plan.ledgers.map((v, i) => i === index ? { ...r, ...values } : v) });
+            const editable = r.action === "Review" || r.source === "Starter suggestion";
+            return <tr key={index}><td className="min-w-60"><label>
+              <input type="checkbox" disabled={r.action === "Conflict" || !r.name.trim()} checked={r.selected}
+                onChange={e => change({ selected: e.target.checked })} />{r.name || "Bank ledger"}
+            </label>
+            {editable && <details open={r.action === "Review"}><summary className="cursor-pointer text-xs text-blue-800">Edit ledger name</summary>
+              <input aria-label={"Edit " + (r.name || "bank ledger")}
+                placeholder={r.group === "Bank Accounts" ? "Bank name and account reference" : "Tally ledger name"} value={r.name}
+                onChange={e => change({ name: e.target.value, selected: !!e.target.value.trim() })} /></details>}</td>
+              <td>{r.group}</td><td>{r.source} · {r.confidence}/100</td><td>{r.action}{r.action === "Conflict" && <p className="text-amber-800">{r.note}</p>}</td></tr>;
+          })}</tbody>
+        </table></div>
+      </fieldset>
+      {preview && <section className="my-4 rounded-lg border bg-white p-4">
+        <strong>Final review · {preview.masters.company}</strong>
+        <p>New groups · {preview.masters.groups.join(", ") || "None"}<br/>New units · {preview.masters.units.join(", ") || "None"}</p>
+        <ul className="max-h-80 divide-y overflow-auto text-sm">
+          {preview.masters.rows.map(p => <li key={"p" + p.name} className="py-2">
+            <strong>{preview.masters.existing_parties.includes(p.name) ? "Verify" : "Create"} · {p.name}</strong> · {p.kind} · {p.trn || "No TRN"}
+            <br/>{[p.address, p.city, p.country, p.phone, p.email].filter(Boolean).join(", ")} · {p.credit_days} days · Bill-wise {p.maintain_billwise ? "on" : "off"}</li>)}
+          {preview.masters.items.map(i => <li key={"i" + i.name} className="py-2">
+            {preview.masters.existing_items.includes(i.name) ? "Verify" : "Create"} · {i.name} · {i.parent_group} · {i.unit} · {i.decimal_places} decimals · Batches {i.batchwise ? "on" : "off"}</li>)}
+          {preview.ledgers?.rows.map(r => <li key={"l" + r.name} className="py-2">{r.action} · {r.name} · {r.group} · {r.note}</li>)}
+        </ul>
+        <p>Approval creates missing masters and verifies them in Tally. Eligible documents return to voucher preparation. Posting requires separate approval.</p>
+      </section>}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button type="button" disabled={busy || running || !(parties.length + items.length + ledgers.length)} onClick={submit}>
+          {preview ? "Approve and verify selected masters" : "Review selected masters"}</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => { setPlan(undefined); setPreview(undefined); setError(""); }}>Discard suggestions</Button>
+      </div>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}

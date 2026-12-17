@@ -90,7 +90,7 @@ async def finish(job,state,result,delay=0):
             AccountingJob.state=='running',AccountingJob.lease_token==job.lease_token).with_for_update())).scalar_one_or_none()
         if not owned: return
         if result.get('contention'): owned.attempts=max(0,owned.attempts-1)
-        if owned.action=='prepare' and owned.rerun_requested:
+        if owned.action in ('prepare','master_discovery') and owned.rerun_requested:
             state='queued'; delay=0
         owned.state=state; owned.result=result; owned.lease_token=None; owned.lease_until=None
         owned.rerun_requested=False; owned.available_at=datetime.utcnow()+timedelta(seconds=delay)
@@ -103,6 +103,9 @@ async def execute_job(job):
         user=(await db.execute(select(User).where(User.id==job.actor_id))).scalar_one_or_none()
         if not user or not user.is_active or user.tenant_id!=job.tenant_id:
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
+        if job.action in ('master_discovery', 'master_setup'):
+            from app.services.master_workflow import process
+            return await process(db, job, user)
         if job.action=='bank_match':
             from app.models.bank_reconciliation import BankReconciliation
             rec=(await db.execute(select(BankReconciliation).where(
@@ -133,6 +136,8 @@ async def execute_job(job):
                     if transient and job.attempts<5: raise HTTPException(503,'Extraction is temporarily unavailable. A retry is scheduled.')
                     raise HTTPException(422,'Extraction failed. Review or retry the source document.')
                 if doc.client_id:
+                    from app.services.master_workflow import schedule_discovery
+                    await schedule_discovery(db, doc.client_id, doc.tenant_id, user.id)
                     await enqueue_company_preparation(db,doc.client_id,doc.tenant_id,user.id,job.id)
                     await db.commit()
             else:

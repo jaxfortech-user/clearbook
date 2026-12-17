@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.client import Client
+from app.api.v1.parties import PartyInput
 from app.models.tally_setup_job import TallySetupJob
 from app.services.trading_details import require_xml_text
 from app.services.company_setup import refresh_company, requirements, create_master_job, execute_master_job, job_dict
@@ -46,14 +47,118 @@ class CombinedImport(BaseModel):
 class ChartRequest(BaseModel):
     ledger_csv: str = Field(min_length=1, max_length=1_000_000)
     review_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+    generation_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+
+
+class GeneratedSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    unified: bool = False
+    ledger_csv: str | None = Field(default=None, max_length=1_000_000)
+    generation_key: str = Field(pattern="^[a-f0-9]{64}$")
+    parties: list[PartyInput] = Field(max_length=500)
+    items: list[MasterItem] = Field(max_length=500)
+    review_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+
+
+async def proposals(db, client, user, expected=None):
+    from app.services.master_proposals import generate
+    try:
+        result, catalog, nodes, saved = await generate(db, client, user)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Could not read company masters. Check Tally and refresh setup.") from exc
+    if expected and result["generation_key"] != expected:
+        raise HTTPException(409, "Company records changed. Generate accounting masters again.")
+    return result, catalog, nodes, saved
+
+
+@router.post("/{client_id}/tally-setup/generate-masters")
+async def generate_masters(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    result, *_ = await proposals(db, await scoped_client(client_id, db, user), user)
+    return result
+
+
+@router.post("/{client_id}/tally-setup/generated-import")
+async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.master_import import plan_import, reserve_import
+    from app.services.linked_tally import inventory_key
+    if not body.parties and not body.items and not (body.unified and body.ledger_csv):
+        raise HTTPException(422, "Select a party, stock item or ledger.")
+    client = await scoped_client(client_id, db, user, lock=True)
+    result, catalog, nodes, local = await proposals(db, client, user, body.generation_key)
+    candidates = {p["data"]["name"]: p for p in result["parties"] if not p["conflict"]}
+    sources = {}
+    for party in body.parties:
+        p = candidates.get(party.name)
+        if (not p or party.kind != p["data"]["kind"] or party.trn != p["data"]["trn"]
+                or inventory_key(party.name) == inventory_key(client.name)
+                or (party.trn and party.trn == client.trn)):
+            raise HTTPException(409, "Review the counterparty identity and role.")
+        if not p["saved"]:
+            sources[party.name] = {"source_document_id": p["document_id"], "source_data_hash": p["source_hash"]}
+    available = {(i["name"], i["unit"]) for i in result["items"]}
+    if any((item.name, item.unit) not in available for item in body.items):
+        raise HTTPException(409, "Review stock names and units again.")
+    plan, saved = await plan_import(db, client, [p.model_dump() for p in body.parties],
+                                    [i.model_dump() for i in body.items], catalog, names=nodes)
+    if body.unified:
+        from app.services import ledger_import as chart
+        from app.services.master_workflow import queue_batch
+        ledger_plan = None
+        if body.ledger_csv:
+            ledger_plan = await chart.review(db, client, user, body.ledger_csv, None, snapshot=(nodes, local))
+            allowed = {(row["name"], row["group"]) for row in result["ledgers"] if row["action"] != "Conflict"}
+            editable = {row["group"] for row in result["ledgers"]
+                        if row["source"] == "Starter suggestion" or row["action"] == "Review"}
+            blocked = {inventory_key(row["name"]) for row in result["ledgers"] if row["action"] == "Conflict"}
+            party_keys = {inventory_key(p["data"]["name"]) for p in result["parties"]}
+            for row in ledger_plan["rows"]:
+                k = inventory_key(row["name"])
+                if (k in blocked or (k in party_keys and row["group"] not in chart.PARTIES)
+                        or ((row["name"], row["group"]) not in allowed and row["group"] not in editable)
+                        or row["action"] == "Conflict"):
+                    raise HTTPException(409, f"Review {row['name']} before approval: {row['note']}")
+        combined = {"masters": plan, "ledgers": ledger_plan, "generation_key": body.generation_key}
+        approval = chart.fingerprint(combined)
+        if not body.review_key:
+            return {**combined, "review_key": approval}
+        if approval != body.review_key:
+            raise HTTPException(409, "Selection changed. Review the complete setup again.")
+        return await queue_batch(db, client, user, result, plan if body.parties or body.items else None,
+                                 saved, sources, ledger_plan, body.ledger_csv, (nodes, local), approval)
+    if not body.review_key:
+        return plan
+    if body.review_key != plan["review_key"]:
+        raise HTTPException(409, "The proposed masters changed. Review again.")
+    return await reserve_import(db, client, plan, saved, user.email, sources=sources)
+
+
+@router.get("/{client_id}/tally-setup/automation")
+async def automation_status(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.master_workflow import status
+    client = await scoped_client(client_id, db, user)
+    if user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "A CA administrator must review company setup.")
+    return await status(db, client)
+
+
+@router.post("/{client_id}/tally-setup/automation/{job_id}/retry")
+async def retry_automation(client_id: str, job_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.master_workflow import retry
+    return await retry(db, await scoped_client(client_id, db, user, lock=True), user, job_id)
 
 
 @router.post("/{client_id}/tally-setup/ledger-import")
 async def import_ledgers(client_id: str, body: ChartRequest, db=Depends(get_db), user=Depends(get_current_user)):
     from app.services.ledger_import import review
     client = await scoped_client(client_id, db, user, lock=True)
+    snapshot = None
+    if body.generation_key:
+        _, _, nodes, saved = await proposals(db, client, user, body.generation_key)
+        snapshot = (nodes, saved)
     try:
-        return await review(db, client, user, body.ledger_csv, body.review_key)
+        return await review(db, client, user, body.ledger_csv, body.review_key, snapshot=snapshot)
     except HTTPException:
         raise
     except Exception as exc:
@@ -160,6 +265,21 @@ async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Dep
     job = (await db.execute(select(TallySetupJob).where(TallySetupJob.id == job_id,
         TallySetupJob.client_id == client.id, TallySetupJob.tenant_id == client.tenant_id))).scalar_one_or_none()
     if not job: raise HTTPException(404, "Setup operation not found")
+    if job.payload.get("kind") == "automatic_setup":
+        raise HTTPException(409, "Resume this batch from automatic master review.")
+    if job.payload.get("kind") in ("ledger_import", "master_import"):
+        from app.services.master_workflow import work_query, ACTIVE
+        from app.models.accounting_work import AccountingJob
+        running = (await db.execute(work_query(client, "master_setup").where(
+            AccountingJob.state.in_(ACTIVE)))).scalar_one_or_none()
+        if running:
+            raise HTTPException(409, "Automatic setup is running. Check its progress before resuming manually.")
+        batches = (await db.execute(select(TallySetupJob.payload).where(
+            TallySetupJob.client_id == client.id, TallySetupJob.tenant_id == client.tenant_id,
+            TallySetupJob.company_guid == job.company_guid, TallySetupJob.state != "verified",
+            TallySetupJob.payload["kind"].as_string() == "automatic_setup"))).scalars()
+        if any(job.id in batch["children"] for batch in batches):
+            raise HTTPException(409, "Resume this batch from automatic master review or regenerate after a correction.")
     if job.payload.get("kind") == "ledger_import":
         from app.services.ledger_import import advance
         from app.services.linked_tally import LinkedPostingError

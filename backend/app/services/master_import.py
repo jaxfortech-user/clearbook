@@ -49,7 +49,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-async def plan_import(db, client, rows, items, catalog):
+async def plan_import(db, client, rows, items, catalog, *, names=None):
     changes = check_inventory(items, catalog)
     keys = [inventory_key(r["name"]) for r in rows]
     if len(set(keys)) != len(keys):
@@ -60,9 +60,10 @@ async def plan_import(db, client, rows, items, catalog):
     for row, key in zip(rows, keys):
         if key in by_key and any(getattr(by_key[key], k) != v for k, v in row.items()):
             raise HTTPException(409, f"Saved party differs from the CSV: {row['name']}. Review it in Customers & Suppliers.")
-    gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
-    ledgers = await gateway.collection("SetupPartyNames", "Ledger", ["Name", "Parent"])
-    names = {inventory_key(n.get("NAME") or n.findtext("NAME")): n for n in ledgers}
+    if names is None:
+        gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
+        ledgers = await gateway.collection("SetupPartyNames", "Ledger", ["Name", "Parent"])
+        names = {inventory_key(n.get("NAME") or n.findtext("NAME")): n for n in ledgers}
     existing = []
     for row, key in zip(rows, keys):
         if key in names:
@@ -76,13 +77,14 @@ async def plan_import(db, client, rows, items, catalog):
     return {**plan, "review_key": digest(plan)}, by_key
 
 
-async def reserve_import(db, client, plan, saved, actor):
+async def reserve_import(db, client, plan, saved, actor, *, sources=None, commit=True):
     refs = []
     for row in plan["rows"]:
         key = inventory_key(row["name"])
         party = saved.get(key)
         if not party:
-            party = Party(tenant_id=client.tenant_id, client_id=client.id, name_key=key, **row)
+            party = Party(tenant_id=client.tenant_id, client_id=client.id, name_key=key, **row,
+                          **(sources or {}).get(row["name"], {}))
             db.add(party)
         refs.append(party)
     try:
@@ -105,7 +107,8 @@ async def reserve_import(db, client, plan, saved, actor):
         elif job.state == "verified":
             # Explicit new review of the same files must recheck live records.
             job.state, job.progress = "pending", {}
-        await db.commit()
+        if commit:
+            await db.commit()
         return job_dict(job)
     except IntegrityError:
         await db.rollback()
