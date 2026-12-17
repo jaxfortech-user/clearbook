@@ -73,7 +73,7 @@ async def retry_queued_for_connector(connector_id: str) -> None:
             if not tunnel_manager.is_connected(connector_id) or not tunnel_manager.tally_alive(connector_id):
                 break  # went offline again; the next connect/heartbeat retries
             company = client.tally_company
-            if not company:
+            if not company or tunnel_manager.company_open(connector_id, company) is False:
                 continue
 
             attempt_id = str(uuid.uuid4())

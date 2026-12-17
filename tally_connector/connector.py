@@ -9,7 +9,10 @@ import asyncio
 import json
 import logging
 import os
-import socket
+import hashlib
+import re
+import xml.etree.ElementTree as ET
+from urllib.parse import urlencode
 import sys
 import threading
 import winreg
@@ -17,9 +20,8 @@ from pathlib import Path
 
 import httpx
 import websockets
-from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
-from config import get_config_dir, load_config, reset_config, save_config
+from config import get_config_dir, load_config, change_credentials
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 log_path = get_config_dir() / "connector.log"
@@ -31,6 +33,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     handlers=_handlers,
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
 
 # ── Single-instance lock ───────────────────────────────────────────────────────
@@ -40,11 +43,16 @@ _MUTEX_NAME = "Global\\ClearbookConnector_SingleInstance"
 def _acquire_single_instance():
     """Return a mutex handle or exit if another instance is already running."""
     import ctypes
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, True, _MUTEX_NAME)
-    err = ctypes.windll.kernel32.GetLastError()
-    if err == 183:  # ERROR_ALREADY_EXISTS
-        import ctypes.wintypes
-        # Bring existing window to front via tray (best-effort)
+    from ctypes import wintypes
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateMutexW
+    create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    create.restype = wintypes.HANDLE
+    mutex = create(None, False, _MUTEX_NAME)
+    err = ctypes.get_last_error()
+    if not mutex:
+        raise ctypes.WinError(err)
+    if err == 183:
+        log.info("Connector already running. Exiting duplicate.")
         sys.exit(0)
     return mutex  # keep reference alive for process lifetime
 
@@ -55,11 +63,13 @@ _REG_VALUE = "ClearbookConnector"
 
 
 def _set_autostart(enabled: bool) -> None:
-    exe_path = sys.executable if getattr(sys, "frozen", False) else str(Path(__file__).resolve())
+    command = f'"{sys.executable}"'
+    if not getattr(sys, "frozen", False):
+        command += f' "{Path(__file__).resolve()}"'
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_SET_VALUE)
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_SET_VALUE)
         if enabled:
-            winreg.SetValueEx(key, _REG_VALUE, 0, winreg.REG_SZ, f'"{exe_path}"')
+            winreg.SetValueEx(key, _REG_VALUE, 0, winreg.REG_SZ, command)
         else:
             try:
                 winreg.DeleteValue(key, _REG_VALUE)
@@ -90,17 +100,46 @@ _connected = False   # WebSocket connected
 _tally_alive = False
 
 
-def tally_is_alive(host: str = "127.0.0.1", port: int = 9000, timeout: float = 2.0) -> bool:
+_auth_error = False
+_state = "checking"
+_reload = threading.Event()
+HEALTH_INTERVAL = 15
+_HEALTH_XML = (
+    "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>"
+    "<TYPE>Collection</TYPE><ID>CBHealth</ID></HEADER><BODY><DESC>"
+    "<STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>"
+    '<TDL><TDLMESSAGE><COLLECTION NAME="CBHealth"><TYPE>Company</TYPE><FETCH>Name</FETCH>'
+    "</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>"
+)
+
+
+def company_id(name):
+    return hashlib.sha256(name.strip().casefold().encode()).hexdigest()
+
+
+async def probe(host, port):
+    """Require a completed XML export. A frozen Tally can still accept TCP."""
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except (OSError, ConnectionRefusedError):
-        return False
+        xml = await asyncio.wait_for(forward_to_tally(_HEALTH_XML, host, port), 4)
+        root = ET.fromstring(xml.replace("\x00", "").lstrip("\ufeff"))
+        if root.findtext("./HEADER/STATUS") != "1" or root.find(".//COLLECTION") is None:
+            return "unresponsive", set()
+        names = {company_id(c.get("NAME")) for c in root.iter("COMPANY") if c.get("NAME")}
+        return ("online" if names else "no_company"), names
+    except httpx.ConnectError:
+        return "offline", set()
+    except (httpx.HTTPError, TimeoutError, ET.ParseError, ValueError):
+        return "unresponsive", set()
+
+
+def requested_company(xml):
+    match = re.search(r"<SVCURRENTCOMPANY>(.*?)</SVCURRENTCOMPANY>", xml, re.I | re.S)
+    return (ET.fromstring(match.group()).text or "").strip() if match else ""
 
 
 async def forward_to_tally(xml_payload: str, host: str, port: int) -> str:
     url = f"http://{host}:{port}"
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
         response = await client.post(
             url,
             content=xml_payload.encode("utf-8"),
@@ -129,12 +168,12 @@ def _build_tray_icon(stop_event: threading.Event):
     icon_obj = {"tray": None}
 
     def _status_text() -> str:
-        if _connected and _tally_alive:
-            return "Connected ✓"
-        elif _connected and not _tally_alive:
-            return "Cloud OK — TallyPrime offline"
-        else:
-            return "Disconnected"
+        if _auth_error:
+            return "Access rejected - check key in Change Credentials"
+        if not _connected:
+            return "Cloud disconnected - reconnecting"
+        return {"online": "Connected", "no_company": "Open a company in Tally",
+                "unresponsive": "Tally not responding", "offline": "Tally offline"}.get(_state, "Checking Tally")
 
     def _update_icon():
         if icon_obj["tray"] is None:
@@ -148,17 +187,17 @@ def _build_tray_icon(stop_event: threading.Event):
         icon_obj["tray"].title = f"Clearbook Connector — {_status_text()}"
 
     def _on_settings(_icon, _item):
-        """Re-show the setup wizard, then restart the connector."""
-        reset_config()
-        stop_event.set()
-        if icon_obj["tray"]:
-            icon_obj["tray"].stop()
-        # Relaunch self so wizard appears fresh
-        os.execv(sys.executable, [sys.executable] + sys.argv)
+        if change_credentials():
+            _reload.set()
 
     def _on_toggle_autostart(_icon, _item):
         enabled = _is_autostart_enabled()
         _set_autostart(not enabled)
+        marker = get_config_dir() / "startup-disabled"
+        if enabled:
+            marker.touch()
+        else:
+            marker.unlink(missing_ok=True)
 
     def _on_exit(_icon, _item):
         stop_event.set()
@@ -190,7 +229,7 @@ def _build_tray_icon(stop_event: threading.Event):
     # Expose update function globally so the async loop can call it
     global _update_tray
     _update_tray = _update_icon
-
+    _update_icon()
     tray.run()
     return True
 
@@ -199,120 +238,105 @@ _update_tray = lambda: None   # replaced once tray starts
 
 
 # ── Connector loop ────────────────────────────────────────────────────────────
-async def run_connector(stop_event: threading.Event | None = None):
-    global _connected, _tally_alive, _tally_host, _tally_port
+async def session(ws, stop_event):
+    """Serialize probes and requests so Tally never gets parallel work from this PC."""
+    loop = asyncio.get_running_loop()
+    due = 0
+    companies = set()
 
-    config = load_config()
+    async def publish(state, names):
+        global _state, _tally_alive
+        nonlocal companies, due
+        if state != _state:
+            log.info("Tally status %s", state)
+        _state, companies = state, names
+        _tally_alive = state == "online"
+        _update_tray()
+        await ws.send(json.dumps({"tally_alive": _tally_alive, "state": state,
+                                  "company_ids": sorted(names)}))
+        due = loop.time() + HEALTH_INTERVAL
 
-    # Migrate old configs from home dir / dist dir into AppData
-    _migrate_old_configs(config)
-
-    # Set autostart on first successful config load
-    if not _is_autostart_enabled():
-        _set_autostart(True)
-        log.info("Auto-start on login enabled.")
-
-    ws_url = (
-        f"wss://{config['clearbook_host']}/api/v1/tally/ws/"
-        f"?token={config['api_key']}"
-    )
-    _tally_host = config.get("tally_host", "127.0.0.1")
-    _tally_port = int(config.get("tally_port", 9000))
-
-    backoff = BACKOFF_INITIAL
-    attempt = 0
-
-    log.info("Clearbook Tally Connector starting… (pid %s)", os.getpid())
-    log.info(f"Connecting to: wss://{config['clearbook_host']}/api/v1/tally/ws")
-
-    while True:
-        if stop_event and stop_event.is_set():
-            break
-        attempt += 1
-        log.info("Connecting to cloud (attempt %d)…", attempt)
+    while not stop_event.is_set() and not _reload.is_set():
+        if loop.time() >= due:
+            started = loop.time()
+            await publish(*await probe(_tally_host, _tally_port))
+            due = started + HEALTH_INTERVAL
         try:
-            async with websockets.connect(
-                ws_url,
-                open_timeout=15,
-                ping_interval=30,
-                ping_timeout=10,
-                close_timeout=5,
-            ) as ws:
-                _connected = True
-                _update_tray()
-                log.info("✓ Connected to Clearbook cloud")
+            raw = await asyncio.wait_for(ws.recv(), max(0.01, min(1, due - loop.time())))
+        except TimeoutError:
+            continue
+        msg = json.loads(raw)
+        if msg.get("type") == "ping":
+            due = 0
+            continue
+        rid, xml = msg.get("request_id"), msg.get("xml")
+        if not rid or not xml:
+            continue
+        response = error = None
+        try:
+            company = requested_company(xml)
+            if not _tally_alive:
+                error = "Tally is unavailable. Wait for recovery and open the requested company."
+            elif company and company_id(company) not in companies:
+                error = f"Open {company} in Tally on this PC and wait for the next 15-second check."
+            else:
+                response = await asyncio.wait_for(forward_to_tally(xml, _tally_host, _tally_port), 27)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            error = "Tally did not respond. Check the books before resending any posting."
+            log.warning("Tally request %s failed (%s)", rid[:8], type(exc).__name__)
+            await publish("offline" if isinstance(exc, httpx.ConnectError) else "unresponsive", set())
+        except ET.ParseError:
+            error = "Invalid Tally company field."
+        await ws.send(json.dumps({"request_id": rid, "response_xml": response, "error": error}))
+
+
+def rejected(exc):
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return (status in (401, 403) or getattr(exc, "status_code", None) in (401, 403)
+            or getattr(getattr(exc, "rcvd", None), "code", None) == 4001)
+
+
+async def run_connector(stop_event=None, *, service=False):
+    global _connected, _tally_alive, _tally_host, _tally_port, _auth_error, _state
+    stop_event = stop_event or threading.Event()
+    startup_checked = service
+    backoff = BACKOFF_INITIAL
+    while not stop_event.is_set():
+        _reload.clear()
+        config = load_config()
+        if not startup_checked and not (get_config_dir() / "startup-disabled").exists():
+            _set_autostart(True)
+        startup_checked = True
+        ws_url = (f"wss://{config['clearbook_host']}/api/v1/tally/ws/?"
+                  + urlencode({"token": config["api_key"]}))
+        _tally_host = config.get("tally_host", "127.0.0.1")
+        _tally_port = int(config.get("tally_port", 9000))
+        try:
+            async with websockets.connect(ws_url, open_timeout=15, ping_interval=30,
+                                          ping_timeout=10, close_timeout=3) as ws:
+                _connected, _auth_error, _state = True, False, "checking"
                 backoff = BACKOFF_INITIAL
-                attempt = 0
-
-                alive = tally_is_alive(_tally_host, _tally_port)
-                _tally_alive = alive
+                log.info("Connected to Jaxfor")
+                await session(ws, stop_event)
+        except Exception as exc:
+            if rejected(exc):
+                if not _auth_error and not service:
+                    threading.Thread(target=_show_auth_error, daemon=True).start()
+                _auth_error = True
+                backoff = BACKOFF_MAX
+                log.error("Access rejected. Check the connector key in Settings > Tally PCs.")
+            else:
+                log.warning("Cloud connection interrupted (%s)", type(exc).__name__)
+        finally:
+            _connected = _tally_alive = False
+            _update_tray()
+        for second in range(backoff):
+            if stop_event.is_set() or _reload.is_set():
+                break
+            if second and second % HEALTH_INTERVAL == 0:
+                _state, _ = await probe(_tally_host, _tally_port)
                 _update_tray()
-                await ws.send(json.dumps({"tally_alive": alive}))
-                log.info(f"TallyPrime status: {'online' if alive else 'offline'}")
-
-                async for raw_message in ws:
-                    if stop_event and stop_event.is_set():
-                        break
-                    try:
-                        msg = json.loads(raw_message)
-                    except json.JSONDecodeError:
-                        log.warning(f"Received non-JSON message: {raw_message[:100]}")
-                        continue
-
-                    if msg.get("type") == "ping":
-                        alive = tally_is_alive(_tally_host, _tally_port)
-                        _tally_alive = alive
-                        _update_tray()
-                        await ws.send(json.dumps({"tally_alive": alive}))
-                        continue
-
-                    request_id = msg.get("request_id")
-                    xml_payload = msg.get("xml")
-
-                    if not request_id or not xml_payload:
-                        log.warning("Received message missing request_id or xml")
-                        continue
-
-                    log.info(f"→ Tally request [{request_id[:8]}…]")
-
-                    try:
-                        response_xml = await forward_to_tally(xml_payload, _tally_host, _tally_port)
-                        reply = {"request_id": request_id, "response_xml": response_xml, "error": None}
-                        log.info(f"← Tally response [{request_id[:8]}…] OK")
-                    except Exception as e:
-                        log.error(f"Tally error [{request_id[:8]}…]: {e}")
-                        reply = {"request_id": request_id, "response_xml": None, "error": str(e)}
-
-                    await ws.send(json.dumps(reply))
-
-        except ConnectionClosedError as e:
-            _connected = False
-            _tally_alive = False
-            _update_tray()
-            if hasattr(e, "code") and e.code == 4001:
-                log.error("❌ Authentication failed — check your API Key in tray → Change Credentials.")
-                _show_auth_error()
-                sys.exit(1)
-            log.warning("Connection closed unexpectedly: %s. Reconnecting in %ss…", e, backoff)
-
-        except ConnectionClosedOK:
-            _connected = False
-            _tally_alive = False
-            _update_tray()
-            log.info(f"Connection closed cleanly. Reconnecting in {backoff}s…")
-
-        except Exception as e:
-            _connected = False
-            _tally_alive = False
-            _update_tray()
-            # str() is empty for some exceptions (e.g. TimeoutError), so log the type too
-            log.error("Connection error: %s: %s. Reconnecting in %ss…",
-                      type(e).__name__, e or "(no message)", backoff)
-            log.debug("Traceback", exc_info=True)
-
-        if stop_event and stop_event.is_set():
-            break
-        await asyncio.sleep(backoff)
+            await asyncio.sleep(1)
         backoff = min(backoff * 2, BACKOFF_MAX)
 
 
@@ -325,34 +349,14 @@ def _show_auth_error():
         root.attributes("-topmost", True)
         messagebox.showerror(
             "Clearbook Connector — Auth Failed",
-            "Your API Key was rejected (HTTP 403).\n\n"
-            "Right-click the tray icon → Change Credentials…\n"
-            "and enter the correct Client ID and API Key."
+            "Server rejected access. Check this PC's key in Jaxfor Finance > Settings > Tally PCs.\n"
+            "Use the tray menu > Change Credentials. The connector will keep retrying."
         )
         root.destroy()
     except Exception:
         pass
 
 
-def _migrate_old_configs(config: dict) -> None:
-    """Remove stale config files from old locations (one-time cleanup)."""
-    appdata_cfg = get_config_dir() / "config.json"
-    old_locations = [
-        Path.home() / "config.json",
-        Path.home() / "Downloads" / "config.json",
-    ]
-    for old in old_locations:
-        if old.exists() and old != appdata_cfg:
-            try:
-                old_cfg = json.loads(old.read_text(encoding="utf-8-sig"))
-                if old_cfg.get("api_key") and not str(old_cfg["api_key"]).startswith("REPLACE_"):
-                    old.unlink(missing_ok=True)
-                    log.info(f"Removed stale config from {old}")
-            except Exception:
-                pass
-
-
-# ── Entry point ───────────────────────────────────────────────────────────────
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
 

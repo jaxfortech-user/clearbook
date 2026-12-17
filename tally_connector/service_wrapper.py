@@ -11,13 +11,14 @@ Usage (run as Administrator):
 
 import asyncio
 import sys
+import threading
 
 import servicemanager
 import win32event
 import win32service
 import win32serviceutil
 
-from connector import run_connector, main as connector_main
+from connector import run_connector, _acquire_single_instance
 
 
 class TallyConnectorService(win32serviceutil.ServiceFramework):
@@ -31,12 +32,12 @@ class TallyConnectorService(win32serviceutil.ServiceFramework):
     def __init__(self, args):
         win32serviceutil.ServiceFramework.__init__(self, args)
         self.stop_event = win32event.CreateEvent(None, 0, 0, None)
-        self.running = True
+        self.stop = threading.Event()
 
     def SvcStop(self):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         win32event.SetEvent(self.stop_event)
-        self.running = False
+        self.stop.set()
 
     def SvcDoRun(self):
         servicemanager.LogMsg(
@@ -44,7 +45,8 @@ class TallyConnectorService(win32serviceutil.ServiceFramework):
             servicemanager.PYS_SERVICE_STARTED,
             (self._svc_name_, ""),
         )
-        asyncio.run(run_connector())
+        mutex = _acquire_single_instance()
+        asyncio.run(run_connector(self.stop, service=True))
 
 
 if __name__ == "__main__":

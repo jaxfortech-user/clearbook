@@ -11,7 +11,7 @@ import {
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const EXE_URL = "https://github.com/jaxfortech-user/clearbook/releases/download/connector-latest/ClearbookConnector.exe";
 
-type ConnectorClient = { id: string; name: string };
+type ConnectorClient = { id: string; name: string; company_open?: boolean | null };
 type Connector = {
   id: string;
   name: string;
@@ -29,6 +29,9 @@ type NewKey = { id: string; name: string; api_key: string; config_template: Reco
 
 const STATUS: Record<string, { color: string; label: string }> = {
   connected:    { color: "#059669", label: "Online" },
+  checking: { color: "#2f52c4", label: "Checking Tally" },
+  no_company: { color: "#925900", label: "Open a company in Tally" },
+  tally_unresponsive: { color: "#b42318", label: "Tally is not responding · checking again automatically" },
   tally_offline:{ color: "#f59e0b", label: "Connector running, Tally closed" },
   offline:      { color: "#5a6b89", label: "Offline" },
 };
@@ -291,6 +294,16 @@ export default function ConnectorsPage() {
                         {st.label}
                         <span style={{ color: "#5a6b89" }}>· last seen {timeAgo(c.last_seen_at)}</span>
                       </div>
+                      {c.status === "offline" && (
+                        <div style={{ fontSize: 13, color: "#5a6b89" }}>
+                          Check the connector tray icon. If access was rejected, use this PC’s setup file.
+                        </div>
+                      )}
+                      {c.clients.filter(cl => cl.company_open === false).map(cl => (
+                        <div key={cl.id} style={{ fontSize: 13, color: "#925900" }}>
+                          Open the Tally company for {cl.name} on this PC.
+                        </div>
+                      ))}
                     </div>
                     <span style={{ fontSize: "12px", color: "#525252" }}>{c.clients.length} client{c.clients.length === 1 ? "" : "s"}</span>
                     {!isEditing && (
@@ -310,7 +323,7 @@ export default function ConnectorsPage() {
                           <button onClick={() => remove(c)} disabled={busy === c.id} style={btn(false, true)}><Trash2 size={12} /> Delete PC</button>
                         </div>
                         {c.clients.length > 0 && <ul aria-label="Assigned clients">
-                          {c.clients.map((cl) => <li key={cl.id}>{cl.name}</li>)}
+                          {c.clients.map((cl) => <li key={cl.id}>{cl.name}{cl.company_open === true ? " · Open" : cl.company_open === false ? " · Closed" : ""}</li>)}
                         </ul>}
                       </div>
                     </details>

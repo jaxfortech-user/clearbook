@@ -126,7 +126,12 @@ async def list_connectors(
 
     out = []
     for c in connectors:
-        assigned = [{"id": cl.id, "name": cl.name} for cl in clients if cl.connector_id == c.id]
+        assigned = [
+            {"id": cl.id, "name": cl.name,
+             "company_open": tunnel_manager.company_open(c.id, cl.tally_company)
+             if tunnel_manager.tally_alive(c.id) else None}
+            for cl in clients if cl.connector_id == c.id
+        ]
         out.append({
             "id": c.id,
             "name": c.name,
@@ -305,7 +310,7 @@ async def connector_status_all(
             "client_name": c.name,
             "connector_id": c.connector_id,
             "status": c.tally_connector_status,
-            "tally_alive": tunnel_manager.is_connected(c.connector_id or ""),
+            "tally_alive": tunnel_manager.is_connected(c.connector_id or "") and tunnel_manager.tally_alive(c.connector_id),
             "connector_name": conn.name if conn else None,
         })
     return result

@@ -27,7 +27,7 @@ def get_config_dir() -> Path:
     return d
 
 
-def _show_setup_wizard(config_path: Path) -> dict:
+def _show_setup_wizard(config_path: Path, existing=None) -> dict | None:
     """GUI wizard — asks only for the API Key, saves config.json."""
     try:
         import tkinter as tk
@@ -51,7 +51,7 @@ def _show_setup_wizard(config_path: Path) -> dict:
     tk.Label(root, text="Clearbook Tally Connector",
              font=("Segoe UI", 14, "bold")).pack(pady=(22, 4))
     tk.Label(root,
-             text="Enter the API Key from:\nClearbook platform → Any Client → Settings → Tally Integration",
+             text="Enter the API Key from:\nJaxfor Finance → Settings → Tally PCs",
              font=("Segoe UI", 9), fg="#555", justify="center").pack(pady=(0, 18))
 
     # API Key only — no Client ID needed (one connector per firm)
@@ -76,9 +76,11 @@ def _show_setup_wizard(config_path: Path) -> dict:
     root.mainloop()
 
     if not result:
-        sys.exit(0)   # user closed the window
+        if existing is not None:
+            return None
+        sys.exit(0)
 
-    config = {**DEFAULTS, **result}
+    config = {**DEFAULTS, **(existing or {}), **result}
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
 
@@ -153,3 +155,9 @@ def reset_config() -> None:
     config_path = get_config_dir() / "config.json"
     if config_path.exists():
         config_path.unlink()
+
+
+def change_credentials():
+    path = get_config_dir() / "config.json"
+    current = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    return _show_setup_wizard(path, current) is not None

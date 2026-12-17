@@ -5,14 +5,13 @@ a = Analysis(
     ['connector.py'],
     pathex=[],
     binaries=[],
-    datas=[('config.json', '.')],
+    datas=[],
     hiddenimports=[
         'pystray._win32',
         'PIL',
         'PIL.Image',
         'PIL.ImageDraw',
         'PIL.ImageFont',
-        'pkg_resources.py2_warn',
         'websockets',
         'websockets.legacy',
         'websockets.legacy.client',
@@ -28,6 +27,8 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+if not any(name == "tkinter.messagebox" for name, *_ in a.pure):
+    raise RuntimeError("Tkinter missing. Connector setup and credential prompts require Tcl/Tk.")
 pyz = PYZ(a.pure)
 
 exe = EXE(

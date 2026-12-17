@@ -9,6 +9,8 @@ connection authenticated by its own connector API key.
 Endpoint: GET /api/v1/tally/ws/?token=<connector_api_key>
 """
 import logging
+import asyncio
+from xml.sax.saxutils import escape
 from datetime import datetime
 from typing import Optional
 
@@ -70,21 +72,33 @@ async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
     connector_id, tenant_id = auth
     await websocket.accept()
     tunnel_manager.register(connector_id, websocket)
-    tunnel_manager.set_tally_alive(connector_id, True)
-    await _set_connector_status(connector_id, "connected")
-    schedule_queue_retry(connector_id)
-    logger.info("[WS] Connector connected: connector=%s tenant=%s", connector_id, tenant_id)
-
-    last_status = "connected"
+    tunnel_manager.set_tally_alive(connector_id, False)
+    last_status = "checking"
+    modern = False
     try:
+        await _set_connector_status(connector_id, last_status)
         while True:
-            data = await websocket.receive_json()
-
-            # Heartbeat from the connector
+            try:
+                # Legacy connectors only report again on an application ping.
+                data = await asyncio.wait_for(websocket.receive_json(), 50 if modern else 15)
+            except asyncio.TimeoutError:
+                if modern:
+                    await websocket.close(code=1011)
+                    break
+                await websocket.send_json({"type": "ping"})
+                continue
+            if not tunnel_manager.owns(connector_id, websocket):
+                await websocket.close(code=1000)
+                break
             if "tally_alive" in data:
-                tunnel_manager.set_tally_alive(connector_id, bool(data["tally_alive"]))
-                status = "connected" if data["tally_alive"] else "tally_offline"
-                if status != last_status:
+                modern = "state" in data
+                alive = data["tally_alive"] is True
+                added = tunnel_manager.update_companies(connector_id, data.get("company_ids"))
+                tunnel_manager.set_tally_alive(connector_id, alive)
+                status = "connected" if alive else {
+                    "unresponsive": "tally_unresponsive", "no_company": "no_company"
+                }.get(data.get("state"), "tally_offline")
+                if status != last_status or (alive and added):
                     await _set_connector_status(connector_id, status)
                     last_status = status
                     if status == "connected":
@@ -106,7 +120,7 @@ async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
 
             if error:
                 logger.warning("[WS] Tally error for request %s: %s", request_id, error)
-                response_xml = f"<ERROR>{error}</ERROR>"
+                response_xml = f"<ERROR>{escape(str(error))}</ERROR>"
             elif not isinstance(response_xml, str) or not response_xml.strip():
                 logger.error("[WS] Connector returned an empty Tally response for request %s", request_id)
                 response_xml = "<ERRORMSG>Connector received an empty XML response from the local Tally Gateway</ERRORMSG>"
@@ -144,6 +158,6 @@ async def connector_status(client_id: str, db: AsyncSession = Depends(get_db),
         return {"status": "not_found", "tally_alive": False}
     is_live = tunnel_manager.is_connected(client.connector_id or "")
     return {
-        "status": client.tally_connector_status,
-        "tally_alive": is_live,
+        "status": client.tally_connector_status if is_live else "offline",
+        "tally_alive": is_live and tunnel_manager.tally_alive(client.connector_id),
     }

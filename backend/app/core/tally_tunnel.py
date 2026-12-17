@@ -11,6 +11,7 @@ ever scaled to several workers/hosts, the registry must move to Redis.
 """
 import asyncio
 import logging
+import hashlib
 from typing import Dict, Optional
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ class TallyTunnelManager:
         # "connector_id:request_id" → Future[str]
         self._pending: Dict[str, asyncio.Future] = {}
         # connector_id → whether Tally answers on that PC (from the heartbeat)
+        self._companies: dict[str, set[str]] = {}
         self._tally_alive: Dict[str, bool] = {}
 
     # ── Connection lifecycle ──────────────────────────────────────────────────
@@ -36,6 +38,7 @@ class TallyTunnelManager:
         if old is not None and old is not websocket:
             # A newer socket for the same machine replaces the old one.
             logger.info("[Tunnel] Replacing stale socket for connector=%s", connector_id)
+            self.deregister(connector_id, old)
         self._connections[connector_id] = websocket
         logger.info("[Tunnel] Registered connector=%s", connector_id)
 
@@ -53,6 +56,7 @@ class TallyTunnelManager:
             logger.info("[Tunnel] Ignoring deregister of superseded socket connector=%s", connector_id)
             return False
         self._connections.pop(connector_id, None)
+        self._companies.pop(connector_id, None)
         self._tally_alive.pop(connector_id, None)
         prefix = f"{connector_id}:"
         for fk in [k for k in self._pending if k.startswith(prefix)]:
@@ -71,6 +75,23 @@ class TallyTunnelManager:
                 await ws.close(code=4001)
             except Exception:
                 pass
+
+    def owns(self, connector_id, websocket):
+        return self._connections.get(connector_id) is websocket
+
+    def update_companies(self, connector_id, ids):
+        if not isinstance(ids, list):  # older connector
+            return False
+        current = {value for value in ids if isinstance(value, str) and len(value) == 64}
+        added = current - self._companies.get(connector_id, set())
+        self._companies[connector_id] = current
+        return bool(added)
+
+    def company_open(self, connector_id, name):
+        if not name or connector_id not in self._companies:
+            return None
+        digest = hashlib.sha256(name.strip().casefold().encode()).hexdigest()
+        return digest in self._companies[connector_id]
 
     def set_tally_alive(self, connector_id: str, alive: bool) -> None:
         self._tally_alive[connector_id] = bool(alive)

@@ -69,6 +69,9 @@ function CopyField({ label, value, mono }: { label: string; value: string; mono?
 
 const STATUS_STYLE: Record<string, { color: string; label: string }> = {
   connected:     { color: "#059669", label: "Tally PC online" },
+  checking: { color: "#2f52c4", label: "Checking Tally" },
+  no_company: { color: "#925900", label: "Open a company in Tally" },
+  tally_unresponsive: { color: "#b42318", label: "Tally is not responding · checking again automatically" },
   tally_offline: { color: "#f59e0b", label: "Tally PC running, Tally closed" },
   offline:       { color: "#f59e0b", label: "Tally PC offline" },
   not_installed: { color: "#5a6b89", label: "No Tally PC assigned" },

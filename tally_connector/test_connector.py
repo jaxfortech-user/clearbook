@@ -1,0 +1,88 @@
+import asyncio
+import ctypes
+import json
+import threading
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import connector as c
+
+
+class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_application_response(self):
+        body = '<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><COLLECTION>{}</COLLECTION></ENVELOPE>'
+        for value, expected in [
+            (httpx.ConnectError("closed"), "offline"),
+            (TimeoutError(), "unresponsive"),
+            ("<html/>", "unresponsive"),
+            (body.format(""), "no_company"),
+            (body.format('<COMPANY NAME="A &amp; B"/>'), "online"),
+        ]:
+            with patch.object(c, "forward_to_tally", AsyncMock(side_effect=[value])):
+                state, names = await c.probe("localhost", 9000)
+                self.assertEqual(expected, state)
+                if names:
+                    self.assertEqual(names, {c.company_id("a & b")})
+
+    async def test_idle_restart_and_recovery(self):
+        stop = threading.Event()
+        states = []
+        async def send(data):
+            states.append(json.loads(data)["state"])
+            if len(states) == 3:
+                stop.set()
+
+        ws = SimpleNamespace(send=send, recv=lambda: asyncio.sleep(2))
+        with patch.object(c, "HEALTH_INTERVAL", 0.025), patch.object(
+            c, "probe", AsyncMock(side_effect=[("offline", set()), ("unresponsive", set()),
+                                              ("online", {c.company_id("Demo")})])
+        ):
+            await asyncio.wait_for(c.session(ws, stop), 1)
+        self.assertEqual(states, ["offline", "unresponsive", "online"])
+
+    async def test_wrong_company_and_timeout_block_new_work(self):
+        stop = threading.Event()
+        replies = []
+        async def send(data):
+            msg = json.loads(data)
+            if "request_id" in msg:
+                replies.append(msg["error"])
+                if len(replies) == 3:
+                    stop.set()
+
+        def msg(name):
+            return json.dumps({"request_id": "123", "xml": f"<SVCURRENTCOMPANY>{name}</SVCURRENTCOMPANY>"})
+        ws = SimpleNamespace(send=send, recv=AsyncMock(side_effect=[msg("Wrong"), msg("A &amp; B"), msg("A &amp; B")]))
+        with patch.object(c, "probe", AsyncMock(return_value=("online", {c.company_id("A & B")}))), patch.object(
+            c, "forward_to_tally", AsyncMock(side_effect=TimeoutError())
+        ) as forward:
+            await c.session(ws, stop)
+        self.assertIn("Wrong", replies[0])
+        self.assertIn("did not respond", replies[1])
+        self.assertIn("unavailable", replies[2])
+        forward.assert_awaited_once()
+
+    def test_rejection(self):
+        self.assertTrue(c.rejected(SimpleNamespace(response=SimpleNamespace(status_code=403))))
+        self.assertTrue(c.rejected(SimpleNamespace(status_code=401)))
+        self.assertTrue(c.rejected(SimpleNamespace(rcvd=SimpleNamespace(code=4001))))
+        self.assertFalse(c.rejected(TimeoutError()))
+
+    def test_windows_lock(self):
+        with patch.object(c, "_MUTEX_NAME", "TestConnector" + uuid.uuid4().hex):
+            handle = c._acquire_single_instance()
+            try:
+                with self.assertRaises(SystemExit):
+                    c._acquire_single_instance()
+            finally:
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+    def test_autostart_uses_quoted_current_executable(self):
+        with patch.object(c, "winreg") as reg, patch.object(c.sys, "frozen", True, create=True):
+            c._set_autostart(True)
+            self.assertEqual(reg.SetValueEx.call_args.args[-1], f'"{c.sys.executable}"')
+            c._set_autostart(False)
+            reg.DeleteValue.assert_called_once()

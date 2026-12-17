@@ -132,8 +132,12 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
                     raise ConnectionError("Tally is handling another request. Try again after it finishes.")
                 if not tunnel_manager.tally_alive(connector.id):
                     raise ConnectionError(
-                        f"Tally is not open on the PC '{connector.name}'. Open Tally with "
-                        f"the company for '{client.name}' and enable the Tally gateway."
+                        f"Tally on '{connector.name}' is offline, checking, or not responding. "
+                        f"Open '{client.tally_company or client.name}' and check Settings > Tally PCs."
+                    )
+                if tunnel_manager.company_open(connector.id, client.tally_company) is False:
+                    raise ConnectionError(
+                        f"Open '{client.tally_company}' on '{connector.name}' and wait for the next 15-second check."
                     )
                 logger.info("[TallyRoute] Via connector=%s client=%s", connector.id, client.id)
                 return await tunnel_manager.send_and_wait(connector.id, xml_payload, timeout=timeout)
