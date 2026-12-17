@@ -603,6 +603,8 @@ async def upload_bank_statement(
             s3_key=s3_key, content_hash=content_hash, status="uploaded", document_type="bank_statement",
             uploaded_by=current_user.email)
         db.add(source_document)
+        # Insert the referenced document first, keeping both writes in one transaction.
+        await db.flush()
         await audit_log(db, "document", source_document.id, "bank_statement_source_retained",
             client_id=client_id, tenant_id=current_user.tenant_id, actor=current_user.email,
             details={"file_name": source_document.file_name, "content_hash": content_hash})
