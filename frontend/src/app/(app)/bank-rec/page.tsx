@@ -1,4 +1,5 @@
 "use client";
+import { statementHistory } from "@/lib/statement-history";
 import { TallyPanel } from "@/components/tally-view";
 import { Button } from "@/components/ui/button";
 import { BankOutstandingReview } from "@/components/bank-outstanding-review";
@@ -30,7 +31,9 @@ function StatusPill({ matched }: { matched: boolean }) {
 export default function BankRecPage() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState("");
-  const [rec, setRec] = useState<Reconciliation | null>(null);
+  const [statement, setRec] = useState<Reconciliation | null>(null);
+  const [period, setPeriod] = useState<{from: string; to: string} | null>(null);
+  const historyRequest = useRef(0);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [matchingId, setMatchingId] = useState<string | null>(null);
@@ -41,6 +44,16 @@ export default function BankRecPage() {
   const [bankAccounts,setBankAccounts]=useState<string[]>([]);
   const [bankLedger,setBankLedger]=useState("");
   const [history, setHistory] = useState<Array<{ id: string; period_start: string; period_end: string; bank_account: string; status: string }>>([]);
+
+  const visibleHistory = statementHistory(history, bankLedger, period);
+  const selected = visibleHistory.find(row => row.id === statement?.id);
+  const rec = selected && statement?.client_id === clientId ? statement : null;
+
+  async function refreshHistory(id: string) {
+    const request = ++historyRequest.current;
+    const rows = await getReconciliationsByClient(id);
+    if (request === historyRequest.current) setHistory(rows.filter(row => row.status !== "archived"));
+  }
 
   const canDeleteRec = !!rec && !["completed", "archived"].includes(rec.status) && rec.transactions.every(transaction => !transaction.matched);
 
@@ -57,7 +70,7 @@ export default function BankRecPage() {
       await deleteReconciliation(rec.id);
       setRec(null);
       setUploadError(null);
-      getReconciliationsByClient(clientId).then(rows => setHistory(rows.filter(row => row.status !== "archived"))).catch(() => {});
+      setHistory(rows => rows.filter(row => row.id !== rec.id));
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : "Could not delete this reconciliation");
     } finally {
@@ -67,7 +80,7 @@ export default function BankRecPage() {
 
   useEffect(() => {
     let active = true;
-    if (clientId) getReconciliationsByClient(clientId).then(rows => { if (active) setHistory(rows.filter(row => row.status !== "archived")); }).catch(e => { if (active) setUploadError(e.message); });
+    if (clientId) refreshHistory(clientId).catch(e => { if (active) setUploadError(e.message); });
     return () => { active = false; };
   }, [clientId]);
 
@@ -80,11 +93,21 @@ export default function BankRecPage() {
     setUploading(true);
     setUploadError(null);
     try {
+      setRec(null);
       const result = await uploadBankStatement(clientId, file, bankLedger);
+      if (result.client_id !== clientId || result.filename !== file.name) {
+        throw new Error("The returned statement did not match this file and client. Check statement history before retrying.");
+      }
+      try {
+        await refreshHistory(clientId);
+      } catch {
+        setUploadError(file.name + " uploaded. Reload statement history before continuing.");
+        return;
+      }
       setRec(result);
-      getReconciliationsByClient(clientId).then(rows => setHistory(rows.filter(row => row.status !== "archived"))).catch(() => {});
     } catch (e: unknown) {
-      setUploadError(e instanceof Error ? e.message : "Upload failed");
+      setUploadError(file.name + " — " + (e instanceof Error ? e.message : "Upload failed"));
+      await refreshHistory(clientId).catch(() => {});
     } finally {
       setUploading(false);
     }
@@ -128,7 +151,7 @@ export default function BankRecPage() {
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
             <div className={`${finance.field} ${finance.companyField}`}>
               <label htmlFor="bank-reconciliation-client">Client</label>
-              <select id="bank-reconciliation-client" disabled={uploading} value={clientId} onChange={e => { setRec(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }}>
+              <select id="bank-reconciliation-client" disabled={uploading} value={clientId} onChange={e => { setRec(null); setPeriod(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }}>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
@@ -144,7 +167,7 @@ export default function BankRecPage() {
                 } catch(e) { setUploadError(e instanceof Error ? e.message : "Bank account discovery failed."); }
                 finally { setUploading(false); }
               }}>Read bank accounts</button>
-              <select id="statement-bank-account" value={bankLedger} onChange={event => setBankLedger(event.target.value)}>
+              <select id="statement-bank-account" disabled={uploading} value={bankLedger} onChange={event => { setRec(null); setUploadError(null); setBankLedger(event.target.value); }}>
                 <option value="">Match the account printed on the statement</option>
                 {bankAccounts.map(name => <option key={name} value={name}>{name}</option>)}
               </select>
@@ -167,15 +190,19 @@ export default function BankRecPage() {
               </button>
             </div>
           </div>
-        {clientId && <TallyPanel key={clientId} view="bank-statements" client={clientId}/>}
+        {clientId && <TallyPanel key={clientId} view="bank-statements" client={clientId} onPeriod={next => { setPeriod(next); if (next?.from !== period?.from || next?.to !== period?.to) setRec(null); }}/>}
           <p style={{ fontSize: "12px", color: "#5a6b89", margin: 0 }}>Accepts PDF, CSV, XLSX — AI suggests matches to voucher bank movements. Completion requires verified postings and a balanced reconciliation.</p>
           <div style={{ display: "flex", alignItems: "end", gap: "10px", flexWrap: "wrap" }}>
+            {period && <div className={finance.notice} style={{width:"100%"}} role="status">
+              {rec ? "Viewing statement" : visibleHistory.length ? "Statements available" : "No saved statement found"} for {period.from} to {period.to}
+              {bankLedger && <> · {bankLedger}</>}. {!rec && (visibleHistory.length ? "Choose a statement below." : "Use Upload Bank Statement above.")}
+            </div>}
             <label>Open an existing statement <select disabled={uploading} value={rec?.id ?? ""} onChange={async e => {
               const selected = e.target.value;
               if (!selected) { setRec(null); return; }
-              setUploading(true); setUploadError(null);
+              setRec(null); setUploading(true); setUploadError(null);
               try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
-            }}><option value="">Select a statement</option>{history.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
+            }}><option value="">Select a statement</option>{visibleHistory.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
             {rec && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <Button type="button" size="sm" disabled={uploading || rec.status !== "in_progress"} onClick={handleRefreshMatches}>
                 <RefreshCw size={14} /> Refresh matches
@@ -187,6 +214,12 @@ export default function BankRecPage() {
             </div>}
           </div>
 
+          {statement && !rec && <div role="alert" className={finance.notice}>
+            {statement.filename} does not appear in this filtered list. Check the account and dates before uploading again.
+          </div>}
+          {rec && selected && <div className={finance.notice} role="status">
+            <strong>{rec.filename}</strong> · {selected.period_start} to {selected.period_end} · {selected.bank_account}
+          </div>}
           {rec && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}
         {rec && <div className={`${finance.notice} ${finance.reconcileActions}`}>Jaxfor Finance reconciliation: {rec.status} {rec.source_document_id && <a style={{marginLeft:12,color:"#2444a8",textDecoration:"underline"}} href={`/documents/${rec.source_document_id}`}>View retained source statement</a>} <Button className="my-2 h-auto min-h-9 max-w-full whitespace-normal py-2" type="button" disabled={uploading} onClick={async () => { setUploading(true); setUploadError(null); try { setRec(await updateReconciliation(rec.id, { status: rec.status === "completed" ? "in_progress" : "completed" })); } catch (e) { setUploadError(e instanceof Error ? e.message : "Could not change reconciliation status"); } finally { setUploading(false); } }}>{rec.status === "completed" ? "Reopen for review" : "Complete Jaxfor Finance reconciliation"}</Button></div>}
 

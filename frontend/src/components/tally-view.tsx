@@ -73,7 +73,10 @@ function Lines({rows, caption}: {rows: Row[]; caption: string}) {
 
 const subscribe = () => () => {};
 
-export function TallyPanel({view, client, month}: {view: View; client?: string; month?: string}) {
+export function TallyPanel({view, client, month, onPeriod}: {
+  view: View; client?: string; month?: string;
+  onPeriod?: (period: {from: string; to: string} | null) => void;
+}) {
   const [clients, setClients] = useState<Client[]>([]);
   const [selected, setSelected] = useState("");
   const today = useSyncExternalStore(subscribe, localToday, () => "");
@@ -109,6 +112,7 @@ export function TallyPanel({view, client, month}: {view: View; client?: string; 
     const controller = new AbortController();
     pending.current = controller;
     clear();
+    onPeriod?.({from, to});
     setBusy(true);
     try {
       const query = new URLSearchParams({client_id:clientId, from_date:from, to_date:to});
@@ -134,8 +138,8 @@ export function TallyPanel({view, client, month}: {view: View; client?: string; 
           {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       </label>}
-      <label className={finance.field}>From<input type="date" required value={from} max={to} disabled={busy || !!month} onChange={e=>{clear();setFrom(e.target.value);}} /></label>
-      <label className={finance.field}>To<input type="date" required value={to} min={from} disabled={busy || !!month} onChange={e=>{clear();setTo(e.target.value);}} /></label>
+      <label className={finance.field}>From<input type="date" required value={from} max={to} disabled={busy || !!month} onChange={e=>{clear();setFrom(e.target.value);onPeriod?.({from:e.target.value, to});}} /></label>
+      <label className={finance.field}>To<input type="date" required value={to} min={from} disabled={busy || !!month} onChange={e=>{clear();setTo(e.target.value);onPeriod?.({from, to:e.target.value});}} /></label>
       <button className={finance.action} disabled={busy || !clientId || !from || !to || from>to}><RefreshCw size={14}/>{busy?"Reading Tally…":"Read Tally"}</button>
       {view === "bank-statements" && client === undefined && <Link href="/bank-rec">Reconcile a statement →</Link>}
     </form>
