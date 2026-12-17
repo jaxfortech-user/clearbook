@@ -103,13 +103,13 @@ async def select_service_expense(db, client, data):
     # invoice is approved, by the normal verified master-creation workflow.
     name, group = matches[0] if matches else SERVICE_ACCOUNTS[category]
     rows = (await db.execute(select(Ledger).where(
-        Ledger.tenant_id == client.tenant_id, Ledger.tally_name == name))).scalars().all()
+        Ledger.tenant_id == client.tenant_id, Ledger.client_id == client.id, Ledger.tally_name == name))).scalars().all()
     if rows and (len(rows) != 1 or not rows[0].is_active or
                  (inventory_key(rows[0].group) != inventory_key(group) and
                   not expense_groups_compatible(name, rows[0].group, group))):
         raise HTTPException(409, "The saved expense account conflicts with Tally. Review Ledger Master before continuing")
     if not rows:
-        db.add(Ledger(tenant_id=client.tenant_id, name=name, tally_name=name, group=group,
+        db.add(Ledger(tenant_id=client.tenant_id, client_id=client.id, name=name, tally_name=name, group=group,
                       description=("Verified from connected Tally company for service expense selection" if matches
                                    else "Prepared service expense account for verified creation on approved posting")))
         await db.flush()

@@ -43,6 +43,23 @@ class CombinedImport(BaseModel):
     review_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
 
+class ChartRequest(BaseModel):
+    ledger_csv: str = Field(min_length=1, max_length=1_000_000)
+    review_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+
+
+@router.post("/{client_id}/tally-setup/ledger-import")
+async def import_ledgers(client_id: str, body: ChartRequest, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.ledger_import import review
+    client = await scoped_client(client_id, db, user, lock=True)
+    try:
+        return await review(db, client, user, body.ledger_csv, body.review_key)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Ledger review failed. Check Tally and refresh company setup.") from exc
+
+
 @router.post("/{client_id}/tally-setup/master-import")
 async def master_import(client_id: str, body: CombinedImport, db=Depends(get_db), user=Depends(get_current_user)):
     from app.api.v1.parties import parse_party_csv
@@ -143,6 +160,13 @@ async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Dep
     job = (await db.execute(select(TallySetupJob).where(TallySetupJob.id == job_id,
         TallySetupJob.client_id == client.id, TallySetupJob.tenant_id == client.tenant_id))).scalar_one_or_none()
     if not job: raise HTTPException(404, "Setup operation not found")
+    if job.payload.get("kind") == "ledger_import":
+        from app.services.ledger_import import advance
+        from app.services.linked_tally import LinkedPostingError
+        try:
+            return await advance(db, client, user, job)
+        except LinkedPostingError as exc:
+            raise HTTPException(409, str(exc)) from exc
     if job.payload.get("kind") == "master_import":
         from app.services.master_import import advance_import
         return await advance_import(db, client, job, user)

@@ -55,7 +55,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                                                  credit=10, debit=0, balance=110)])
         self.enterContext(patch.object(bank, "extract_bank_statement", return_value=self.statement))
         for target, result in [
-            ("company_setup.live_bank_accounts", ["Bank"]), ("documents._ensure_ledgers", None),
+            ("company_setup.live_bank_accounts", ["Bank"]),
             ("documents._vendor_default_for", NS(expense_ledger="Fees", cost_centre=None)),
         ]:
             self.enterContext(patch("app.api.v1." + target, AsyncMock(return_value=result)))

@@ -3,7 +3,7 @@
 import { Topbar } from "@/components/layout/topbar";
 import { useEffect, useState } from "react";
 import { Plus, Trash2, Pencil, Check, X } from "lucide-react";
-import { getLedgers, createLedger, updateLedger, type Ledger } from "@/lib/api";
+import { getClients, type Client, getLedgers, createLedger, updateLedger, type Ledger } from "@/lib/api";
 
 const GROUPS = [
   "Cash-in-Hand", "Bank Accounts", "Sundry Debtors", "Sundry Creditors",
@@ -13,6 +13,29 @@ const GROUPS = [
 ];
 
 export default function LedgerMasterPage() {
+  const [clients, setClients] = useState<Client[]>([]);
+  const [clientId, setClientId] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    getClients().then(setClients).catch(() => setError("Could not load clients."));
+  }, []);
+  return <>
+    <Topbar title="Ledger Master" subtitle="Review the accounts for one client at a time." />
+    <div className="mx-6 my-4 rounded-xl bg-[#19294a] p-5 text-white">
+      <label className="block border-l-4 border-amber-400 pl-3 font-semibold" htmlFor="ledger-client">Client</label>
+      <select id="ledger-client" className="mt-3 max-w-full rounded-lg bg-white p-3 text-slate-900"
+        value={clientId} onChange={e => setClientId(e.target.value)}>
+        <option value="">Select a client</option>
+        {clients.map(c => <option key={c.id} value={c.id}>{c.name} · {c.trn}</option>)}
+      </select>
+      {clientId && <a className="ml-4 inline-block py-2 underline" href={`/clients/${clientId}?tab=tally#accounting-ledgers`}>Import and verify accounting ledgers</a>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+    {clientId && <ClientChart key={clientId} clientId={clientId} />}
+  </>;
+}
+
+function ClientChart({ clientId }: { clientId: string }) {
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
@@ -23,7 +46,7 @@ export default function LedgerMasterPage() {
 
   async function load() {
     setLoading(true);
-    try { setLedgers(await getLedgers()); } catch { }
+    try { setLedgers(await getLedgers(clientId)); } catch { setError("Could not load client ledgers."); }
     finally { setLoading(false); }
   }
 
@@ -34,9 +57,9 @@ export default function LedgerMasterPage() {
     setSaving(true); setError(null);
     try {
       if (editId) {
-        await updateLedger(editId, form);
+        await updateLedger(clientId, editId, form);
       } else {
-        await createLedger(form);
+        await createLedger(clientId, form);
       }
       setShowNew(false); setEditId(null);
       setForm({ name: "", tally_name: "", group: "", description: "" });
@@ -52,21 +75,20 @@ export default function LedgerMasterPage() {
   }
 
   async function handleDeactivate(id: string) {
-    try { await updateLedger(id, { is_active: false }); await load(); } catch { }
+    try { await updateLedger(clientId, id, { is_active: false }); await load(); } catch { }
   }
 
   const inp: React.CSSProperties = { height: "34px", padding: "0 10px", borderRadius: "7px", border: "1px solid #e0e0e0", fontSize: "13px", color: "#192952", background: "#fff", width: "100%", outline: "none", fontFamily: "var(--font-family-sans)", boxSizing: "border-box" };
 
   return (
     <>
-      <Topbar title="Ledger Master" subtitle="Define your accounts using the exact ledger names in Tally."
-        actions={
+      <div className="mx-6 flex justify-end">
           <button onClick={() => { setShowNew(true); setEditId(null); setForm({ name: "", tally_name: "", group: "", description: "" }); }}
             style={{ display: "flex", alignItems: "center", gap: "7px", height: "34px", padding: "0 14px", background: "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
             <Plus size={13} /> Add Ledger
           </button>
-        }
-      />
+
+      </div>
       <main style={{ padding: "var(--workspace-block) var(--workspace-gutter)" }}>
 
       {error && <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px", fontSize: "13px", color: "#991b1b", marginBottom: "14px" }}>{error}</div>}

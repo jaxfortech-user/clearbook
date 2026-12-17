@@ -118,8 +118,8 @@ function ClientDetailInner() {
   const [tallyTesting, setTallyTesting] = useState(false);
   const [tallyTestResult, setTallyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [tallyError, setTallyError] = useState("");
-  const [mastersPushing, setMastersPushing] = useState(false);
-  const [mastersResult, setMastersResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [openingBooksBegin, setOpeningBooksBegin] = useState("");
@@ -185,14 +185,6 @@ function ClientDetailInner() {
         tally_company: tallyCompany.trim(),
       });
       setClient(updated);
-      // Masters sync runs on save; show what it did
-      if (updated.masters) {
-        const m = updated.masters;
-        if (m.error) setMastersResult({ ok: false, message: `Masters sync failed: ${m.error}` });
-        else if (m.tally_connected === false) setMastersResult({ ok: true, message: `${m.db_seeded ?? 0} ledgers saved to Jaxfor Finance. Connect TallyPrime connector to sync with Tally.` });
-        else if (m.errors?.length) setMastersResult({ ok: false, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist. ${m.errors.length} failed: ${m.errors.slice(0, 3).join("; ")}` });
-        else setMastersResult({ ok: true, message: `${m.created ?? 0} created, ${m.already_exists ?? 0} already exist in Tally` });
-      }
       window.dispatchEvent(new CustomEvent("clearbook:tally-settings-saved", { detail: { clientId: String(id) } }));
       setTallySaved(true);
       setTimeout(() => setTallySaved(false), 3000);
@@ -237,36 +229,6 @@ function ClientDetailInner() {
       setOpeningError(e instanceof Error ? e.message : "Failed to post opening balances.");
     } finally {
       setOpeningPosting(false);
-    }
-  }
-
-  async function handlePushMasters() {
-    setMastersResult(null)
-    setMastersPushing(true)
-    try {
-      const res = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL}/api/v1/tally-masters/push-standard?client_id=${id}`,
-        { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("clearbook_token")}` } }
-      )
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || "Push failed")
-      let msg: string
-      if (!data.tally_connected) {
-        msg = `${data.db_seeded} ledgers saved to Jaxfor Finance. Connect TallyPrime connector to sync with Tally.`
-      } else {
-        msg = `${data.created} created, ${data.already_exists} already exist in Tally`
-        if (data.db_seeded > 0) msg += ` (+${data.db_seeded} in Jaxfor Finance)`
-        if (data.errors?.length) {
-          msg += `. ${data.errors.length} failed: ${data.errors.slice(0, 3).join("; ")}`
-          setMastersResult({ ok: false, message: msg })
-          return
-        }
-      }
-      setMastersResult({ ok: true, message: msg })
-    } catch (e) {
-      setMastersResult({ ok: false, message: e instanceof Error ? e.message : "Failed." })
-    } finally {
-      setMastersPushing(false)
     }
   }
 
@@ -330,7 +292,7 @@ function ClientDetailInner() {
 
   async function loadLedgers() {
     setLedgersLoading(true);
-    try { setLedgers(await getLedgers()); } catch {} finally { setLedgersLoading(false); }
+    try { setLedgers(await getLedgers(String(id))); } catch {} finally { setLedgersLoading(false); }
   }
 
   async function loadOutstanding() {
@@ -341,14 +303,15 @@ function ClientDetailInner() {
 
   async function handleAddLedger() {
     if (!newLedger.name || !newLedger.tally_name) return;
-    const l = await createLedger(newLedger);
+    const l = await createLedger(String(id), newLedger);
     setLedgers(prev => [...prev, l]);
     setShowAddLedger(false);
     setNewLedger({ name: "", tally_name: "", group: "" });
   }
 
   async function handleDeleteLedger(id: string) {
-    await deleteLedger(id);
+    if (!client) return;
+    await deleteLedger(client.id, id);
     setLedgers(prev => prev.filter(l => l.id !== id));
   }
 
@@ -791,16 +754,6 @@ function ClientDetailInner() {
                     {tallyTesting && <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} />}
                     {tallyTesting ? "Testing…" : "Test Connection"}
                   </button>
-                  <button type="button" onClick={handlePushMasters} disabled={mastersPushing}
-                    style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #2f52c4", borderRadius: "7px", fontSize: "12.5px", color: "#2f52c4", cursor: mastersPushing ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-                  >
-                    {mastersPushing ? "Syncing..." : "Sync Masters"}
-                  </button>
-                  {mastersResult && (
-                    <span style={{ fontSize: "12px", color: mastersResult.ok ? "#16a34a" : "#dc2626" }}>
-                      {mastersResult.message}
-                    </span>
-                  )}
                   <button onClick={handleSaveTally} disabled={tallySaving}
                     style={{ height: "32px", padding: "0 16px", background: tallySaving ? "#a5b0f5" : "#2f52c4", color: "#fff", border: "none", borderRadius: "7px", fontSize: "12.5px", fontWeight: 600, cursor: tallySaving ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
                     onMouseEnter={e => { if (!tallySaving) e.currentTarget.style.background = "#2444a8"; }}

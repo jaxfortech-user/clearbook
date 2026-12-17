@@ -12,7 +12,6 @@ from app.core.database import get_db
 from app.core.tally_routing import route_tally_xml
 from app.core.deps import get_current_user
 from app.models.client import Client
-from app.models.ledger import Ledger
 from app.models.tenant import Tenant
 from app.models.tally_connector import TallyConnector
 from app.core.tally_tunnel import tunnel_manager
@@ -20,59 +19,6 @@ from app.core.tally_tunnel import tunnel_manager
 from app.core.tally_access import tally_access
 
 router = APIRouter(dependencies=[Depends(tally_access)])
-
-# Standard ledgers seeded into Clearbook's DB when a Tally company is first configured.
-# These are also pushed to TallyPrime by the /tally-masters/push-standard endpoint.
-_STANDARD_LEDGER_SEEDS = [
-    ("Output VAT 5%",                  "Output VAT 5%",                  "Duties & Taxes"),
-    ("Input VAT 5%",                   "Input VAT 5%",                   "Duties & Taxes"),
-    ("VAT Payable",                    "VAT Payable",                    "Duties & Taxes"),
-    ("Sales Account",                  "Sales Account",                  "Sales Accounts"),
-    ("Purchase Account",               "Purchase Account",               "Purchase Accounts"),
-    ("Sales Return",                   "Sales Return",                   "Sales Accounts"),
-    ("Purchase Return",                "Purchase Return",                "Purchase Accounts"),
-    ("Service Charges",                "Service Charges",                "Indirect Expenses"),
-    ("Courier Charges",                "Courier Charges",                "Direct Expenses"),
-    ("Freight & Forwarding Charges",   "Freight & Forwarding Charges",   "Direct Expenses"),
-    ("Discount Allowed",               "Discount Allowed",               "Indirect Expenses"),
-    ("Discount Received",              "Discount Received",              "Indirect Incomes"),
-    ("Other Income",                   "Other Income",                   "Indirect Incomes"),
-    ("Other Expenses",                 "Other Expenses",                 "Indirect Expenses"),
-    ("Bank Charges",                   "Bank Charges",                   "Indirect Expenses"),
-    ("Bank Interest Received",         "Bank Interest Received",         "Indirect Incomes"),
-    ("Cash",                           "Cash",                           "Cash-in-Hand"),
-    ("Bank Account",                   "Bank Account",                   "Bank Accounts"),
-]
-
-
-async def _seed_standard_ledgers(tenant_id: str, db: AsyncSession) -> int:
-    """Insert standard ledgers for a tenant if they don't already exist. Returns count added."""
-    existing_result = await db.execute(
-        select(Ledger.tally_name).where(Ledger.tenant_id == tenant_id)
-    )
-    existing = {row[0] for row in existing_result.all()}
-    added = 0
-    import uuid as _uuid
-    from datetime import datetime as _dt
-    for name, tally_name, group in _STANDARD_LEDGER_SEEDS:
-        if tally_name not in existing:
-            db.add(Ledger(
-                id=str(_uuid.uuid4()),
-                tenant_id=tenant_id,
-                name=name,
-                tally_name=tally_name,
-                group=group,
-                is_active=True,
-                created_at=_dt.utcnow(),
-                updated_at=_dt.utcnow(),
-            ))
-            added += 1
-    if added:
-        await db.commit()
-    return added
-
-
-# ── Pydantic schemas ──────────────────────────────────────────────────────────
 
 class TallyConfig(BaseModel):
     host: str = "localhost"
@@ -120,7 +66,6 @@ async def update_tally_settings(
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
 
-    had_company = bool(client.tally_company)
     old_connection = (client.tally_company, client.connector_id, client.tally_host, client.tally_port)
     if payload.tally_host is not None:
         client.tally_host = payload.tally_host
@@ -153,11 +98,7 @@ async def update_tally_settings(
     await db.commit()
     await db.refresh(client)
 
-    # Auto-seed standard ledgers into Clearbook the first time a Tally company is configured.
     ledgers_seeded = 0
-    if not had_company and client.tally_company:
-        ledgers_seeded = await _seed_standard_ledgers(client.tenant_id, db)
-
     return {"success": True, "client_id": client.id, "ledgers_seeded": ledgers_seeded}
 
 
@@ -806,61 +747,7 @@ async def push_ledgers_to_tally(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    """Bulk-push all active tenant ledgers to Tally as masters."""
-    from app.models.ledger import Ledger
-
-    result = await db.execute(select(Client).where(Client.id == client_id))
-    client = result.scalar_one_or_none()
-    if not client:
-        raise HTTPException(404, "Client not found")
-
-    company = client.tally_company or ""
-    if not company:
-        raise HTTPException(422, "No Tally company configured for this client. Set it in Tally Settings first.")
-
-    ledger_result = await db.execute(
-        select(Ledger).where(
-            Ledger.tenant_id == current_user.tenant_id,
-            Ledger.is_active == True,
-        ).order_by(Ledger.name)
-    )
-    ledgers = ledger_result.scalars().all()
-
-    if not ledgers:
-        return {"pushed": 0, "created": 0, "already_exists": 0, "errors": [],
-                "message": "No active ledgers found — add ledgers first."}
-
-    created, already_exists, errors = [], [], []
-
-    for ledger in ledgers:
-        xml = _create_ledger_xml(company, ledger.tally_name, ledger.group or "Sundry Creditors")
-        try:
-            response = await route_tally_xml(client, xml)
-            # LINEERROR / IMPORTERROR usually means ledger already exists — non-fatal
-            if "LINEERROR" in response or "IMPORTERROR" in response:
-                already_exists.append(ledger.tally_name)
-                continue
-            root = ET.fromstring(response)
-            created_el = root.find(".//CREATED")
-            if created_el is not None and created_el.text and int(created_el.text) > 0:
-                created.append(ledger.tally_name)
-            else:
-                already_exists.append(ledger.tally_name)
-        except Exception as e:
-            errors.append({"ledger": ledger.tally_name, "error": str(e)})
-
-    return {
-        "pushed": len(ledgers),
-        "created": len(created),
-        "already_exists": len(already_exists),
-        "errors": errors,
-        "created_names": created,
-        "message": (
-            f"Pushed {len(ledgers)} ledgers — "
-            f"{len(created)} created, {len(already_exists)} already existed"
-            + (f", {len(errors)} errors" if errors else "")
-        ),
-    }
+    raise HTTPException(410, "Use the client accounting ledger preview and approval instead")
 
 
 def _apply_dispatch(narration, dispatch):

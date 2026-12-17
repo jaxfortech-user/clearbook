@@ -134,9 +134,10 @@ function VoucherDetailPage() {
         return r.json();
       }),
       fetch(`${API}/api/v1/clients/`, { headers: authH() }).then(r => r.json()).catch(() => []),
-      getLedgers().catch(() => []),
+
     ])
-      .then(([voucherData, clientsData, ledgersData]) => {
+      .then(async ([voucherData, clientsData]) => {
+        const ledgersData = voucherData.client_id ? await getLedgers(voucherData.client_id).catch(() => []) : [];
         setVoucher(voucherData);
         setNarrationDraft(voucherData?.narration || "");
         setClients(Array.isArray(clientsData) ? clientsData : clientsData?.items ?? []);

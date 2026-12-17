@@ -818,25 +818,25 @@ export interface Ledger {
   is_active: boolean;
 }
 
-export function getLedgers(): Promise<Ledger[]> {
-  return api.get<Ledger[]>("/api/v1/ledgers/");
+export function getLedgers(clientId: string): Promise<Ledger[]> {
+  return api.get<Ledger[]>(`/api/v1/ledgers/?client_id=${encodeURIComponent(clientId)}`);
 }
 
-export function createLedger(payload: {
+export function createLedger(clientId: string, payload: {
   name: string;
   tally_name: string;
   group?: string;
   description?: string;
 }) {
-  return api.post<Ledger>("/api/v1/ledgers/", payload);
+  return api.post<Ledger>(`/api/v1/ledgers/?client_id=${encodeURIComponent(clientId)}`, payload);
 }
 
-export function updateLedger(id: string, payload: Partial<Ledger>) {
-  return api.patch<Ledger>(`/api/v1/ledgers/${id}`, payload);
+export function updateLedger(clientId: string, id: string, payload: Partial<Ledger>) {
+  return api.patch<Ledger>(`/api/v1/ledgers/${id}?client_id=${encodeURIComponent(clientId)}`, payload);
 }
 
-export function deleteLedger(id: string) {
-  return api.delete<void>(`/api/v1/ledgers/${id}`);
+export function deleteLedger(clientId: string, id: string) {
+  return api.delete<void>(`/api/v1/ledgers/${id}?client_id=${encodeURIComponent(clientId)}`);
 }
 
 // ── Outstanding vouchers ──────────────────────────────────────────────────────
@@ -994,17 +994,4 @@ export function listVoucherTemplates(clientId: string) {
 export function createFromTemplate(templateId: string, newDate: string, newRef?: string) {
   const params = new URLSearchParams({ new_date: newDate, ...(newRef ? { new_ref: newRef } : {}) });
   return api.post(`/api/v1/vouchers/from-template/${templateId}?${params}`, {});
-}
-
-export interface LedgerPushResult {
-  pushed: number;
-  created: number;
-  already_exists: number;
-  errors: { ledger: string; error: string }[];
-  created_names: string[];
-  message: string;
-}
-
-export function pushLedgersToTally(clientId: string): Promise<LedgerPushResult> {
-  return api.post<LedgerPushResult>(`/api/v1/tally/push-ledgers/${clientId}`, {});
 }

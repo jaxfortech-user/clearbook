@@ -19,7 +19,7 @@ class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
                     vendor_name="Bayline Logistics LLC", buyer_name="Own Company", total_amount=630,
                     subtotal=600, vat_amount=30, vat_rate=5,
                     line_items=[dict(description="Warehouse transport and unloading - May", amount=600)])
-        client = NS(tenant_id="firm", tally_company="Own Company", tally_setup={"company_guid": "bound"})
+        client = NS(id="client", tenant_id="firm", tally_company="Own Company", tally_setup={"company_guid": "bound"})
         company = ET.fromstring("<COMPANY><GUID>bound</GUID></COMPANY>")
         ledger_nodes = nodes if nodes is not None else [ledger("Freight & Delivery Expenses")]
         gateway = NS(object=AsyncMock(return_value=company), collection=AsyncMock(

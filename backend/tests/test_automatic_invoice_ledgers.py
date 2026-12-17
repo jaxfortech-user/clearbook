@@ -97,7 +97,7 @@ class AutomaticInvoiceLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gateway.collection.await_count,3)
 
     async def test_expense_proposals_reject_unapproved_names_groups_and_stock_invoices(self):
-        client=NS(tenant_id='firm')
+        client=NS(id='client', tenant_id='firm')
         voucher=NS(voucher_type='Purchase',approved_entries=None,stock_items=[],party_name='Supplier',
                    ledger_entries=[{'ledger_name':'Freight & Delivery Expenses'},{'ledger_name':'Random Expense'}])
         rows=[NS(tally_name='Freight & Delivery Expenses',group='Indirect Expenses'),

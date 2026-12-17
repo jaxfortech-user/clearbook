@@ -22,7 +22,6 @@ from app.core.deps import get_current_user, tenant_filter
 from app.models.user import User
 from app.models.document import Document
 from app.models.voucher import Voucher
-from app.models.ledger import Ledger
 from app.models.client import Client
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
 from app.services.party_resolution import extract_text, resolve_side, classify_invoice_direction
@@ -991,9 +990,9 @@ async def prepare_document_voucher(doc_id, db, user):
         suggestion['stock_items'] = await prepare_return_stock(db, doc,
             normalize_stock_items(suggestion['stock_items'],suggestion['voucher_type']),suggestion['voucher_type'])
 
-    # Auto-create any missing ledgers in the tenant's master
+    # Extraction suggestions must not become chart entries without review.
     tid = tenant_filter(user) or "system"
-    await _ensure_ledgers(db, tid, suggestion.get("entries", []))
+
 
     extracted = doc.extracted_data or {}
     side_party_field = {
@@ -1078,98 +1077,6 @@ async def prepare_document_voucher(doc_id, db, user):
 
 
 # â”€â”€ Ledger auto-create â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-# Default Tally group for common ledger names used in UAE accounting
-_LEDGER_GROUP_MAP: dict[str, str] = {
-    # Purchases & expenses
-    "Purchase Account":      "Purchase Accounts",
-    "Purchases":             "Purchase Accounts",
-    "Purchase Return":       "Purchase Accounts",
-    "Direct Expenses":       "Direct Expenses",
-    "Indirect Expenses":     "Indirect Expenses",
-    "Freight Charges":       "Direct Expenses",
-    "Freight & Forwarding Charges": "Direct Expenses",
-    "Courier Charges":       "Direct Expenses",
-    "Service Charges":       "Indirect Expenses",
-    "Petty Cash Expenses":   "Indirect Expenses",
-    # VAT
-    "Input VAT":             "Duties & Taxes",
-    "Output VAT":            "Duties & Taxes",
-    "VAT Payable":           "Duties & Taxes",
-    "VAT Recoverable":       "Duties & Taxes",
-    # Sales & income
-    "Sales Account":         "Sales Accounts",
-    "Sales Return":          "Sales Accounts",
-    "Sales":                 "Sales Accounts",
-    "Scrap Sales":           "Sales Accounts",
-    "Service Revenue":       "Sales Accounts",
-    # Cash & bank
-    "Cash":                  "Cash-in-Hand",
-    "Petty Cash":            "Cash-in-Hand",
-    "Bank":                  "Bank Accounts",
-    "Bank Account":          "Bank Accounts",
-    "Emirates NBD":          "Bank Accounts",
-    "ENBD":                  "Bank Accounts",
-    "FAB":                   "Bank Accounts",
-    "ADCB":                  "Bank Accounts",
-    "Mashreq":               "Bank Accounts",
-    "HSBC":                  "Bank Accounts",
-    "Current Account":       "Bank Accounts",
-    "Savings Account":       "Bank Accounts",
-    # Expenses / depreciation
-    "Depreciation":          "Indirect Expenses",
-    "Accumulated Depreciation": "Fixed Assets",
-    "Bank Charges":          "Indirect Expenses",
-    "Bank Interest Received":"Indirect Incomes",
-    "Bank Interest":         "Indirect Incomes",
-    # Liabilities / assets
-    "Suspense Account":      "Suspense A/c",
-}
-
-def _guess_group(name: str, is_debit: bool) -> str:
-    """Guess Tally group from ledger name; fall back by DR/CR."""
-    name_lower = name.lower()
-    # Bank keywords check first (before map lookup)
-    if any(k in name_lower for k in ("nbd", "enbd", "fab", "adcb", "mashreq", "hsbc", "emirates nbd", "current account", "savings account")):
-        return "Bank Accounts"
-    if "bank charges" in name_lower or "bank interest" in name_lower:
-        return "Indirect Expenses" if "charge" in name_lower else "Indirect Incomes"
-    if "bank" in name_lower:
-        return "Bank Accounts"
-    for key, grp in _LEDGER_GROUP_MAP.items():
-        if key.lower() in name_lower:
-            return grp
-    # Heuristic: debit lines are usually assets/expenses; credit lines liabilities/income
-    return "Sundry Debtors" if is_debit else "Sundry Creditors"
-
-
-async def _ensure_ledgers(db: AsyncSession, tenant_id: str, entries: list[dict]) -> None:
-    """Create ledger master records for any ledger names not yet in the tenant's master."""
-    if not entries:
-        return
-    for entry in entries:
-        name: str = entry.get("ledger_name", "").strip()
-        if not name:
-            continue
-        existing = await db.execute(
-            select(Ledger).where(Ledger.tenant_id == tenant_id, Ledger.tally_name == name)
-        )
-        if existing.scalar_one_or_none():
-            continue  # already exists
-        group = _guess_group(name, bool(entry.get("is_debit", True)))
-        db.add(Ledger(
-            id=str(uuid.uuid4()),
-            tenant_id=tenant_id,
-            name=name,
-            tally_name=name,
-            group=group,
-            description=f"Auto-created from document extraction",
-        ))
-    # flush so the records exist before the outer commit
-    await db.flush()
-
-
-# â”€â”€ Helper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _doc_to_dict_base(doc: Document) -> dict:
     return {

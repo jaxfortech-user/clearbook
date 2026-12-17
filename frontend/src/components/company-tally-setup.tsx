@@ -3,6 +3,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Download, ListPlus, RefreshCw } from "lucide-react";
 import styles from "./setup-form.module.css";
 import { parseInventoryImport } from "@/lib/inventory-import";
+import { LedgerImport } from "./ledger-import";
 import { MasterImport } from "./master-import";
 import { uploadDocument } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
@@ -66,7 +67,7 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
   const requirements = data?.requirements || [];
   const unmatchedCount = requirements.filter((row: any) => row.status !== "matched").length;
   const setupJobs = (data?.jobs || []).filter((job: any) =>
-    job.kind !== "company_opening" && job.payload?.kind !== "company_opening"
+    job.payload?.kind !== "ledger_import" && job.kind !== "company_opening" && job.payload?.kind !== "company_opening"
   );
   const unfinishedJobs = setupJobs.filter((job: any) => job.state !== "verified").length;
   const addMissing = () => {
@@ -77,6 +78,8 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
   return <section className={styles.panel} aria-label="Company Tally setup">
     <h2>Company Tally setup</h2>
     {data?.configured && <MasterImport key={clientId} busy={busy} request={request} perform={perform} load={load} />}
+    {data?.configured && <LedgerImport key={"chart-" + clientId} busy={busy} request={request} perform={perform} load={load}
+      jobs={(data.jobs || []).filter((job: { payload?: { kind?: string } }) => job.payload?.kind === "ledger_import")} />}
     <p>Verify the connected company and review the stock items, units and godowns available in Tally.</p>
     <Button className="my-4 h-auto min-h-10 max-w-full whitespace-normal py-2.5" type="button" disabled={busy} onClick={() => void perform(async () => {
       await request("/refresh", {}); await load(); setApproved(false);

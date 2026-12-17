@@ -364,45 +364,6 @@ TRANSFER_PREFIXES = (
 )
 
 
-async def _match_ledger(db, tenant_id: str, text: str, group: str) -> Optional[str]:
-    """Longest active ledger in the given Tally group whose name appears in the text."""
-    from app.models.ledger import Ledger
-    rows = (await db.execute(
-        select(Ledger).where(Ledger.tenant_id == tenant_id, Ledger.is_active == True, Ledger.group == group)
-    )).scalars().all()
-    hay = text.upper()
-    best = None
-    for row in rows:
-        name = (row.tally_name or "").strip()
-        if len(name) >= 4 and name.upper() in hay and (best is None or len(name) > len(best)):
-            best = name
-    return best
-
-
-async def _resolve_bank_ledger(db, tenant_id: str, bank_ledger_name: str) -> str:
-    """Use the Tally bank ledger name when the statement header contains it."""
-    return await _match_ledger(db, tenant_id, bank_ledger_name, "Bank Accounts") or bank_ledger_name
-
-
-async def _resolve_counterpart(db, tenant_id: str, description: str, is_credit: bool):
-    """Return (ledger name, cost centre) for the other side of a bank line."""
-    text = description.strip()
-    if is_credit and re.search(r"\b(interest|savings interest)\b", text, re.I):
-        return "Bank Interest Received", None
-    if any(word in text.lower() for word in BANK_CHARGE_WORDS):
-        return BANK_CHARGE_LEDGER, BANK_CHARGE_COST_CENTRE
-    group = "Sundry Debtors" if is_credit else "Sundry Creditors"
-    matched = await _match_ledger(db, tenant_id, text, group)
-    if matched:
-        return matched, None
-    upper = text.upper()
-    for prefix in TRANSFER_PREFIXES:
-        if upper.startswith(prefix):
-            text = text[len(prefix):]
-            break
-    return _infer_party_from_description(text, is_credit), None
-
-
 async def _create_exact_supplier_settlement_drafts(
     txns: list[BankTransaction],
     client_id: str,

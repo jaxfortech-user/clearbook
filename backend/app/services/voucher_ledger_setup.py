@@ -16,7 +16,7 @@ async def ledger_proposals(db, client, voucher):
     names = {inventory_key(row.get('ledger_name') or '') for row in entries +
              normalize_stock_items(voucher.stock_items, voucher.voucher_type) if isinstance(row, dict)}
     names.discard('')
-    rows = (await db.execute(select(Ledger).where(Ledger.tenant_id == client.tenant_id,
+    rows = (await db.execute(select(Ledger).where(Ledger.tenant_id == client.tenant_id, Ledger.client_id == client.id,
                                                  Ledger.is_active == True))).scalars().all()
     grouped = {}
     for row in rows:
