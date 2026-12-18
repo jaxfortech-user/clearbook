@@ -120,25 +120,6 @@ def _trial_balance_xml(company: str, from_date: str, to_date: str) -> str:
 </ENVELOPE>"""
 
 
-def _pl_xml(company: str, from_date: str, to_date: str) -> str:
-    return f"""<ENVELOPE>
-  <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
-  <BODY><EXPORTDATA>
-    <REQUESTDESC>
-      <REPORTNAME>Profit and Loss</REPORTNAME>
-      <STATICVARIABLES>
-        <SVFROMDATE>{from_date}</SVFROMDATE>
-        <SVTODATE>{to_date}</SVTODATE>
-        <SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>
-        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-      </STATICVARIABLES>
-    </REQUESTDESC>
-  </EXPORTDATA></BODY>
-</ENVELOPE>"""
-
-
-# ── Tally XML parsers ─────────────────────────────────────────────────────────
-
 def _parse_trial_balance(xml_text: str, period: str) -> dict:
     """Parse Tally Trial Balance XML into structured groups."""
     try:
@@ -180,47 +161,6 @@ def _parse_trial_balance(xml_text: str, period: str) -> dict:
         return None
 
 
-def _parse_pl(xml_text: str, period: str) -> dict:
-    """Parse Tally P&L XML into income/expense structure."""
-    INCOME_GROUPS = {"Sales Accounts", "Direct Income", "Indirect Income", "Other Income"}
-    EXPENSE_GROUPS = {"Direct Expenses", "Indirect Expenses", "Purchase Accounts"}
-
-    try:
-        root = ET.fromstring(xml_text)
-        income, expenses = [], []
-
-        for ledger in root.iter("LEDGER"):
-            name = ledger.findtext("NAME") or ledger.get("NAME", "Unknown")
-            parent = ledger.findtext("PARENT") or ""
-            amount = abs(float(ledger.findtext("CLOSINGBALANCE") or 0))
-            if amount == 0:
-                continue
-
-            if any(g in parent for g in INCOME_GROUPS):
-                income.append({"name": name, "amount": round(amount, 2)})
-            elif any(g in parent for g in EXPENSE_GROUPS):
-                expenses.append({"name": name, "amount": round(amount, 2)})
-
-        total_income = sum(i["amount"] for i in income)
-        total_expenses = sum(e["amount"] for e in expenses)
-
-        return {
-            "report_type": "profit_loss",
-            "period": period,
-            "source": "tally",
-            "income": income,
-            "expenses": expenses,
-            "total_income": round(total_income, 2),
-            "total_expenses": round(total_expenses, 2),
-            "net_profit": round(total_income - total_expenses, 2),
-            "gross_profit": round(total_income - total_expenses, 2),
-        }
-    except Exception:
-        return None
-
-
-# ── Endpoint ──────────────────────────────────────────────────────────────────
-
 @router.get("/tally")
 async def get_tally_report(
     client_id: str = Query(...),
@@ -256,11 +196,14 @@ async def get_tally_report(
         raise HTTPException(status_code=422, detail="Start date must be on or before end date")
 
     from app.services.financial_reports import snapshot
-    from datetime import timedelta
+    from app.services.profit_loss import read_profit_loss
     from decimal import Decimal
     try:
-        end = await snapshot(client,date.fromisoformat(_to))
-        if report_type == "trial_balance":
+        if report_type == "profit_loss":
+            parsed, guid = await read_profit_loss(client, date.fromisoformat(_from), date.fromisoformat(_to))
+        else:
+            end = await snapshot(client,date.fromisoformat(_to))
+            guid = end["company_guid"]
             groups = {}
             for row in end["ledgers"]:
                 if row["category"] == "stock": continue
@@ -276,27 +219,8 @@ async def get_tally_report(
             if abs(debit-credit)>.01:
                 raise ValueError("The live trial balance does not reconcile")
             parsed = {"groups":[{"name":k,"entries":v} for k,v in groups.items()],"totals":{"debit":round(debit,2),"credit":round(credit,2)}}
-        else:
-            before = await snapshot(client,date.fromisoformat(_from)-timedelta(days=1))
-            previous = {r["name"]:r["balance"] for r in before["ledgers"]}
-            income,expenses=[],[]
-            purchases=Decimal(0)
-            for row in end["ledgers"]:
-                movement=row["balance"]-previous.get(row["name"],Decimal(0))
-                if row["category"]=="income": income.append({"name":row["name"],"amount":float(-movement)})
-                if row["category"]=="expenses": expenses.append({"name":row["name"],"amount":float(movement)})
-                if row["category"]=="purchases": purchases+=movement
-            opening_stock = end["opening_stock"] if end["books_begin"] == _from.replace("-","") else before["stock"]
-            cogs=opening_stock+purchases-end["stock"]
-            revenue=sum(r["amount"] for r in income)
-            operating=sum(r["amount"] for r in expenses)
-            expenses.insert(0,{"name":"Cost of goods sold","amount":float(cogs)})
-            parsed={"income":income,"expenses":expenses,"total_income":round(revenue,2),
-                "total_expenses":round(operating+float(cogs),2),"gross_profit":round(revenue-float(cogs),2),
-                "net_profit":round(revenue-float(cogs)-operating,2),
-                "stock_bridge":{"opening":float(opening_stock),"net_purchases":float(purchases),"closing":float(end["stock"])}}
         return {**parsed,"report_type":report_type,"period":period_label,"client_id":client_id,
-            "client_name":client.name,"company_guid":end["company_guid"],"source":"tally_live","generated_at":date.today().isoformat()}
+            "client_name":client.name,"company_guid":guid,"source":"tally_live","generated_at":date.today().isoformat()}
     except Exception as exc:
         raise HTTPException(409,f"Live financial report unavailable: {exc}")
 
