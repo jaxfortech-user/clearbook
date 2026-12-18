@@ -714,7 +714,7 @@ def _unique_inventory_match(source, choices, kind):
     return ranked[0][1]
 
 
-def resolve_inventory_mappings(details, catalog, mappings):
+def resolve_inventory_mappings(details, catalog, mappings, *, default_missing_godown=False):
     """Apply confirmed aliases and learn conservative unique company catalog matches."""
     mappings = copy.deepcopy(mappings or {})
     godowns = {inventory_key(name): name for name in catalog.get("godowns", [])}
@@ -722,6 +722,19 @@ def resolve_inventory_mappings(details, catalog, mappings):
     item_aliases = mappings.get("stock_items", {})
     unit_aliases = mappings.get("units", {})
     godown_aliases = mappings.get("godowns", {})
+    # Only draft preparation may infer a location. Never save a blank alias
+    # or infer a different location during approval, retries or posting.
+    sole = None
+    if default_missing_godown and len(catalog.get("godowns", [])) == 1:
+        candidate = catalog["godowns"][0]
+        locations = [row.godown for row in details.stock_items]
+        locations.extend(a.godown for note in details.delivery_notes + details.receipt_notes
+                         for a in note.allocations)
+        if inventory_key(candidate) and all(
+            inventory_key(godown_aliases.get(inventory_key(value), value)) == inventory_key(candidate)
+            for value in locations if inventory_key(value)
+        ):
+            sole = candidate
     batch_aliases = mappings.get("batches", {})
     learned = {"stock_items": {}, "godowns": {}, "batches": {}, "units": {}}
     source_names = [row.name for row in details.stock_items]
@@ -769,10 +782,11 @@ def resolve_inventory_mappings(details, catalog, mappings):
             source_item_name = source_names[allocation.stock_line_index]
             tally_item_name = details.stock_items[allocation.stock_line_index].name
             raw_godown = allocation.godown
-            target_godown = godown_aliases.get(inventory_key(raw_godown)) or godowns.get(inventory_key(raw_godown))
-            if target_godown:
-                    godown_aliases[inventory_key(raw_godown)] = target_godown
-                    learned["godowns"][inventory_key(raw_godown)] = target_godown
+            key = inventory_key(raw_godown)
+            target_godown = (godown_aliases.get(key) or godowns.get(key)) if key else sole
+            if key and target_godown:
+                godown_aliases[key] = target_godown
+                learned["godowns"][key] = target_godown
             if target_godown:
                 allocation.godown = target_godown
             raw_batch_key = f"{inventory_key(source_item_name)}::{inventory_key(allocation.batch)}"

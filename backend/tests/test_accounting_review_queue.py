@@ -141,6 +141,79 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self): self.session.close(); self.engine.dispose()
 
+    async def stale_purchase(self):
+        from app.models.audit_log import AuditLog
+        self.client.trn='100000000000001'
+        self.doc.declared_side='supplier_invoice'
+        self.doc.document_type='purchase_invoice'
+        self.doc.extracted_data=dict(document_type='purchase_invoice',document_date='2026-05-20',
+            invoice_subtype='item_invoice',vendor_name='Supplier LLC',buyer_name='Company A',
+            source_text='Supplier / issuer\nSupplier LLC\nTRN: 100000000000002\nBuyer / bill to\nCompany A\nTRN: 100000000000001',
+            document_number='INV1',total_amount=100,subtotal=100,vat_amount=0,
+            line_items=[dict(description='Office Equipment',unit='Job',quantity=1,amount=100)])
+        self.v.voucher_type='Purchase'
+        self.v.invoice_subtype='item_invoice'
+        self.v.party_name='Supplier LLC'
+        self.v.bill_ref='INV1'
+        self.db.add(AuditLog(entity_type='voucher',entity_id=self.v.id,action='created_from_document',
+                             client_id=self.client.id,tenant_id=self.client.tenant_id))
+        await set_review(self.db,self.doc,'needs_attention',[{'message':'Missing stock'}],self.v)
+
+    async def test_setup_retries_blocked_draft_once_and_deduplicates_job_message(self):
+        from app.api.v1 import company_setup as api
+        await self.stale_purchase()
+        with patch.object(api,'refresh_company',AsyncMock(return_value={})), patch.object(api,'requirements',AsyncMock(return_value=[])):
+            for _ in range(2):
+                await api.refresh_setup(self.client.id,self.db,self.user)
+        job=self.session.query(AccountingJob).one()
+        self.assertEqual((job.action,job.target_id),('prepare',self.doc.id))
+        job.state='needs_attention'
+        job.result={'message':'Missing stock'}
+        await self.db.commit()
+        queue=await review_queue(self.client.id,0,50,self.db,self.user)
+        self.assertEqual(queue['items'][0]['issues'],[{'message':'Missing stock'}])
+
+    async def test_nonstock_refresh_is_atomic_and_idempotent(self):
+        from app.services.accounting_pipeline import prepare_document
+        from xml.etree import ElementTree as ET
+        await self.stale_purchase()
+        with patch('app.services.expense_selection.TallyGateway') as gateway, patch(
+                'app.services.accounting_pipeline.validate_proposal',new=AsyncMock()) as validate:
+            gateway.return_value.object=AsyncMock(return_value=ET.fromstring('<COMPANY><GUID>guid-a</GUID></COMPANY>'))
+            gateway.return_value.collection=AsyncMock(return_value=[
+                ET.fromstring('<LEDGER NAME="Office Equipment"><PARENT>Fixed Assets</PARENT></LEDGER>')])
+            validate.side_effect=HTTPException(422,'Validation failed')
+            with self.assertRaises(HTTPException) as error:
+                await prepare_document(self.db,self.doc,self.user)
+            self.assertEqual(error.exception.detail,'Validation failed')
+            self.assertEqual(self.session.query(Voucher).one().status,'draft')
+            validate.side_effect=None
+            for _ in range(2):
+                await prepare_document(self.db,self.doc,self.user)
+            self.assertEqual(self.session.query(Voucher).count(),2)
+            self.assertEqual(self.v.status,'rejected')
+            fresh=self.session.query(Voucher).filter_by(status='draft').one()
+            self.assertEqual(fresh.invoice_subtype,'accounting_invoice')
+            self.assertEqual(fresh.ledger_entries[0]['ledger_name'],'Office Equipment')
+            self.assertEqual(self.review.voucher_id,fresh.id)
+
+    async def test_manual_or_posted_drafts_are_never_reclassified(self):
+        from app.services.accounting_pipeline import _refresh_nonstock_draft
+        from app.models.audit_log import AuditLog
+        await self.stale_purchase()
+        for row,key,value in [(self.doc,'corrections',{'total_amount':100}),
+                              (self.review,'reviewed_by','ca'),(self.v,'status','approved'),
+                              (self.v,'tally_voucher_id','123'),(self.v,'status','pending_approval')]:
+            old=getattr(row,key)
+            setattr(row,key,value)
+            await self.db.flush()
+            self.assertIsNone(await _refresh_nonstock_draft(self.db,self.doc,self.v,self.client,self.user))
+            setattr(row,key,old)
+        self.db.add(AuditLog(entity_type='voucher',entity_id=self.v.id,action='entries_updated',
+                             client_id=self.client.id,tenant_id=None))
+        await self.db.flush()
+        self.assertIsNone(await _refresh_nonstock_draft(self.db,self.doc,self.v,self.client,self.user))
+
     @asynccontextmanager
     async def factory(self):
         with Session(self.engine,expire_on_commit=False) as session:
@@ -527,7 +600,7 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
                         file_name='note.pdf',status='extracted',document_type='receipt_note' if purchase else 'delivery_note',
                         extracted_data={'document_type':'receipt_note' if purchase else 'delivery_note','document_number':'NOTE-1',
                             'document_date':'2026-05-19','related_invoice_number':'INV-1',
-                            'line_items':[{'description':'Valve','unit':'pcs','quantity':2,'godown':'Warehouse'}]})
+                            'line_items':[{'description':'Valve','unit':'pcs','quantity':2,'godown':''}]})
                     self.session.add(note); self.session.commit()
                     await jobs.execute_job(job)
                 self.session.expire_all()
@@ -536,11 +609,16 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
                 voucher=self.session.get(Voucher,'proposal')
                 notes=voucher.receipt_notes if purchase else voucher.delivery_notes
                 self.assertEqual(notes[0]['allocations'][0]['quantity'],'2')
+                self.assertEqual(notes[0]['allocations'][0]['godown'],'Warehouse')
                 self.assertEqual(voucher.logistics_mode,'linked_notes')
                 saved_notes=notes.copy()
-                note.extracted_data={**note.extracted_data,'document_date':'2026-05-20'}; self.session.commit()
                 from app.services.accounting_pipeline import verify_supporting_snapshot
                 with patch('app.services.linked_tally.TallyGateway.inventory_masters',new=AsyncMock(return_value=catalog)):
+                    await verify_supporting_snapshot(self.db,self.doc,voucher,self.client)
+                    catalog['godowns'].append('Second')
+                    await self.assert_http(409,verify_supporting_snapshot(self.db,self.doc,voucher,self.client))
+                    catalog['godowns'].pop()
+                    note.extracted_data={**note.extracted_data,'document_date':'2026-05-20'}; self.session.commit()
                     await self.assert_http(409,verify_supporting_snapshot(self.db,self.doc,voucher,self.client))
                 self.assertEqual(voucher.receipt_notes if purchase else voucher.delivery_notes,saved_notes)
                 self.session.delete(note); self.session.commit()

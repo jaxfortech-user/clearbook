@@ -28,6 +28,31 @@ def voucher(purchase=False):
             dict(ledger_name='Input VAT 5%' if purchase else 'Output VAT 5%',amount=15,is_debit=purchase)], ledger_entries=[])
 
 
+class DraftGodownTests(unittest.TestCase):
+    def test_sole_location_is_draft_only_and_never_learned_for_blank_keys(self):
+        from app.services.linked_tally import resolve_inventory_mappings
+        for purchase in (True, False):
+            details = details_for(voucher(purchase))
+            notes = details.delivery_notes + details.receipt_notes
+            for note in notes:
+                note.allocations[0].godown = ''
+            catalog = {'godowns': ['Central']}
+            resolve_inventory_mappings(details, catalog, {})
+            self.assertFalse(notes[0].allocations[0].godown)
+            for locations in ([], ['Central', 'East']):
+                resolve_inventory_mappings(details, {'godowns': locations}, {}, default_missing_godown=True)
+                self.assertFalse(notes[0].allocations[0].godown)
+            notes[1].allocations[0].godown = 'East'
+            resolve_inventory_mappings(details, catalog, {}, default_missing_godown=True)
+            self.assertFalse(notes[0].allocations[0].godown)
+            self.assertEqual(notes[1].allocations[0].godown, 'East')
+            notes[1].allocations[0].godown = ''
+            _, mappings, learned = resolve_inventory_mappings(details, catalog, {}, default_missing_godown=True)
+            self.assertTrue(all(n.allocations[0].godown == 'Central' for n in notes))
+            self.assertFalse(mappings['godowns'])
+            self.assertNotIn('godowns', learned)
+
+
 class MemoryStore:
     def __init__(self): self.state={}; self.events=[]; self.fail_on=None
     async def load(self): return copy.deepcopy(self.state)

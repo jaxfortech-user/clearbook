@@ -9,6 +9,7 @@ from app.models.document import Document
 from app.models.voucher import Voucher
 from app.models.client import Client
 from app.models.accounting_work import AccountingReview
+from app.models.audit_log import AuditLog
 from app.services.party_resolution import classify_invoice_direction
 from app.services.credit_note_reference import normalize_credit_reference
 from app.services.trading_details import validate_note_direction
@@ -86,11 +87,18 @@ async def verify_supporting_quality(db,doc,v):
                     raise HTTPException(422,f'Supporting document {source.file_name} identifies a different company or counterparty. Review the source link.')
     if found!=refs: raise HTTPException(422,'Upload the missing supporting documents before approving this proposal')
 
+def _resolve_source_locations(details, catalog, client):
+    from app.services.linked_tally import resolve_inventory_mappings
+    guid = catalog['company_guid']
+    return resolve_inventory_mappings(details, catalog, (client.tally_inventory_mappings or {}).get(guid, {}),
+        default_missing_godown=bool(guid and guid == (client.tally_setup or {}).get('company_guid')))
+
+
 async def verify_supporting_snapshot(db,source,v,client):
     """Late or changed evidence must not silently change an approved stock plan."""
     if v.logistics_mode!='linked_notes' or v.voucher_type not in ('Sales','Purchase') or v.tally_linked_posting: return
     from app.services.delivery_allocation import allocate_delivery_notes
-    from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
+    from app.services.linked_tally import TallyGateway
     from app.api.v1.vouchers import _trading_details
     from app.services.trading_details import TradingDetails
     notes,ready,reason=await allocate_delivery_notes(db,source,source.extracted_data or {},v.stock_items or [],
@@ -100,7 +108,8 @@ async def verify_supporting_snapshot(db,source,v,client):
     payload['receipt_notes' if v.voucher_type=='Purchase' else 'delivery_notes']=notes
     proposed=TradingDetails.model_validate(payload)
     catalog=await TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date).inventory_masters({s.name for s in saved.stock_items})
-    proposed,_,_=resolve_inventory_mappings(proposed,catalog,(client.tally_inventory_mappings or {}).get(catalog['company_guid'],{}))
+    # Reconstruct the same proposal for comparison only. Never mutate the approved snapshot.
+    proposed,_,_=_resolve_source_locations(proposed,catalog,client)
     if proposed.model_dump(mode='json')!=saved.model_dump(mode='json'):
         raise HTTPException(409,'Supporting documents changed after approval. Withdraw approval and review the refreshed proposal.')
 
@@ -255,6 +264,63 @@ async def validate_proposal(db,doc,v,client,*,live=True):
             Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).first()
         if other: raise HTTPException(409,'Another active voucher uses this document reference and party')
 
+async def _refresh_nonstock_draft(db, doc, v, client, user):
+    """Replace a stale machine draft only when the source identifies one non-stock account."""
+    from app.api.v1.documents import prepare_document_voucher
+    from app.services.expense_selection import nonstock_account
+    from app.services.audit_service import log
+
+    if v.voucher_type != 'Purchase' or v.invoice_subtype != 'item_invoice' or v.stock_items:
+        return None
+    # Re-read under the same lock order as a manual rebuild.
+    scope = dict(tenant_id=client.tenant_id, client_id=client.id)
+    doc = (await db.execute(select(Document).filter_by(id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    v = (await db.execute(select(Voucher).filter_by(id=v.id, document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    if (doc.status != 'voucher_created' or doc.declared_side != 'supplier_invoice' or doc.corrections
+            or v.status != 'draft' or v.voucher_type != 'Purchase' or v.invoice_subtype != 'item_invoice'
+            or v.stock_items or v.receipt_notes or v.delivery_notes or v.approved_entries or v.approved_at
+            or v.approved_by or v.tally_linked_posting or v.tally_post_started_at or v.tally_post_attempt_id
+            or v.tally_sync_at or v.tally_voucher_id or v.tally_verified_at or v.tally_verification):
+        return None
+    data = doc.extracted_data or {}
+    accounts = {nonstock_account(line) for line in data.get('line_items') or []}
+    if len(accounts) != 1 or None in accounts or data.get('default_expense_ledger'):
+        return None
+    ledger, _ = accounts.pop()
+    review = (await db.execute(select(AccountingReview).filter_by(document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if review and (review.reviewed_at or review.reviewed_fingerprint or review.reviewed_by):
+        return None
+    # Older entry and narration edits recorded client_id but left tenant_id null.
+    history = (await db.execute(select(AuditLog.action).filter_by(
+        entity_type='voucher', entity_id=v.id, client_id=client.id).where(
+        (AuditLog.tenant_id == client.tenant_id) | AuditLog.tenant_id.is_(None)))).scalars().all()
+    if history != ['created_from_document']:
+        return None
+
+    # No intermediate commit. A missing master, conflicting vendor default or
+    # failed validation must leave the original draft active.
+    async with db.begin_nested():
+        v.status = 'rejected'
+        v.rejection_reason = 'Superseded by verified non-stock classification'
+        await db.flush()
+        result = await prepare_document_voucher(doc.id, db, user)
+        replacement = (await db.execute(select(Voucher).filter_by(
+            id=result['voucher_id'], document_id=doc.id, **scope))).scalar_one()
+        if (replacement.invoice_subtype != 'accounting_invoice' or replacement.stock_items
+                or replacement.voucher_type != 'Purchase' or replacement.amount != v.amount
+                or replacement.party_name != v.party_name or replacement.bill_ref != v.bill_ref
+                or not any(e.get('is_debit') and e.get('ledger_name') == ledger
+                           for e in replacement.ledger_entries or [])):
+            raise HTTPException(422, 'Review the proposed non-stock purchase before replacing this draft.')
+        await validate_proposal(db, doc, replacement, client)
+        await log(db, 'voucher', v.id, 'draft_reclassified', **scope,
+                  details={'replacement_id': replacement.id, 'ledger': ledger})
+    return replacement
+
+
 async def prepare_document(db,doc,user):
     """Conservative automatic preparation; every exception stays visible in review."""
     from app.api.v1.documents import create_voucher_from_document,_with_corrections
@@ -317,7 +383,16 @@ async def prepare_document(db,doc,user):
         v=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,Voucher.tenant_id==doc.tenant_id,
             Voucher.status.notin_(['rejected','cancelled_in_tally'])))).scalar_one()
     if v.status=='draft' and not v.tally_linked_posting:
+        replacement = await _refresh_nonstock_draft(db, doc, v, client, user)
+        if replacement:
+            return await set_review(db,doc,'ready_for_review',voucher=replacement,client=client)
         if v.voucher_type in ('Sales','Purchase') and v.invoice_subtype=='item_invoice':
+            edited = (await db.execute(select(AuditLog.id).filter_by(tenant_id=client.tenant_id,
+                client_id=client.id,entity_type='voucher',entity_id=v.id,action='trading_details_updated')
+                .limit(1))).first()
+            if edited:
+                await validate_proposal(db,doc,v,client)
+                return await set_review(db,doc,'ready_for_review',voucher=v,client=client)
             from app.services.delivery_allocation import allocate_delivery_notes
             # Draft proposals must be refreshable when supporting notes or
             # company item mappings arrive later. The immutable snapshot check
@@ -336,13 +411,13 @@ async def prepare_document(db,doc,user):
     await db.commit()
     # Persist conservative catalog aliases before presenting a proposal. Approval
     # validates these saved values rather than changing what the reviewer saw.
-    if v.invoice_subtype=='item_invoice' and v.stock_items:
+    if v.status=='draft' and not v.tally_linked_posting and v.invoice_subtype=='item_invoice' and v.stock_items:
         from app.api.v1.vouchers import _trading_details
-        from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
+        from app.services.linked_tally import TallyGateway
         details=_trading_details(v)
         gateway=TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date)
         catalog=await gateway.inventory_masters({s.name for s in details.stock_items})
-        details,mappings,learned=resolve_inventory_mappings(details,catalog,(client.tally_inventory_mappings or {}).get(catalog['company_guid'],{}))
+        details,mappings,learned=_resolve_source_locations(details,catalog,client)
         payload=details.model_dump(mode='json')
         v.stock_items=payload['stock_items']; v.delivery_notes=payload['delivery_notes']; v.receipt_notes=payload['receipt_notes']
         updated_mappings={**(client.tally_inventory_mappings or {}),catalog['company_guid']:mappings}

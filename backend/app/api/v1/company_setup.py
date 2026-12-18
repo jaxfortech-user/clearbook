@@ -221,11 +221,27 @@ async def get_setup(client_id: str, db=Depends(get_db), user=Depends(get_current
 
 @router.post("/{client_id}/tally-setup/refresh")
 async def refresh_setup(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from uuid import uuid4
+    from app.models.accounting_work import AccountingReview
+    from app.models.voucher import Voucher
+    from app.services.accounting_jobs import enqueue
     client = await scoped_client(client_id, db, user)
     try:
         catalog = await refresh_company(db, client)
     except HTTPException: raise
     except Exception as exc: raise HTTPException(503, f"Company discovery failed: {exc}")
+    blocked = (await db.execute(select(Voucher.document_id).join(
+        AccountingReview, AccountingReview.document_id == Voucher.document_id).where(
+        Voucher.tenant_id == client.tenant_id, Voucher.client_id == client.id,
+        AccountingReview.tenant_id == client.tenant_id, AccountingReview.client_id == client.id,
+        AccountingReview.state == 'needs_attention', Voucher.status == 'draft',
+        Voucher.invoice_subtype == 'item_invoice', Voucher.voucher_type.in_(['Purchase', 'Sales'])
+    ).distinct())).scalars().all()
+    for doc_id in blocked:
+        await enqueue(db, tenant_id=client.tenant_id, client_id=client.id, actor_id=user.id,
+                      action='prepare', target_id=doc_id, request_key=f'prepare:{doc_id}:{uuid4()}')
+    if blocked:
+        await db.commit()
     return {"setup": client.tally_setup, "requirements": await requirements(db, client, catalog)}
 
 

@@ -119,7 +119,9 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
             issues=[{'message':'The proposal changed. Refresh checks and review the latest version.'}]
         if v and v.status=='verification_failed': issues=[{'message':'The existing Tally posting needs verification. Recovery checks it before any write.'}]
         if state=='needs_attention' and work and work[0].result.get('message'):
-            issues.append({'message':work[0].result['message']})
+            message=work[0].result['message']
+            if not any(issue.get('message')==message for issue in issues):
+                issues.append({'message':message})
         failed_post=next((j for j in work if j.action=='post'),None)
         if state=='needs_attention' and failed_post and failed_post.state=='needs_attention' and failed_post.result.get('message'):
             issues=[{'message':failed_post.result['message']}]
