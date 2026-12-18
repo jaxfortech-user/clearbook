@@ -28,7 +28,10 @@ const path=require('node:path');
   let approval=null,uploadCompany=null,sourceCorrection=null;
   const ready={document_id:'source-one',file_name:'Service-invoice.png',document_type:'purchase_invoice',state:'ready_for_review',fingerprint:'a'.repeat(64),source_fingerprint:'b'.repeat(64),confidence:.95,issues:[],voucher:{id:'voucher-one',type:'Purchase',status:'draft',party:'Supplier LLC',date:'2026-05-20',amount:'105.00',vat:'5.00',currency:'AED',reference:'SUP-1',narration:'Courier service invoice',entries:[{ledger_name:'Courier Charges',is_debit:true,amount:100},{ledger_name:'Input VAT 5%',is_debit:true,amount:5},{ledger_name:'Supplier LLC',is_debit:false,amount:105}],stock_items:[],delivery_notes:[],receipt_notes:[]}};
   const waiting={document_id:'source-two',file_name:'Goods-invoice.pdf',document_type:'purchase_invoice',state:'waiting_for_documents',fingerprint:null,source_fingerprint:'c'.repeat(64),issues:[{message:'Upload supporting receipt note RN-2'}],voucher:null};
-  const all=[ready,waiting];
+  const sale={...ready,document_id:'sale',file_name:'Sale.pdf',state:'awaiting_purchase',fingerprint:'d'.repeat(64),
+    issues:[{message:'Include these purchases in the batch: SUP-1',purchase_documents:['source-one']}],
+    voucher:{...ready.voucher,id:'sale-voucher',type:'Sales',reference:'SALE-1'}};
+  const all=[ready,waiting,sale];
   const sourceDoc={id:'source-one',file_name:'Service-invoice.png',document_type:'purchase_invoice',status:'voucher_created',can_correct:true,client_id:'company-one',updated_at:'2026-05-20T10:00:00',confidence_score:.95,
     extracted_data:{document_type:'purchase_invoice',document_number:'SUP-1',document_date:'2026-05-20',vendor_name:'Supplier LLC',vendor_trn:'100000000000002',buyer_name:'Sample Company',buyer_trn:'100000000000001',subtotal:100,vat_amount:5,total_amount:105,line_items:[{description:'Courier service',quantity:1,unit:'Service',unit_price:100,amount:100,vat_rate:5}]}};
   await context.route('**/*',async route=>{
@@ -59,6 +62,17 @@ const path=require('node:path');
   await page.goto('http://127.0.0.1:3105/review');
   assert.equal(await page.getByRole('button',{name:'Upload a batch'}).isDisabled(),true);
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
+  await page.getByRole('tab',{name:/Awaiting purchase posting/}).click();
+  await page.getByRole('checkbox',{name:'Select reviewed Sale.pdf',exact:true}).check();
+  assert.equal(await page.getByRole('checkbox',{name:/I reviewed the source documents/}).isDisabled(),true);
+  await page.getByRole('tab',{name:/Ready for review/}).click();
+  await page.getByRole('button',{name:/Service-invoice.png/}).waitFor();
+  await page.getByRole('button',{name:'Select eligible entries on this page'}).click();
+  await page.getByRole('button',{name:'Approve & queue 2 reviewed entries'}).waitFor();
+  assert.equal(await page.getByRole('checkbox',{name:/I reviewed the source documents/}).isEnabled(),true);
+  assert.equal(approval,null);
+  await page.getByRole('button',{name:'Clear selection'}).click();
+  await page.getByRole('tab',{name:/^All/}).click();
   await page.getByRole('button',{name:/Service-invoice.png/}).click();
   await page.getByRole('img',{name:'Source document'}).waitFor();
   await page.screenshot({path:path.join('test-results','review-desktop.png'),fullPage:true});

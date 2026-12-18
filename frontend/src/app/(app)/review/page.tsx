@@ -9,16 +9,17 @@ import styles from './review.module.css';
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
 type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;confidence:number|null;
-  prepared_at:string|null;filing_month:string;issues:{message:string}[];latest_job?:{message?:string;state:string;attempts:number};
+  prepared_at:string|null;filing_month:string;issues:{message:string;purchase_documents?:string[]}[];latest_job?:{message?:string;state:string;attempts:number};
   voucher:null|{id:string;type:string;status:string;party:string;date:string;amount:string;vat:string;currency:string;
     reference:string;original_invoice?:string;narration:string;entries:Entry[];stock_items:Record<string,unknown>[];
     delivery_notes:Record<string,unknown>[];receipt_notes:Record<string,unknown>[];verification?:{verified:boolean}}};
 type Queue = {items:Item[];total:number;company:string;has_unprepared?:boolean;counts?:Record<string,number>};
-const labels:Record<string,string>={ready_for_review:"Ready for review",needs_attention:"Needs attention",
+const reviewable=(row:Item)=>!!row.fingerprint&&["ready_for_review","awaiting_purchase"].includes(row.state);
+const labels:Record<string,string>={ready_for_review:"Ready for review",awaiting_purchase:"Awaiting purchase posting",needs_attention:"Needs attention",
   waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
   supporting_document:"Supporting documents",unprepared:"Not prepared"};
 const button:React.CSSProperties={padding:"9px 14px",border:"1px solid var(--color-border-strong)",borderRadius:10,background:"white",cursor:"pointer"};
-const queueFilters=["all","ready_for_review","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"];
+const queueFilters=["all","ready_for_review","awaiting_purchase","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"];
 const evidenceNotice="Retained as supporting evidence; it does not post a separate financial voucher.";
 const primary:React.CSSProperties={...button,background:"var(--color-accent)",color:"white",borderColor:"var(--color-accent)"};
 
@@ -26,7 +27,12 @@ export default function AccountingReviewPage(){
   const [clients,setClients]=useState<Client[]>([]),[client,setClient]=useState("");
   const [queue,setQueue]=useState<Queue>({items:[],total:0,company:""}),[offset,setOffset]=useState(0);
   const [filter,setFilter]=useState("all"),[active,setActive]=useState<string|null>(null);
-  const [selected,setSelected]=useState<Record<string,string>>({}),[attested,setAttested]=useState(false);
+  const [selected,setSelected]=useState<Record<string,Item>>({}),[attestedKey,setAttestedKey]=useState("");
+  const batch=Object.values(selected);
+  const selectionKey=JSON.stringify(batch.map(row=>[row.document_id,row.fingerprint]));
+  const attested=batch.length>0 && attestedKey===selectionKey;
+  function setAttested(checked:boolean){setAttestedKey(checked?selectionKey:"");}
+  const missingReceipts=new Set(batch.flatMap(row=>row.issues.flatMap(i=>i.purchase_documents||[])).filter(id=>!selected[id]));
   const [busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
   const [preview,setPreview]=useState<string|null>(null),[previewType,setPreviewType]=useState("");
   const [loading,setLoading]=useState(false);
@@ -41,7 +47,7 @@ export default function AccountingReviewPage(){
     if(requested&&rows.some(row=>row.id===requested))setClient(requested);
   }).catch(e=>setError(String(e)));setCanApprove(["ca_admin","super_admin"].includes(getAuthUser()?.role||""));},[]);
   useEffect(()=>{
-    setSelected({});setAttested(false);setActive(null);setPreview(null);
+    setAttested(false);setActive(null);setPreview(null);
     setQueue({items:[],total:0,company:''});setLoading(!!client);
     if(!client){setQueue({items:[],total:0,company:""});return;}
     let cancelled=false;
@@ -54,7 +60,15 @@ export default function AccountingReviewPage(){
         initialPreparation.current.add(client);
         void api.post(`/api/v1/accounting-review/${client}/prepare`,{}).catch(e=>{if(!cancelled)setError(e instanceof Error?e.message:"Could not prepare existing documents");});
       }
-      setSelected(current=>Object.fromEntries(Object.entries(current).filter(([id,fp])=>value.items.some(i=>i.document_id===id&&i.state==="ready_for_review"&&i.fingerprint===fp))));
+      setSelected(current=>{
+        const next={...current};
+        for(const row of value.items){
+          if(!current[row.document_id])continue;
+          if(!reviewable(row)||current[row.document_id].fingerprint!==row.fingerprint)delete next[row.document_id];
+          else next[row.document_id]=row;
+        }
+        return next;
+      });
     }catch(e){if(!cancelled){setLoading(false);setError(e instanceof Error?e.message:"Could not load the queue");}}};
     void poll();const timer=setInterval(poll,5000);return()=>{cancelled=true;clearInterval(timer);};
   },[client,offset,filter]);
@@ -89,7 +103,7 @@ export default function AccountingReviewPage(){
   }
   async function approve(){if(!attested)return;setBusy(true);setError("");try{
     const result=await api.post<{results:{status:string;message?:string}[]}>(`/api/v1/accounting-review/${client}/approve`,{
-      reviewed:true,items:Object.entries(selected).map(([document_id,fingerprint])=>({document_id,fingerprint}))});
+      reviewed:true,items:batch.map(({document_id,fingerprint})=>({document_id,fingerprint}))});
     const blocked=result.results.filter(r=>r.status==="needs_attention");
     setMessage(`${result.results.length-blocked.length} approved and queued. ${blocked.length} need attention.`);
     if(blocked.length)setError(blocked.map(r=>r.message).join("\n"));
@@ -124,7 +138,7 @@ export default function AccountingReviewPage(){
   return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
     <main className={styles.page}>
       <div className={styles.toolbar}>
-        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setClient(e.target.value);setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setSelected({});setAttested(false);setClient(e.target.value);setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
         <button style={primary} disabled={!client||busy} onClick={()=>input.current?.click()}>Upload a batch</button>
         <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>
@@ -146,6 +160,13 @@ export default function AccountingReviewPage(){
           </div>
           <p className={styles.queueCount}>Showing documents {queue.total?offset+1:0}–{Math.min(offset+50,queue.total)} of {queue.total} in this category.</p>
           {loading?<p role="status" className={styles.empty}>Loading company documents…</p>:visible.length===0&&<p className={styles.empty}>No documents in this category.</p>}
+          {canApprove&&visible.some(reviewable)&&<div className={styles.filters}>
+            <button style={button} disabled={busy||new Set([...Object.keys(selected),...visible.filter(reviewable).map(r=>r.document_id)]).size>50}
+              onClick={()=>{setAttested(false);setSelected(old=>({...old,...Object.fromEntries(visible.filter(reviewable).map(r=>[r.document_id,r]))}));}}>
+              Select eligible entries on this page
+            </button>
+            <small>Up to 50 entries per batch. Purchases post first. Sales wait for verified stock.</small>
+          </div>}
           {monthGroups.map(([month,rows])=>{
             const expanded=!collapsedMonths[month];
             const counts=rows.reduce<Record<string,number>>((summary,row)=>{
@@ -170,12 +191,12 @@ export default function AccountingReviewPage(){
                   return <li key={row.document_id} className={styles.documentRow} data-active={active===row.document_id}>
                     <div className={styles.rowMain}>
                       {canApprove&&row.voucher&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox"
-                        disabled={row.state!=="ready_for_review"||busy} checked={!!selected[row.document_id]}
+                        disabled={!reviewable(row)||busy||(batch.length>=50&&!selected[row.document_id])} checked={!!selected[row.document_id]}
                         onChange={e=>{
                           const checked=e.target.checked;
                           setSelected(old=>{
                             const next={...old};
-                            if(checked&&row.fingerprint)next[row.document_id]=row.fingerprint;
+                            if(checked&&row.fingerprint)next[row.document_id]=row;
                             else delete next[row.document_id];
                             return next;
                           });
@@ -210,13 +231,24 @@ export default function AccountingReviewPage(){
             </section>;
           })}
           <div style={{display:"flex",gap:8,marginTop:16}}><button style={button} disabled={offset===0||busy} onClick={()=>setOffset(Math.max(0,offset-50))}>Previous</button><button style={button} disabled={offset+50>=queue.total||busy} onClick={()=>setOffset(offset+50)}>Next</button></div>
-          {canApprove&&<div style={{marginTop:20,borderTop:"1px solid #e2e8f0",paddingTop:16}}><label><input type="checkbox" checked={attested} disabled={!Object.keys(selected).length||busy} onChange={e=>setAttested(e.target.checked)}/> I reviewed the source documents and proposed accounting for the selected entries.</label><p><button style={primary} disabled={!attested||!Object.keys(selected).length||busy} onClick={()=>void approve()}>Approve & queue {Object.keys(selected).length} reviewed entries</button></p><small>Posting runs in the background. Changed proposals require a fresh review.</small></div>}
+          {canApprove&&<div style={{marginTop:20,borderTop:"1px solid #e2e8f0",paddingTop:16}}>
+            {batch.length>0&&<>
+              <details><summary>{batch.length} selected across all pages and filters</summary>
+                <ul>{batch.map(r=><li key={r.document_id}>{r.file_name} · {r.voucher?.currency} {r.voucher?.amount}</li>)}</ul>
+              </details>
+              <button style={button} disabled={busy} onClick={()=>{setSelected({});setAttested(false);}}>Clear selection</button>
+            </>}
+            {missingReceipts.size>0&&<p role="status">Select the {missingReceipts.size} missing purchase invoice(s) listed on the sales, or refresh checks if already posted.</p>}
+            <p><label><input type="checkbox" checked={attested} disabled={!batch.length||busy||missingReceipts.size>0} onChange={e=>setAttested(e.target.checked)}/> I reviewed the source documents and proposed accounting for the selected entries.</label></p>
+            <p><button style={primary} disabled={!attested||!batch.length||busy||missingReceipts.size>0} onClick={()=>void approve()}>Approve & queue {batch.length} reviewed entries</button></p>
+            <small>Approval authorizes automatic posting after stock verification. Changed proposals require a fresh review.</small>
+          </div>}
         </div>
       </section>
         <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" className={styles.panel}>
           {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 className={styles.detailTitle}>{item.file_name}</h2>
             <div className={styles.detailLinks}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
-            {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{item.state==="ready_for_review"&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}
+            {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{reviewable(item)&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}
             <div className={styles.comparison}><div>
             {preview&&(previewType==="pdf"?<iframe title="Source document preview" src={preview} style={{width:"100%",height:420,border:"1px solid #e2e8f0"}}/>:["png","jpg","jpeg","webp"].includes(previewType)?<img alt="Source document" src={preview} style={{maxWidth:"100%",maxHeight:500,objectFit:"contain"}}/>:<a href={preview} target="_blank" rel="noreferrer">Open source file</a>)}
             {item.state==='needs_attention'&&item.issues.some(i=>i.message.startsWith('The extracted document needs a field review'))&&<p><button style={button} disabled={busy||!preview} onClick={()=>void confirmFields(item)}>I checked the source fields, company and counterparty</button></p>}
