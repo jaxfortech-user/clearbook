@@ -160,6 +160,8 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
     result = []
     for number_key in ordered_keys:
         row, data, _ = by_number[number_key][0]
+        if data.get("location_review"):
+            return [], False, f"{_note_number(data)}: {data['location_review']}"
         note = _source_note(data)
         if not note or not note.get("date"):
             return [], False, f"{note_label.title()} {_note_number(data)} is missing its date. Correct its extraction before allocating stock."

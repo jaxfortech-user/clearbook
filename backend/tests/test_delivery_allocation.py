@@ -121,6 +121,14 @@ class DeliveryAllocationTests(unittest.TestCase):
         self.assertEqual(notes, [])
         self.assertIn("total 99", message)
 
+    def test_conflicting_printed_dispatch_location_requires_review(self):
+        self.invoice_data["delivery_notes"] = []
+        note = source_note("DN-1", "2026-05-01", 100, 60)
+        note.extracted_data["source_text"] = "Dispatched from East. Sales invoice INV-1."
+        notes, ready, reason = self.allocate([note])
+        self.assertFalse(ready)
+        self.assertIn("Conflicting stock locations", reason)
+
     def test_missing_stock_location_is_left_for_live_company_review(self):
         rows = [source_note("DN-A","2026-05-06",40,20,godown=None,batch=None),
                 source_note("DN-B","2026-05-12",35,20),source_note("DN-C","2026-05-19",25,20)]

@@ -12,8 +12,11 @@ def _description_keys(value):
     return {_label_key(part) for part in [text, *re.split(r"\s*(?:/|\\\\|\||\n|\r|;)\s*", text)] if _label_key(part)}
 
 
-def _row_location_pairs(source, line_items):
-    """Read explicit Godown / batch pairs printed after a goods row."""
+_DISCLAIMER = re.compile(r"\bnot for (?:filing|commercial use)\b", re.I)
+
+
+def _row_location_pairs(source, line_items, goods_keys):
+    """Only read the location column of a labelled goods table."""
     lines = source.splitlines()
     item_keys = [_description_keys(item.get("description")) for item in line_items if isinstance(item, dict)]
     result = {}
@@ -28,18 +31,50 @@ def _row_location_pairs(source, line_items):
             return {}
         start = matches[0]
         used.add(start)
-        for candidate in lines[start + 1:start + 5]:
-            pair = re.fullmatch(r"\s*([^/]+?)\s*/\s*([^/]+?)\s*", candidate)
-            if pair:
-                result[id(item)] = (pair.group(1).strip(), pair.group(2).strip())
-                break
+        if start + 3 >= len(lines):
+            continue
+        quantity, unit, candidate = lines[start + 1:start + 4]
+        if not re.fullmatch(r"[\d,.]+", quantity.strip()) or not unit.strip():
+            continue
+        if _description_keys(candidate) & goods_keys or _DISCLAIMER.search(candidate):
+            continue
+        pair = re.fullmatch(r"\s*([^/]+?)\s*/\s*([^/]+?)\s*", candidate)
+        if pair:
+            result[id(item)] = (pair.group(1).strip(), pair.group(2).strip())
     return result
+
+
+def _recover_note_location(result, source, line_items, kind):
+    """Recover explicit dispatch/receipt locations and undo proven legacy footer pairs."""
+    pattern = (r"^Dispatched from ([^./\r\n]+)\.\s+Sales invoice\b" if kind == "delivery_note"
+               else r"^Received in full against [^.\r\n]+\. Supplier invoice [^.\r\n]+\. ([^./\r\n]+)\.\s*$")
+    locations = {s.strip() for s in re.findall(pattern, source, re.I | re.M) if s.strip()}
+    header = str(result.get("godown") or "").strip()
+    if len(locations) > 1 or (locations and header and header.casefold() != next(iter(locations)).casefold()):
+        result["location_review"] = "Conflicting stock locations on the supporting note. Review the source godown."
+        return
+    if locations and not header:
+        result["godown"] = next(iter(locations))
+
+    # The previous four-line lookahead could overwrite the last product with
+    # a slash-separated disclaimer. Require both stored values and the actual
+    # disclaimer in the original PDF. Never clear a location on name alone.
+    footers = {tuple(part.strip() for part in line.split("/"))
+               for line in source.splitlines() if line.count("/") == 1
+               and _DISCLAIMER.search(line)}
+    for item in line_items:
+        if (str(item.get("godown")), str(item.get("batch"))) in footers:
+            item.pop("godown", None)
+            item.pop("batch", None)
 
 
 def normalize_logistics_locations(data: dict) -> dict:
     result = copy.deepcopy(data)
     kind = str(result.get("document_type") or "").strip().lower().replace(" ", "_")
     if kind not in ("receipt_note", "grn", "delivery_note"):
+        return result
+    result.pop("location_review", None)
+    if "line_items" in (result.get("corrected_fields") or []):
         return result
 
     # Read only a labelled, unambiguous document-wide pair. Do not infer a
@@ -77,7 +112,9 @@ def normalize_logistics_locations(data: dict) -> dict:
             result["batch"] = batch
             result["logistics_defaults_source"] = {"label": "Godown / batch", "value": rows[0].strip()}
 
-    row_pairs = _row_location_pairs(source, line_items)
+    if not rows and not table_rows:
+        _recover_note_location(result, source, line_items, kind)
+    row_pairs = _row_location_pairs(source, line_items, goods_keys) if table_rows else {}
     for item in line_items:
         if not isinstance(item, dict):
             continue
