@@ -14,6 +14,25 @@ def ledger(name, group="Indirect Expenses"):
 
 
 class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_nonstock_job_needs_exact_live_account_and_group(self):
+        for name, group in (("Office Equipment", "Fixed Assets"), ("Warehouse Rent", "Indirect Expenses"),
+                            ("Advertising Expense", "Indirect Expenses")):
+            nodes = [ledger(name, "Sundry Debtors")]
+            data, client, gateway, db = self.fixtures(nodes)
+            data.update(invoice_subtype="item_invoice", line_items=[dict(description=name, unit="Job", quantity=1)])
+            with patch("app.services.expense_selection.TallyGateway", return_value=gateway):
+                with self.assertRaises(HTTPException):
+                    await select_service_expense(db, client, data)
+                nodes[:] = [ledger(name, group)]
+                chosen = await select_service_expense(db, client, data)
+                voucher = suggest_voucher_entries(chosen, own_company="Own Company")
+                self.assertEqual(voucher["entries"][0]["ledger_name"], name)
+                self.assertEqual(voucher["invoice_subtype"], "accounting_invoice")
+                self.assertFalse(voucher["stock_items"])
+                data["line_items"][0]["unit"] = "Pcs"
+                self.assertIs(await select_service_expense(db, client, data), data)
+                db.flush.assert_not_awaited()
+
     def fixtures(self, nodes=None):
         data = dict(document_type="purchase_invoice", invoice_subtype="accounting_invoice",
                     vendor_name="Bayline Logistics LLC", buyer_name="Own Company", total_amount=630,

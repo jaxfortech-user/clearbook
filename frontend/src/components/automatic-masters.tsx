@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { MasterImport } from "./master-import";
 
@@ -82,10 +82,31 @@ export function AutomaticMasters(props: Props) {
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [request, load, running, discovering, busy, hasPlan]);
-  const parties = plan?.parties.filter(p => p.selected).map(p => p.data) ?? [];
-  const items = plan?.items.filter(i => i.selected).map(({ name, unit, decimal_places, parent_group, batchwise }) =>
-    ({ name, unit, decimal_places, parent_group, batchwise })) ?? [];
-  const ledgers = plan?.ledgers.filter(r => r.selected) ?? [];
+  const selection = useMemo(() => {
+    const parties = plan?.parties.filter(p => p.selected).map(p => p.data) ?? [];
+    const items = plan?.items.filter(i => i.selected).map(({ name, unit, decimal_places, parent_group, batchwise }) =>
+      ({ name, unit, decimal_places, parent_group, batchwise })) ?? [];
+    const ledgers = plan?.ledgers.filter(r => r.selected) ?? [];
+    return { parties, items, ledgers, body: { unified: true, generation_key: plan?.generation_key,
+      parties, items, ledger_csv: ledgers.length ? chart(ledgers) : null } };
+  }, [plan]);
+  const { parties, items, ledgers } = selection;
+  const count = parties.length + items.length + ledgers.length;
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!count || running || discovering || busy || preview || error) return;
+    let cancelled = false;
+    // Preview never includes a review key. Only an explicit approval can queue work.
+    const timer = setTimeout(async () => {
+      try {
+        const result = await request("/generated-import", selection.body) as Preview;
+        if (!cancelled) setPreview(result);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Could not check the selection.");
+      }
+    }, 750);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [selection, request, count, running, discovering, busy, preview, error, retry]);
 
   function edit(fields: Partial<Proposal>) {
     if (plan) setPlan({ ...plan, ...fields });
@@ -109,11 +130,9 @@ export function AutomaticMasters(props: Props) {
   }
 
   function submit() {
-    if (!plan) return;
+    if (!plan || !preview?.review_key || busy || running || discovering) return;
     void run(async () => {
-      const result = await request("/generated-import", { unified: true, generation_key: plan.generation_key,
-        parties, items, ledger_csv: ledgers.length ? chart(ledgers) : null, review_key: preview?.review_key });
-      if (!preview) { setPreview(result as Preview); return; }
+      const result = await request("/generated-import", { ...selection.body, review_key: preview.review_key });
       setStatus({ ...status, master_setup: result as Work });
       setPreview(undefined);
       setPlan(undefined);
@@ -127,7 +146,7 @@ export function AutomaticMasters(props: Props) {
     <p>Compare Tally with extracted invoices, saved parties, bank statements and pending stock entries for this client. Generation makes no changes. New accounts start at zero.</p>
     {message && <p role="status">{message}</p>}
     {pollError && <p role="alert">{pollError}</p>}
-    {discovery && <p>Document discovery · {discovery.state.replaceAll("_", " ")} · {discovery.message}</p>}
+    {discovery && !plan && <p>Document discovery · {discovery.state.replaceAll("_", " ")} · {discovery.message}</p>}
     {setup && <div role={setup.state === "needs_attention" ? "alert" : "status"}>
       <strong>Approved setup · {setup.state.replaceAll("_", " ")}</strong> {setup.message}
       {running && <p>Background verification continues if you close this page.</p>}
@@ -144,7 +163,8 @@ export function AutomaticMasters(props: Props) {
         <summary>Check {plan.warnings.length} exceptions</summary>
         <ul className="max-h-40 list-disc overflow-auto pl-5">{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul>
       </details>}
-      <p>Select parties, inventory and ledgers for one approval. Scores out of 100 reflect extraction quality and matching rules. Check low scores and confirm starter accounts.</p>
+      <p>Suggested selections are checked automatically. Review the exceptions and adjust any selection before approval. Unchecked masters will be skipped.</p>
+      <p role="status"><strong>{parties.length} parties · {items.length} stock items · {ledgers.length} ledgers selected</strong></p>
       <fieldset disabled={busy}>
         <legend>Customers and suppliers · {parties.length} of {plan.parties.length} selected</legend>
         {!plan.parties.length && <p>Save parties or extract invoices with a confirmed customer or supplier side to generate party details.</p>}
@@ -155,14 +175,14 @@ export function AutomaticMasters(props: Props) {
               onChange={e => change({ selected: e.target.checked })} />
               {p.data.name} · {p.data.kind} · {p.conflict ? "Conflict" : p.existing ? "In Tally" : "New"} · {p.confidence}/100 · {p.data.trn || "No TRN"}</label>
             <div className="ml-6 text-xs">{p.sources.join(", ") || p.source}{p.missing.length > 0 && " · Check " + p.missing.join(", ")}</div>
-            {p.selected && !p.saved && <div className="mt-2 grid gap-2 sm:grid-cols-3">
+            {p.selected && !p.saved && <details open={p.missing.length > 0}><summary>Edit party details</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
               {(["address", "city", "country", "email", "phone"] as const).map(field => <label key={field}>{field}
                 <input value={p.data[field] ?? ""} onChange={e => change({ data: { ...p.data, [field]: e.target.value || (field === "email" || field === "phone" ? null : "") } })} />
               </label>)}
               <label>Credit days<input type="number" min={0} max={3650} value={p.data.credit_days}
                 onChange={e => change({ data: { ...p.data, credit_days: Number(e.target.value) } })} /></label>
               <span>TRN · {p.data.trn || "Not identified"}</span>
-            </div>}
+            </div></details>}
           </div>;
         })}</div>
       </fieldset>
@@ -176,12 +196,12 @@ export function AutomaticMasters(props: Props) {
               onChange={e => change({ selected: e.target.checked })} />
               {item.name} · {item.unit} · {item.parent_group} · {item.confidence}/100 · {item.reason}</label>
             <div className="ml-6 text-xs">{item.sources?.join(", ") || item.source}</div>
-            {item.selected && !item.existing && <div className="mt-2 grid gap-2 sm:grid-cols-3">
+            {item.selected && !item.existing && <details><summary>Edit inventory settings</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
               <label>Stock group<input value={item.parent_group} onChange={e => change({ parent_group: e.target.value })} /></label>
               <label>Unit decimals<input type="number" min={0} max={6} value={item.decimal_places}
                 onChange={e => change({ decimal_places: Number(e.target.value) })} /></label>
               <label><input type="checkbox" checked={item.batchwise} onChange={e => change({ batchwise: e.target.checked })} />Track batches</label>
-            </div>}
+            </div></details>}
           </div>;
         })}</div>
       </fieldset>
@@ -219,8 +239,10 @@ export function AutomaticMasters(props: Props) {
         <p>Approval creates missing masters and verifies them in Tally. Eligible documents return to voucher preparation. Posting requires separate approval.</p>
       </section>}
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button type="button" disabled={busy || running || !(parties.length + items.length + ledgers.length)} onClick={submit}>
-          {preview ? "Approve and verify selected masters" : "Review selected masters"}</Button>
+        {preview ? <Button type="button" disabled={busy || running || discovering || !count} onClick={submit}>
+          Approve and verify selected masters</Button> :
+          error ? <Button type="button" disabled={busy || !count} onClick={() => { setError(""); setRetry(v => v + 1); }}>Retry preview</Button> :
+          <span role="status">{!count ? "Select masters to preview." : discovering ? "Waiting for discovery…" : "Checking selected masters against Tally…"}</span>}
         <Button type="button" variant="outline" disabled={busy} onClick={() => { setPlan(undefined); setPreview(undefined); setError(""); }}>Discard suggestions</Button>
       </div>
     </>}

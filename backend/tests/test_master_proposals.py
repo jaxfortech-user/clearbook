@@ -112,6 +112,66 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         b.extracted_data["source_evidence_review"] = "Missing pages"
         self.assertFalse(self.propose(documents=[b])["parties"])
 
+    def test_preselect_supported_masters_and_ignore_pending_score(self):
+        doc = self.invoice("pieces")
+        doc.confidence_score = .95
+        data = doc.extracted_data
+        data.update(buyer_address="Shop 4", buyer_city="Dubai", buyer_country="UAE",
+                    vat_amount=5, vat_rate=5)
+        data["source_text"] += "\nTerms: 30 days."
+        data["line_items"][0]["description"] = "Corrugated carton small"
+        pending = [dict(name="Corrugated carton small", unit="Pcs", status="missing")]
+        result = self.propose(documents=[doc], pending=pending)
+        self.assertTrue(result["parties"][0]["selected"])
+        self.assertEqual(result["parties"][0]["data"]["credit_days"], 30)
+        self.assertTrue(result["items"][0]["selected"])
+        self.assertEqual(result["items"][0]["confidence"], 90)
+        self.assertEqual({r["name"] for r in result["ledgers"] if r["selected"]},
+                         {"Cash", "Sales Account", "Output VAT 5%"})
+        self.assertTrue(any("Bank account pending" in w for w in result["warnings"]))
+        self.assertFalse(self.propose(pending=pending)["items"][0]["selected"])
+        doc.confidence_score = .70
+        result = self.propose(documents=[doc])
+        self.assertFalse(result["parties"][0]["selected"])
+        self.assertFalse(result["items"][0]["selected"])
+        self.assertEqual([r["name"] for r in result["ledgers"] if r["selected"]], ["Cash"])
+
+    def test_conflicting_terms_and_unknown_or_batch_units_are_not_selected(self):
+        docs = [self.invoice() for _ in range(2)]
+        for index, doc in enumerate(docs):
+            doc.confidence_score = 98
+            doc.extracted_data["source_text"] += f"\nTerms: {30 + index} days"
+            doc.extracted_data.update(buyer_address="Shop 4", buyer_city="Dubai", buyer_country="UAE",
+                line_items=[dict(description="Mailer", unit="Job", quantity=1),
+                            dict(description="Gift box", unit="Pcs", quantity=2, batch="A"),
+                            dict(description="Carton", unit="Pcs", quantity="0")])
+        result = self.propose(documents=docs)
+        self.assertFalse(result["parties"][0]["selected"])
+        self.assertTrue(any("payment terms" in w for w in result["warnings"]))
+        self.assertFalse(any(i["selected"] for i in result["items"]))
+
+    def test_nonstock_equipment_and_one_freight_ledger(self):
+        docs = [self.invoice() for _ in range(2)]
+        for doc, label in zip(docs, ["Office Equipment", "Delivery Expense"]):
+            doc.confidence_score = .96
+            doc.declared_side = "supplier_invoice"
+            doc.extracted_data.update(source_text="Supplier LLC\nTRN: 100000000000002\nBill to: Example\nTRN: 100000000000001",
+                expense_type="goods" if label == "Office Equipment" else "service",
+                line_items=[dict(description=label, unit="Job", quantity=1)])
+        name = "Freight & Delivery Expenses"
+        result = self.propose(documents=docs, pending=[dict(name="Office Equipment", unit="Job", status="missing")],
+                              saved={name.lower(): NS(tally_name=name, group="Indirect Expenses")})
+        self.assertFalse(result["items"])
+        ledgers = {r["name"]: r for r in result["ledgers"]}
+        self.assertTrue(ledgers["Office Equipment"]["selected"])
+        self.assertEqual(ledgers["Office Equipment"]["group"], "Fixed Assets")
+        self.assertTrue(ledgers[name]["selected"])
+        self.assertNotIn("Delivery Expense", ledgers)
+        self.nodes["delivery expense"] = ET.fromstring('<LEDGER NAME="Delivery Expense"><PARENT>Indirect Expenses</PARENT></LEDGER>')
+        result = self.propose(documents=docs)
+        self.assertTrue(any("equivalent ledgers" in w for w in result["warnings"]))
+        self.assertFalse(any(r["selected"] for r in result["ledgers"] if r["name"] in (name, "Delivery Expense")))
+
     def test_expense_and_bank_evidence_never_uses_supplier_bank(self):
         invoice = self.invoice()
         invoice.declared_side = "supplier_invoice"

@@ -1,0 +1,81 @@
+// Run after npm run build. All API responses are local fixtures.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { setTimeout: pause } = require("node:timers/promises");
+
+async function test() {
+  const origin = "http://127.0.0.1:3117";
+  const server = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "start",
+    "--hostname", "127.0.0.1", "--port", "3117"], { windowsHide: true, stdio: "ignore" });
+  let browser;
+  try {
+    for (let i = 0; i < 100; i++) {
+      assert.equal(server.exitCode, null, "Could not start test server");
+      if (await fetch(origin).then(r => r.ok, () => false)) break;
+      await pause(100);
+    }
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext();
+    await context.addCookies([{ name: "clearbook_token", value: "test", url: origin }]);
+    await context.addInitScript(() => {
+      localStorage.setItem("clearbook_token", "test");
+      localStorage.setItem("clearbook_user", JSON.stringify({ user_id: "test", email: "ca@example.test", role: "ca_admin", full_name: "Test CA" }));
+    });
+    const client = { id: "sample", name: "Example", tally_company: "Example", status: "active" };
+    const party = { name: "Shop", kind: "customer", credit_days: 30, maintain_billwise: true };
+    const previews = [], approvals = [];
+    await context.route("**/*", route => {
+      const req = route.request(), url = new URL(req.url()), path = url.pathname;
+      if (!path.startsWith("/api/v1/")) return url.origin === origin ? route.continue() : route.abort();
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*",
+        "access-control-allow-methods": "GET,POST,OPTIONS" };
+      if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      let json = [];
+      if (path.endsWith("/tally-queue")) json = { count: 0, clients: [], stale: false };
+      if (path.endsWith("/clients/sample")) json = client;
+      if (path.endsWith("/tally-setup")) json = { configured: true, setup: { checked_at: new Date().toISOString() } };
+      if (path.endsWith("/automation")) json = { master_discovery: { state: "done", updated: "1" } };
+      if (path.endsWith("/generate-masters")) json = {
+        company: "Example", generation_key: "original", documents: 1, warnings: ["Bank pending"],
+        parties: [{ data: party, selected: true, missing: [], sources: ["Invoice"], confidence: 95 }],
+        items: [{ name: "Mailer", unit: "Pack", parent_group: "Packaging", selected: true, confidence: 90 }],
+        ledgers: [{ name: "Cash", selected: true, group: "Cash-in-Hand", action: "Verify" }]
+      };
+      if (path.endsWith("/generated-import")) {
+        const body = req.postDataJSON();
+        if (body.review_key) {
+          approvals.push(body);
+          json = { state: "queued" };
+        } else {
+          previews.push(body);
+          json = { review_key: "preview-" + previews.length, masters: { company: "Example", groups: [],
+            units: [], rows: body.parties, items: body.items, existing_items: [], existing_parties: [] } };
+        }
+      }
+      return route.fulfill({ headers, json });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", e => console.error(e.stack));
+    await page.goto(origin + "/clients/sample?tab=tally");
+    const approve = page.getByRole("button", { name: "Approve and verify selected masters" });
+    await approve.waitFor();
+    assert.deepEqual(previews[0].parties, [party]);
+    assert.equal(previews[0].items.length, 1);
+    assert.match(previews[0].ledger_csv, /Cash-in-Hand/);
+    await page.getByRole("checkbox", { name: /Mailer/ }).uncheck();
+    assert.equal(await approve.count(), 0);
+    await approve.waitFor();
+    assert.equal(approvals.length, 0);
+    await Promise.all([page.waitForResponse("**/tally-setup/generated-import"), approve.click()]);
+    assert.deepEqual(approvals, [{ ...previews[1], review_key: "preview-2" }]);
+    assert.deepEqual(approvals[0].items, []);
+    console.log("Automatic selection, preview invalidation and explicit approval passed");
+  } finally {
+    server.kill();
+    await browser?.close();
+  }
+}
+
+test().catch(e => { console.error(e); process.exitCode = 1; });

@@ -12,6 +12,23 @@ SERVICE_ACCOUNTS = {
     "courier": ("Courier Charges", "Direct Expenses"),
 }
 
+# Only explicit non-stock lines qualify. A seller of office equipment may
+# also buy the same goods for resale, so a product name alone is insufficient.
+NONSTOCK_ACCOUNTS = {
+    "office equipment": ("Office Equipment", "Fixed Assets"),
+    "warehouse rent": ("Warehouse Rent", "Indirect Expenses"),
+    "advertising expense": ("Advertising Expense", "Indirect Expenses"),
+}
+
+
+def nonstock_account(line):
+    if not isinstance(line, dict) or line.get("batch"):
+        return None
+    units = {inventory_key(line.get(field)) for field in ("unit", "per")} - {""}
+    if not units or not units <= {"job", "jobs", "service", "services"}:
+        return None
+    return NONSTOCK_ACCOUNTS.get(inventory_key(line.get("description")))
+
 def expense_groups_compatible(name, saved_group, live_group):
     """An existing company's expense classification wins over setup defaults."""
     expense_groups = {"direct expenses", "indirect expenses"}
@@ -50,8 +67,10 @@ def service_category(data):
 async def select_service_expense(db, client, data):
     if data.get("document_type") != "purchase_invoice" or data.get("default_expense_ledger"):
         return data
+    accounts = {nonstock_account(line) for line in data.get("line_items") or []}
+    exact = next(iter(accounts)) if len(accounts) == 1 else None
     category = service_category(data)
-    if not category:
+    if not category and not exact:
         return data
     result = {**data, "expense_type": "service"}
     if not client or not client.tally_company or not (client.tally_setup or {}).get("company_guid"):
@@ -63,6 +82,11 @@ async def select_service_expense(db, client, data):
     nodes = await gateway.collection("ServiceExpenseAccounts", "Ledger", ["Name", "Parent"])
     candidates = [(txt(node, "NAME") or node.get("NAME", ""), txt(node, "PARENT"))
                   for node in nodes]
+    if exact:
+        matches = [pair for pair in candidates if inventory_key(pair[0]) == inventory_key(exact[0])]
+        if matches != [exact]:
+            raise HTTPException(422, f"Confirm {exact[0]} under {exact[1]} in company master setup.")
+        return {**result, "invoice_subtype": "accounting_invoice", "default_expense_ledger": exact[0]}
     candidates = [(name, group) for name, group in candidates if expense_category(name) == category]
     expense_roots = {"direct expenses", "indirect expenses"}
     parents = {}

@@ -107,14 +107,24 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
         from app.services.master_workflow import queue_batch
         ledger_plan = None
         if body.ledger_csv:
+            from app.services.master_proposals import equivalent_account
             ledger_plan = await chart.review(db, client, user, body.ledger_csv, None, snapshot=(nodes, local))
             allowed = {(row["name"], row["group"]) for row in result["ledgers"] if row["action"] != "Conflict"}
             editable = {row["group"] for row in result["ledgers"]
                         if row["source"] == "Starter suggestion" or row["action"] == "Review"}
             blocked = {inventory_key(row["name"]) for row in result["ledgers"] if row["action"] == "Conflict"}
             party_keys = {inventory_key(p["data"]["name"]) for p in result["parties"]}
+            stock_keys = {inventory_key(i.name) for i in body.items}
+            accounts = {}
             for row in ledger_plan["rows"]:
                 k = inventory_key(row["name"])
+                if k in stock_keys:
+                    raise HTTPException(409, f"Choose either stock or a ledger for {row['name']}.")
+                if row["group"] not in chart.PARTIES:
+                    alias = equivalent_account(row["name"])
+                    if alias in accounts:
+                        raise HTTPException(409, f"Review equivalent accounts: {accounts[alias]} and {row['name']}. Select one.")
+                    accounts[alias] = row["name"]
                 if (k in blocked or (k in party_keys and row["group"] not in chart.PARTIES)
                         or ((row["name"], row["group"]) not in allowed and row["group"] not in editable)
                         or row["action"] == "Conflict"):

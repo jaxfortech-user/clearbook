@@ -14,10 +14,11 @@ from app.models.document import Document
 from app.models.party import Party
 from app.services import ledger_import as chart
 from app.services.company_setup import requirements
-from app.services.expense_selection import SERVICE_ACCOUNTS, service_category
+from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
 UNITS = ("Pcs", "kg", "L", "m", "Roll", "Pack", "Bag", "Box", "Set")
+AUTO_SCORE = 85
 GROUP_HINTS = {
     "Packaging": r"\b(cartons?|mailers?|envelopes?|stretch film|sealing tape|void fill|gift box|fragile labels?|packaging)\b",
     "Plumbing": r"\b(pipes?|elbows?|valves?|couplings?|faucets?|plumbing)\b",
@@ -40,6 +41,25 @@ def quality(doc):
     if score is None:
         return 60
     return round((score * 100 if score <= 1 else score)) if 0 <= score <= 100 else 0
+
+
+def equivalent_account(name):
+    # Keep the original Tally spelling. Only use aliases for duplicate checks.
+    normalized = re.sub(r"[^\w%]+", " ", key(name)).strip() or key(name)
+    return {
+        "delivery expense": "freight delivery expenses",
+        "freight delivery expenses": "freight delivery expenses",
+        "freight and delivery expenses": "freight delivery expenses",
+        "warehouse rent expense": "warehouse rent",
+        "advertising expenses": "advertising expense",
+        "sales account": "sales", "purchase account": "purchases",
+    }.get(normalized, key(name))
+
+
+def invoice_terms(data):
+    return {int(days) for days in re.findall(
+        r"(?im)^\s*(?:payment\s+)?terms\s*:\s*(?:net\s+)?([0-9]{1,4})\s+days?\b",
+        str(data.get("source_text") or ""))}
 
 
 def identity_conflicts(people, nodes, conflicts, warnings):
@@ -87,15 +107,22 @@ PATTERNS = {
 def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     ledgers, people, stock, warnings = {}, {}, {}, []
     blocked = set()
+    terms = defaultdict(set)
     units = {key(u): u for u in catalog["units"]}
     aliases = (client.tally_inventory_mappings or {}).get(catalog["company_guid"], {}).get("stock_items", {})
 
-    def ledger(name, group, source, selected=True):
+    def ledger(name, group, source, selected=True, score=100):
         k = key(name)
+        if source == "Starter suggestion" and any(
+                equivalent_account(r["name"]) == equivalent_account(name) for r in ledgers.values()):
+            return
         if k in ledgers:
             if ledgers[k]["group"] != group:
                 warnings.append(f"{name} has inconsistent groups. Check Ledger Master and Tally.")
                 ledgers[k].update(selected=False, action="Conflict", note="Inconsistent ledger groups")
+            elif (selected and score >= AUTO_SCORE and not ledgers[k]["selected"]
+                  and ledgers[k]["action"] == "Create" and ledgers[k]["name"] == name):
+                ledgers[k].update(selected=True, source=source, confidence=score)
             return
         rate = re.fullmatch(r"(?:Input|Output) VAT (\d{1,2}(?:\.\d{1,2})?)%", name, re.I)
         if group == "Duties & Taxes" and not rate:
@@ -104,9 +131,10 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         row = dict(name=name, group=group, rate=rate[1] if rate else None)
         action, note = chart.compare(row, nodes, saved)
         ledgers[k] = dict(**row, action=action, note=note, source=source,
-                          selected=selected and action != "Conflict")
+                          confidence=score, selected=selected and score >= AUTO_SCORE and action != "Conflict"
+                          and group not in chart.PARTIES)
 
-    def item(name, unit, source, batch=False, quantity=None, score=60):
+    def item(name, unit, source, batch=False, quantity=None, score=None):
         k = key(name)
         alias = aliases.get(k)
         if alias:
@@ -115,14 +143,20 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{source} · Check stock name and unit for {name or 'unnamed line'}.")
             return
         matches = [u for u in units.values() if _unit_equivalent(unit, u)]
-        if len(matches) > 1 and key(unit) not in units and k not in stock:
+        if len(matches) > 1 and key(unit) not in units:
             warnings.append(f"{source} · Ambiguous unit {unit} for {name}. Check Tally units.")
+            blocked.add(k)
+            if k in stock and not stock[k]["existing"]:
+                del stock[k]
             return
         canonical = next((u for u in UNITS if _unit_equivalent(unit, u)), unit.strip())
         unit = units.get(key(unit)) or (matches[0] if matches else canonical)
         try:
             value = Decimal(str(quantity or 0))
             places = max(0, -value.normalize().as_tuple().exponent) if value.is_finite() else 7
+            if score is not None and (not value.is_finite() or value <= 0 or
+                                      not any(_unit_equivalent(unit, u) for u in UNITS)):
+                score = min(score, 60)
         except (InvalidOperation, TypeError):
             places = 7
         precision = catalog["unit_precision"].get(unit)
@@ -134,14 +168,16 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             return
         if k in stock:
             old = stock[k]
-            if not _unit_equivalent(old["unit"], unit) or (batch and not old["batchwise"]):
+            batch_conflict = score is not None and old["batchwise"] != batch and (batch or not old["existing"])
+            if not _unit_equivalent(old["unit"], unit) or batch_conflict:
                 warnings.append(f"{source} · Check conflicting unit or batch tracking for {name}.")
                 blocked.add(k)
                 if not old["existing"]:
                     del stock[k]
             elif not old["existing"]:
                 old["decimal_places"] = max(old["decimal_places"], places)
-                old["confidence"] = min(old["confidence"], score)
+                if score is not None:
+                    old["confidence"] = min(old["confidence"], score)
                 if source not in old["sources"]:
                     old["sources"].append(source)
             return
@@ -152,7 +188,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         group, reason = group_hint(name, catalog)
         stock[k] = dict(name=name.strip(), unit=unit, parent_group=group, reason=reason,
                         decimal_places=catalog["unit_precision"].get(unit, places), batchwise=batch,
-                        existing=False, source=source, sources=[source], confidence=min(score, 65 if group == "Primary" else 90))
+                        existing=False, source=source, sources=[source],
+                        confidence=min(score if score is not None else 60, 65 if group == "Primary" else 90))
 
     for _, n in sorted(nodes.items()):
         name, group = n.get("NAME") or txt(n, "NAME"), txt(n, "PARENT")
@@ -167,9 +204,6 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         stock[key(row["name"])] = dict(name=row["name"], unit=row["unit"], parent_group=row["parent"],
             batchwise=row["batchwise"], decimal_places=catalog["unit_precision"].get(row["unit"]),
             existing=True, source="Tally", confidence=100, reason="Live Tally item")
-    for row in sorted(pending, key=lambda r: (r["name"], r["unit"])):
-        if row["status"] != "matched":
-            item(row["name"], row["unit"], "Pending voucher")
     for party in parties:
         people[key(party.name)] = dict(data={f: getattr(party, f) for f in PartyInput.model_fields},
                                       source="Saved party", saved=True, sources=[], confidence=90)
@@ -189,7 +223,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{doc.file_name} · Resolve extraction exceptions in Accounting Review.")
             continue
         score = quality(doc)
-        if score < 85:
+        if score < AUTO_SCORE:
             warnings.append(f"{doc.file_name} · Low extraction confidence ({score}/100). Check the source.")
         statement = doc.document_type == "bank_statement" or data.get("document_type") == "bank_statement"
         if statement or doc.declared_side in BANK_SIDES:
@@ -202,9 +236,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 else:
                     warnings.append(f"{doc.file_name} · Confirm the bank ledger for {bank}.")
             if doc.declared_side == "bank_charges_voucher":
-                ledger("Bank Charges", "Indirect Expenses", doc.file_name)
+                ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
             if doc.declared_side == "bank_interest_received_voucher":
-                ledger("Bank Interest Received", "Indirect Incomes", doc.file_name)
+                ledger("Bank Interest Received", "Indirect Incomes", doc.file_name, score=score)
         if doc.declared_side == "journal_voucher":
             for line in data.get("journal_entries") or []:
                 if not isinstance(line, dict):
@@ -230,12 +264,14 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             continue
         for field in ("trn", "email", "phone"):
             draft[field] = draft[field] or None
+        if doc.declared_side in {"our_sales_invoice", "supplier_invoice"}:
+            terms[k].update(invoice_terms(data))
         previous = people.get(k)
         if previous:
             old = previous["data"]
             previous["sources"].append(doc.file_name)
             previous["confidence"] = min(previous["confidence"], score)
-            if old["kind"] != draft["kind"] or (old["trn"] and draft["trn"] and old["trn"] != draft["trn"]):
+            if old["kind"] != draft["kind"] or old["trn"] != draft["trn"]:
                 conflicts.add(k)
                 warnings.append(f"{doc.file_name} · Resolve conflicting role or TRN for {draft['name']}.")
                 continue
@@ -252,45 +288,76 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                              document_id=doc.id, source_hash=result["source_hash"])
         supplier = draft["kind"] == "supplier"
         if str(data.get("vat_rate")) in {"5", "5.0", "5.00"}:
-            ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, False)
+            confirmed = bool(re.fullmatch(r"[0-9]{15}", client.trn or "") and
+                             re.fullmatch(r"[0-9]{15}", draft["trn"] or "") and
+                             re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(data.get("vat_amount"))) and
+                             Decimal(str(data["vat_amount"])) > 0)
+            ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, confirmed, score)
         goods = data.get("invoice_subtype") == "item_invoice" and data.get("expense_type") != "service"
-        if goods:
+        lines = [line for line in data.get("line_items") or [] if isinstance(line, dict)]
+        if goods and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
             group = "Purchase Accounts" if supplier else "Sales Accounts"
-            if not any(r["group"] == group for r in ledgers.values()):
-                ledger(STARTERS[group][0], group, doc.file_name)
+            if not any(r["group"] == group and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
+                ledger(STARTERS[group][0], group, doc.file_name, score=score)
         if not goods and draft["kind"] == "supplier":
             category = service_category(data)
             if category:
-                ledger(*SERVICE_ACCOUNTS[category], doc.file_name)
-        for line in data.get("line_items") or []:
-            if not isinstance(line, dict):
-                continue
+                ledger(*SERVICE_ACCOUNTS[category], doc.file_name, score=score)
+        for line in lines:
             label = str(line.get("description") or "").strip()
-            if goods:
+            account = nonstock_account(line) if supplier else None
+            if account:
+                ledger(*account, doc.file_name, score=score)
+            elif goods:
                 item(label, str(line.get("per") or line.get("unit") or ""), doc.file_name,
                      bool(line.get("batch")), line.get("quantity"), score)
             elif draft["kind"] == "supplier":
                 for name, pattern in PATTERNS.items():
                     if re.search(pattern, label, re.I):
                         ledger(name, "Fixed Assets" if name == "Office Equipment" else "Indirect Expenses",
-                               doc.file_name, name != "Office Equipment")
+                               doc.file_name, name != "Office Equipment", score)
+    # Pending vouchers corroborate units but have no extraction confidence.
+    for row in sorted(pending, key=lambda r: (r["name"], r["unit"])):
+        if row["status"] != "matched" and not nonstock_account({"description": row["name"], "unit": row["unit"]}):
+            item(row["name"], row["unit"], "Pending voucher")
     identity_conflicts(people, nodes, conflicts, warnings)
     for k, person in people.items():
         person["existing"] = k in nodes
         person["conflict"] = k in conflicts
         if k in nodes:
             expected = "Sundry Debtors" if person["data"]["kind"] == "customer" else "Sundry Creditors"
-            if txt(nodes[k], "PARENT") != expected:
+            if (txt(nodes[k], "PARENT") != expected or
+                    (nodes[k].get("NAME") or txt(nodes[k], "NAME")) != person["data"]["name"]):
                 person["conflict"] = True
                 warnings.append(f"Check Tally group for {person['data']['name']}.")
         missing = [f for f in ("address", "city", "country", "trn") if not person["data"].get(f)]
+        days = terms[k]
+        if len(days) == 1 and max(days) <= 3650 and not person["saved"]:
+            person["data"]["credit_days"] = next(iter(days))
+        elif days and days != {person["data"]["credit_days"]}:
+            warnings.append(f"{person['data']['name']} · Check inconsistent payment terms.")
+            person["confidence"] = min(person["confidence"], 60)
         person["missing"] = missing
         if missing:
             person["confidence"] = min(person["confidence"], 60)
+        try:
+            PartyInput.model_validate(person["data"])
+        except ValueError:
+            person["confidence"] = 0
+            warnings.append(f"{person['data']['name']} · Check party details and TRN format.")
+        if (k in {key(client.name), key(client.tally_company)} or
+                (client.trn and person["data"]["trn"] == client.trn) or
+                (k in ledgers and ledgers[k]["group"] not in chart.PARTIES)):
+            person["conflict"] = True
+            warnings.append(f"{person['data']['name']} · Check company or ledger identity before setup.")
         if person["conflict"]:
             person["confidence"] = 0
             if k in ledgers:
                 ledgers[k].update(selected=False, action="Conflict", note="Party identity conflict")
+        person["selected"] = bool(person["sources"] and person["confidence"] >= AUTO_SCORE and not person["conflict"])
+        if person["sources"] and not person["selected"] and not person["conflict"]:
+            detail = "Missing " + ", ".join(missing) if missing else "Check identity and source details"
+            warnings.append(f"{person['data']['name']} · {detail}.")
     used = {r["group"] for r in ledgers.values()}
     for group, names in STARTERS.items():
         for name in names:
@@ -301,15 +368,41 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     if "Bank Accounts" not in used:
         ledgers[""] = dict(name="", group="Bank Accounts", source="Enter exact bank ledger name",
                            action="Review", note="No bank account identified", selected=False)
+        warnings.append("Bank account pending. Upload the company statement or confirm the exact ledger name.")
     decimals = defaultdict(int)
     for row in stock.values():
         decimals[row["unit"]] = max(decimals[row["unit"]], row["decimal_places"] or 0)
-    for row in stock.values():
+    for k, row in stock.items():
         if not row["existing"]:
             row["decimal_places"] = decimals[row["unit"]]
+        row["selected"] = (not row["existing"] and k not in blocked and row["confidence"] >= AUTO_SCORE
+                           and not row["batchwise"] and row["parent_group"] != "Primary"
+                           and k not in ledgers)
+        if not row["existing"] and not row["selected"]:
+            warnings.append(f"{row['name']} · Check stock classification, quantity, unit and batch settings.")
+    equivalents = defaultdict(list)
     for row in ledgers.values():
-        row["confidence"] = (0 if row["action"] in ("Conflict", "Review") else 100 if row["action"] == "Verify"
-                             else 40 if row["source"] == "Starter suggestion" else 80)
+        if row["name"] and row["group"] not in chart.PARTIES:
+            equivalents[equivalent_account(row["name"])].append(row)
+        if row["action"] == "Conflict":
+            warnings.append(f"{row['name']} · {row['note']}")
+        if key(row["name"]) in stock:
+            row["selected"] = False
+            warnings.append(f"{row['name']} · Both a ledger and a stock item. Confirm intended use.")
+        if row["source"] == "Starter suggestion":
+            row["confidence"] = 40
+        elif row["action"] in ("Conflict", "Review"):
+            row["confidence"] = 0
+        elif row["source"] == "Client ledger":
+            row["confidence"] = 80
+        elif not row["selected"] and row["action"] == "Create":
+            warnings.append(f"{row['name']} · Confirm this account against the source before selection.")
+    for rows in equivalents.values():
+        if len(rows) > 1:
+            for row in rows:
+                row["selected"] = False
+            warnings.append("Possible equivalent ledgers. Choose one after review: " +
+                            ", ".join(r["name"] for r in rows))
     return dict(company=client.tally_company, company_guid=catalog["company_guid"], client_id=client.id,
                 ledgers=list(ledgers.values()), parties=list(people.values()), items=list(stock.values()),
                 warnings=list(dict.fromkeys(warnings)), documents=len(documents))
