@@ -264,6 +264,13 @@ async def approve_voucher(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    response = await record_voucher_approval(voucher_id, req, db, current_user)
+    await db.commit()
+    return response
+
+
+async def record_voucher_approval(voucher_id, req, db, current_user):
+    """Caller commits the approval together with any dependent posting jobs."""
     if req.post_to_tally:
         raise HTTPException(422, "Approval and Tally posting are separate controlled steps. Approve the voucher first, then post it from the voucher screen.")
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id).with_for_update())
@@ -352,8 +359,6 @@ async def approve_voucher(
                              "prepared_by": v.created_by, "approved_by": approver,
                              "self_approved": self_approved,
                              "approval_mode": "single_ca" if self_approved else "independent"})
-    await db.commit()
-
     return {
         "message": "Voucher approved. Post it to Tally as the separate next step.",
         "voucher_id": v.id,
@@ -990,6 +995,12 @@ async def post_voucher_to_tally(
         recovering_interrupted_attempt = previous_status == "verification_failed"
     elif previous_status not in ("approved", "queued_for_tally"):
         raise HTTPException(400, f"Voucher must be approved before posting. Status: '{previous_status}'")
+
+    if getattr(v, 'purchase_jobs', None) and not repost and not v.tally_linked_posting:
+        from app.services.stock_sequence import purchase_wait_message
+        waiting = await purchase_wait_message(db, v)
+        if waiting:
+            raise HTTPException(409, waiting)
 
     from app.services.invoice_party_setup import ensure_invoice_party
     party_issue = await ensure_invoice_party(db, client_lock, v,

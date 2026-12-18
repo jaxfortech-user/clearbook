@@ -103,8 +103,11 @@ class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
         gateway.collection=AsyncMock(return_value=[ET.fromstring('<STOCKITEM NAME="Pipe"><OPENINGBALANCE>0 Metre</OPENINGBALANCE></STOCKITEM>')])
         gateway._vouchers=AsyncMock(return_value=[])
         gateway.stock=AsyncMock(return_value={"Pipe":"0"})
+        snapshot=[]
         issues=await gateway.availability_issues([{"number":"D1","voucher_type":"Delivery Note","details":{"date":"2026-01-01"},
-            "items":[{"name":"Pipe","godown":"Main Location","batch":"","quantity":"10","per":"Metre"}]}])
+            "items":[{"name":"Pipe","godown":"Main Location","batch":"","quantity":"10","per":"Metre"}]}],stock_snapshot=snapshot)
+        self.assertEqual(snapshot,[dict(day='20260101', key=['Pipe','Main Location','Primary Batch','Metre'],
+                                        quantity='10', available='0')])
         self.assertEqual(issues[0]["code"],"insufficient_stock")
 
     async def test_partial_detail_export_blocks_stock_availability(self):

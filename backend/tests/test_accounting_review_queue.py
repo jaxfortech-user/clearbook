@@ -629,6 +629,108 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             action='post',target_id=self.v.id,request_key='post-test')
         self.session.commit(); return job
 
+    async def stock_batch(self):
+        from app.services.accounting_pipeline import _prepare_review
+        from app.api.v1.accounting_review import BatchApproval
+        scope=dict(tenant_id=self.client.tenant_id,client_id=self.client.id)
+        sale_doc=Document(id='sale',file_name='sale.pdf',s3_key='sale',file_type='pdf',status='voucher_created',
+            document_type='sales_invoice',extracted_data={},uploaded_by=self.user.email,**scope)
+        sale=Voucher(id='outgoing',document_id=sale_doc.id,voucher_date=date(2026,5,22),party_name='Buyer',
+            amount=100,tax_amount=0,currency='AED',status='draft',created_by=self.user.email,**scope)
+        self.session.add_all([sale_doc,sale])
+        for v,kind in [(self.v,'Purchase'),(sale,'Sales')]:
+            purchase=kind=='Purchase'
+            v.voucher_type=kind
+            v.bill_ref=kind+'-1'
+            v.invoice_subtype='item_invoice'
+            v.logistics_mode='linked_notes'
+            v.stock_items=[dict(name='Box',quantity='10',per='Pcs',unit_price='10',amount='100',ledger_name='Goods')]
+            v.ledger_entries=[dict(ledger_name='Goods',amount=100,is_debit=purchase),
+                              dict(ledger_name=v.party_name,amount=100,is_debit=not purchase)]
+            note={'receipt_note_no' if purchase else 'delivery_note_no':kind+'-note',
+                  'date':v.voucher_date.isoformat(),'allocations':[dict(stock_line_index=0,quantity='10',godown='East')]}
+            v.receipt_notes=[note] if purchase else []
+            v.delivery_notes=[] if purchase else [note]
+        await self.db.commit()
+        async def checked(db,doc,v,client,stock_snapshot):
+            if v.voucher_type=='Sales':
+                stock_snapshot.append(dict(day='20260522',key=['Box','East','Primary Batch','Pcs'],quantity='10',available='0'))
+        with patch('app.services.accounting_pipeline.validate_proposal',new=checked):
+            self.review.state='preparing'
+            blocked=await _prepare_review(self.db,sale_doc,sale,self.client,self.user)
+            self.assertEqual(blocked.state,'needs_attention')
+            purchase=await _prepare_review(self.db,self.doc,self.v,self.client,self.user)
+            self.assertEqual(self.session.query(AccountingJob).filter_by(action='prepare').one().target_id,sale_doc.id)
+            self.session.query(AccountingJob).filter_by(action='prepare').one().state='done'
+            waiting=await _prepare_review(self.db,sale_doc,sale,self.client,self.user)
+        self.assertEqual(waiting.state,'awaiting_purchase')
+        self.assertEqual(waiting.issues[0]['purchase_documents'],[self.doc.id])
+        return BatchApproval(reviewed=True,items=[ReviewedItem(document_id=r.document_id,fingerprint=r.fingerprint)
+                                                 for r in (waiting,purchase)])
+
+    async def test_stock_approval_waits_for_verified_receipts_and_replays_safely(self):
+        from app.api.v1.accounting_review import approve_batch
+        body=await self.stock_batch()
+        with patch('app.api.v1.accounting_review.validate_proposal',new=AsyncMock()):
+            result=await approve_batch(self.client.id,body,self.db,self.user)
+            await approve_batch(self.client.id,body,self.db,self.user)
+        self.assertEqual([r['document_id'] for r in result['results']],['source','sale'])
+        self.assertEqual(self.session.query(AccountingJob).filter_by(action='post').count(),2)
+        purchase,delivery=[self.session.get(AccountingJob,r['job_id']) for r in result['results']]
+        self.assertEqual(self.session.get(Voucher,'outgoing').purchase_jobs,[purchase.id])
+        with patch.object(jobs,'AsyncSessionLocal',self.factory),patch(
+            'app.services.accounting_pipeline.validate_proposal',new=AsyncMock()),patch(
+            'app.services.accounting_pipeline.verify_supporting_snapshot',new=AsyncMock()),patch(
+            'app.api.v1.vouchers.post_voucher_to_tally',new=AsyncMock(return_value={'verified':True})) as send:
+            self.assertEqual((await jobs.execute_job(delivery))['state'],'retry')
+            purchase.state='needs_attention'
+            await self.db.commit()
+            await self.assert_http(409,jobs.execute_job(delivery))
+            purchase.state='done'
+            self.v.status='posted_to_tally'
+            await self.db.commit()
+            await self.assert_http(409,jobs.execute_job(delivery))
+            send.assert_not_awaited()
+            self.v.tally_verified_at=datetime.utcnow()
+            self.v.tally_verification={'verified':True,'checks':{'stock_moved_once':True,'all_native_notes_verified':True}}
+            self.v.tally_linked_posting={'verified':True,'company_guid':'other'}
+            await self.db.commit()
+            await self.assert_http(409,jobs.execute_job(delivery))
+            self.v.tally_linked_posting={'verified':True,'company_guid':'guid-a'}
+            purchase.state='cancelled'
+            await self.db.commit()
+            await self.assert_http(409,jobs.execute_job(delivery))
+            purchase.state='done'
+            await self.db.commit()
+            self.assertEqual((await jobs.execute_job(delivery))['state'],'done')
+            send.assert_awaited_once()
+
+    async def test_stock_group_rejects_missing_purchase_and_stale_sale_atomically(self):
+        from app.api.v1.accounting_review import approve_batch
+        body=await self.stock_batch()
+        purchase=body.items.pop()
+        await self.assert_http(409,approve_batch(self.client.id,body,self.db,self.user))
+        body.items.append(purchase)
+        body.items[0].fingerprint='0'*64
+        with patch('app.api.v1.accounting_review.validate_proposal',new=AsyncMock()):
+            await self.assert_http(409,approve_batch(self.client.id,body,self.db,self.user))
+        await self.db.rollback()
+        self.assertEqual(self.session.query(AccountingJob).filter_by(action='post').count(),0)
+        self.assertEqual(self.v.status,'draft')
+
+    async def test_stock_projection_is_cumulative_and_date_location_batch_and_unit_specific(self):
+        from app.services.stock_sequence import purchase_dependencies
+        await self.stock_batch()
+        line=dict(day='20260522',key=['Box','East','Primary Batch','Pcs'],quantity='6',available='1')
+        for change in [dict(day='20260519'),dict(key=['Box','West','Primary Batch','Pcs']),
+                       dict(key=['Box','East','Lot A','Pcs']),dict(key=['Box','East','Primary Batch','Pack'])]:
+            with self.assertRaises(HTTPException):
+                purchase_dependencies([self.v],{'sale':[{**line,**change}]})
+        with self.assertRaises(HTTPException):
+            purchase_dependencies([self.v],{'a':[line],'b':[line]})
+        self.assertEqual(purchase_dependencies([self.v],{'a':[line],'b':[{**line,'quantity':'5'}]}),
+                         {'a':{self.v.id},'b':{self.v.id}})
+
     async def test_offline_posting_waits_without_sending(self):
         self.client.connector_id='offline-connector'; self.session.commit()
         job=await self.post_job()

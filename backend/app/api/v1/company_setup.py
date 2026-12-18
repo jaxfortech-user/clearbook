@@ -234,7 +234,7 @@ async def refresh_setup(client_id: str, db=Depends(get_db), user=Depends(get_cur
         AccountingReview, AccountingReview.document_id == Voucher.document_id).where(
         Voucher.tenant_id == client.tenant_id, Voucher.client_id == client.id,
         AccountingReview.tenant_id == client.tenant_id, AccountingReview.client_id == client.id,
-        AccountingReview.state == 'needs_attention', Voucher.status == 'draft',
+        AccountingReview.state.in_(['needs_attention','awaiting_purchase']), Voucher.status == 'draft',
         Voucher.invoice_subtype == 'item_invoice', Voucher.voucher_type.in_(['Purchase', 'Sales'])
     ).distinct())).scalars().all()
     for doc_id in blocked:

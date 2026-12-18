@@ -161,6 +161,11 @@ async def execute_job(job):
                 return {'state':'done','verified':True}
             if v.status not in ('approved','queued_for_tally','posting_to_tally','verification_failed','posted_to_tally','synced_to_tally'):
                 raise HTTPException(409,'Posting requires an approved, unchanged voucher')
+            if v.status in ('approved','queued_for_tally') and v.purchase_jobs and not v.tally_linked_posting:
+                from app.services.stock_sequence import purchase_wait_message
+                waiting = await purchase_wait_message(db, v)
+                if waiting:
+                    return {'state':'retry','message':waiting,'waiting_for_receipts':True}
             if v.status=='posting_to_tally' and v.tally_post_started_at and v.tally_post_started_at>datetime.utcnow()-timedelta(minutes=5):
                 return {'state':'retry','message':'Waiting for the previous attempt to finish before verifying its result'}
             client=(await db.execute(select(Client).where(Client.id==v.client_id,Client.tenant_id==job.tenant_id))).scalar_one()

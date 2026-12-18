@@ -31,6 +31,7 @@ class Voucher(Base):
     tally_verification: Mapped[dict] = mapped_column(JSON, nullable=True)
     currency: Mapped[str] = mapped_column(String(10), default="AED", nullable=True)
     approved_entries: Mapped[dict] = mapped_column(JSON, nullable=True)
+    purchase_jobs: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     approved_by: Mapped[str] = mapped_column(String(255), nullable=True)
     approved_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[str] = mapped_column(String(255), nullable=True)

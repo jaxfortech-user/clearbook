@@ -41,6 +41,7 @@ class AccountingReview(Base):
     voucher_id: Mapped[str] = mapped_column(String(36),nullable=True)
     state: Mapped[str] = mapped_column(String(32),nullable=False,default='preparing')
     issues: Mapped[list] = mapped_column(JSON,nullable=False,default=list)
+    stock_snapshot: Mapped[list | None] = mapped_column(JSON(none_as_null=True),nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64),nullable=True)
     confirmed_source_hash: Mapped[str] = mapped_column(String(64),nullable=True)
     source_reviewed_by: Mapped[str] = mapped_column(String(255),nullable=True)

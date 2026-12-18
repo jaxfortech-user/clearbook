@@ -431,7 +431,7 @@ class TallyGateway:
                         if value: result[target_name].add(value)
         return {name: sorted(values, key=str.casefold) for name, values in result.items()}
 
-    async def readiness(self, plan, catalog=None, availability=False):
+    async def readiness(self, plan, catalog=None, availability=False, *, stock_snapshot=None):
         catalog = catalog or await self.inventory_masters({i["name"] for n in plan for i in n["items"]})
         issues = []
         def issue(code, message, note=None, item=None):
@@ -464,7 +464,8 @@ class TallyGateway:
                         issue("batch_review", f"Choose a verified batch for {name}", note["number"], name)
         if availability and not issues and any(n["voucher_type"] == "Delivery Note" for n in plan):
             try:
-                issues.extend(await self.availability_issues(plan))
+                issues.extend(await self.availability_issues(plan, stock_snapshot=stock_snapshot)
+                              if stock_snapshot is not None else await self.availability_issues(plan))
             except Exception as exc:
                 issue("stock_unverified", f"Stock availability could not be verified: {exc}")
         return {"ready": not issues, "issues": issues, "company_guid": catalog["company_guid"],
@@ -476,7 +477,7 @@ class TallyGateway:
             raise LinkedPostingError(result["reason"])
         return result["company_guid"]
 
-    async def availability_issues(self, plan):
+    async def availability_issues(self, plan, *, stock_snapshot=None):
         """Reconstruct dated stock by item/location/batch, never use today's stock for backdated sales."""
         wanted = {(i["name"], i["godown"], i.get("batch") or "Primary Batch")
                   for n in plan for i in n["items"]}
@@ -573,6 +574,7 @@ class TallyGateway:
             if reconstructed != num(closing[name]):
                 raise LinkedPostingError(f"Detailed stock history for {name} does not reconcile to Tally closing stock: opening {opening_total} + movements {movement_total} = {reconstructed}, Tally closing {closing[name]}; availability is unverified")
         movements.sort(key=lambda row: row[0])
+        issued = defaultdict(Decimal)
         cursor = 0
         issues = []
         for note in sorted(plan, key=lambda n: (n["details"]["date"], n["number"])):
@@ -585,6 +587,12 @@ class TallyGateway:
                 key = (item["name"], item["godown"], item.get("batch") or "Primary Batch")
                 required = num(item["quantity"])
                 if note["voucher_type"] == "Delivery Note":
+                    if stock_snapshot is not None:
+                        # Exclude simulated deliveries from the live balance so
+                        # several proposals can be checked against it together.
+                        stock_snapshot.append(dict(day=day, key=[*key, item["per"]],
+                            available=str(balances[key] + issued[key]), quantity=str(required)))
+                    issued[key] += required
                     if balances[key] < required:
                         issues.append({"code": "insufficient_stock", "note": note["number"], "item": item["name"],
                             "message": f"{note['number']}: {item['name']} needs {required} {item['per']} at {item['godown']}; verified available {balances[key]}. Import reviewed opening inventory or earlier purchase receipts first"})
@@ -933,6 +941,7 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
     payload_hash = hashlib.sha256(json.dumps({"mapping": MAPPING_VERSION, "company": company, "guid": company_guid,
         "notes": plan, "invoice_xml": expected_invoice}, sort_keys=True).encode()).hexdigest()
     state = await store.load()
+    recovering = bool(state)
     if state and state.get("payload_hash") != payload_hash:
         raise LinkedPostingError("Approved data, mapping or Tally company identity changed. Reconcile the existing linked records before continuing")
     if not state:
@@ -964,6 +973,9 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
                 sent_at = datetime.fromisoformat(step["sent_at"]) if step.get("sent_at") else None
                 if sent_at and now()-sent_at < RECOVERY_COOLDOWN:
                     raise LinkedPostingError("The previous write may still be finishing. Wait five minutes before recovery; do not create another voucher")
+                if recovering and note and note["voucher_type"] == "Delivery Note" and hasattr(gateway, "readiness"):
+                    readiness = await gateway.readiness([note], catalog, availability=True)
+                    if not readiness["ready"]: raise LinkedPostingError(readiness["reason"])
                 before = await gateway.stock(all_items)
                 step.update(state="sending", stock_before=before, sent_at=now().isoformat(), last_error=None)
                 await store.save(state, "linked_write_started", remote_id)

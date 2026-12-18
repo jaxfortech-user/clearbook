@@ -12,13 +12,13 @@ from app.models.document import Document
 from app.models.voucher import Voucher
 from app.models.accounting_work import AccountingReview,AccountingJob
 from app.services.accounting_jobs import enqueue,enqueue_company_preparation
-from app.services.accounting_pipeline import proposal_fingerprint,source_fingerprint,validate_proposal,POSTED
+from app.services.accounting_pipeline import proposal_fingerprint,source_fingerprint,validate_proposal,POSTED,REVIEWABLE
 from app.services.audit_service import log as audit_log
 
 router=APIRouter()
 logger=logging.getLogger(__name__)
 
-QUEUE_STATES={'all','ready_for_review','needs_attention','waiting_for_documents','preparing','posting','posted','supporting_document','unprepared'}
+QUEUE_STATES={'all',*REVIEWABLE,'needs_attention','waiting_for_documents','preparing','posting','posted','supporting_document','unprepared'}
 
 def queue_selection(client):
     latest_voucher=(select(Voucher.id).where(Voucher.document_id==Document.id,
@@ -34,7 +34,7 @@ def queue_selection(client):
     latest_extraction=(select(AccountingJob.state).where(AccountingJob.tenant_id==client.tenant_id,
         AccountingJob.target_id==Document.id,AccountingJob.action=='extract').order_by(
             AccountingJob.created_at.desc(),AccountingJob.id.desc()).limit(1).correlate(Document).scalar_subquery())
-    stale=and_(AccountingReview.state=='ready_for_review',or_(
+    stale=and_(AccountingReview.state.in_(REVIEWABLE),or_(
         Voucher.updated_at>AccountingReview.updated_at,Document.updated_at>AccountingReview.updated_at,
         client.updated_at>AccountingReview.updated_at))
     state=case(
@@ -113,10 +113,14 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         work=[j for j in jobs if j.target_id in (doc.id,v.id if v else None)]
         state=states[doc.id]
         fingerprint=proposal_fingerprint(doc,v,client) if v else None
-        if state=='ready_for_review' and (not review or review.fingerprint!=fingerprint): state='needs_attention'
+        if state in REVIEWABLE and (not review or review.fingerprint!=fingerprint): state='needs_attention'
         issues=list(review.issues or []) if review else []
-        if review and review.state=='ready_for_review' and state=='needs_attention':
+        if review and review.state in REVIEWABLE and state=='needs_attention':
             issues=[{'message':'The proposal changed. Refresh checks and review the latest version.'}]
+        if state=='posting' and v and v.purchase_jobs:
+            post=next((j for j in work if j.action=='post'),None)
+            if post and post.result.get('waiting_for_receipts'):
+                issues=[{'message':post.result['message']}]
         if v and v.status=='verification_failed': issues=[{'message':'The existing Tally posting needs verification. Recovery checks it before any write.'}]
         if state=='needs_attention' and work and work[0].result.get('message'):
             message=work[0].result['message']
@@ -128,8 +132,8 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         items.append({'document_id':doc.id,'file_name':doc.file_name,'document_type':doc.document_type,
             'filing_month':str(v.voucher_date)[:7] if v else str((doc.extracted_data or {}).get('invoice_date') or (doc.extracted_data or {}).get('document_date') or '')[:7] or 'undated',
             'source_fingerprint':source_fingerprint(doc),'confidence':doc.confidence_score,
-            'state':state,'issues':issues,'fingerprint':review.fingerprint if review and state=='ready_for_review' else None,
-            'reviewed':bool(review and state=='ready_for_review' and review.reviewed_fingerprint==fingerprint),
+            'state':state,'issues':issues,'fingerprint':review.fingerprint if review and state in REVIEWABLE else None,
+            'reviewed':bool(review and state in REVIEWABLE and review.reviewed_fingerprint==fingerprint),
             'prepared_at':review.updated_at.isoformat() if review else None,
             'voucher':({'id':v.id,'type':v.voucher_type,'status':v.status,'party':v.party_name,
                 'date':str(v.voucher_date),'amount':str(v.amount),'vat':str(v.tax_amount or 0),'currency':v.currency,
@@ -180,7 +184,7 @@ async def mark_proposal_reviewed(client_id:str,document_id:str,body:ReviewedItem
     if not doc or doc.status=='archived': raise HTTPException(404,'Document not found')
     review=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id,
         AccountingReview.tenant_id==client.tenant_id,AccountingReview.client_id==client.id).with_for_update())).scalar_one_or_none()
-    if not review or not review.voucher_id or review.state!='ready_for_review':
+    if not review or not review.voucher_id or review.state not in REVIEWABLE:
         raise HTTPException(409,'Refresh checks and resolve attention items before marking this proposal reviewed')
     voucher=(await db.execute(select(Voucher).where(Voucher.id==review.voucher_id,
         Voucher.tenant_id==client.tenant_id,Voucher.client_id==client.id).with_for_update())).scalar_one_or_none()
@@ -252,10 +256,11 @@ async def withdraw_approval(client_id:str,voucher_id:str,db=Depends(get_db),user
         or v.tally_sync_at or v.tally_voucher_id or v.tally_post_started_at):
         raise HTTPException(409,'Posting may have started. Verify the existing Tally operation before any correction.')
     previous=v.status; v.status='draft'; v.approved_entries=None; v.approved_by=None; v.approved_at=None
+    v.purchase_jobs=None
     v.updated_at=datetime.utcnow()
     await db.execute(update(AccountingJob).where(AccountingJob.target_id==v.id,
         AccountingJob.tenant_id==client.tenant_id,AccountingJob.action=='post',
-        AccountingJob.state.in_(['queued','retry','running'])).values(state='cancelled',lease_token=None,lease_until=None,
+        AccountingJob.state.in_(['queued','retry','running','needs_attention'])).values(state='cancelled',lease_token=None,lease_until=None,
             result={'message':'Approval withdrawn before financial posting'},updated_at=datetime.utcnow()))
     review=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==v.document_id,
         AccountingReview.tenant_id==client.tenant_id).with_for_update())).scalar_one_or_none()
@@ -266,7 +271,7 @@ async def withdraw_approval(client_id:str,voucher_id:str,db=Depends(get_db),user
     await db.commit()
     return {'message':'Approval withdrawn. The draft can be corrected and reviewed again.'}
 
-async def approve_reviewed_item(db,user,client_id,item):
+async def approve_reviewed_item(db,user,client_id,item,*,sequenced=False,purchase_jobs=None):
     if user.role not in ('ca_admin','super_admin'):
         raise HTTPException(403,'Only an authorised administrator can approve and post')
     client=await company_for(db,user,client_id)
@@ -283,7 +288,8 @@ async def approve_reviewed_item(db,user,client_id,item):
     job=(await db.execute(select(AccountingJob).where(AccountingJob.tenant_id==client.tenant_id,
         AccountingJob.request_key==key))).scalar_one_or_none()
     if job: return {'document_id':doc.id,'status':job.state,'job_id':job.id}
-    if review.state!='ready_for_review' or v.status not in ('draft','pending_approval') or doc.status=='archived':
+    expected='awaiting_purchase' if sequenced and purchase_jobs and review.state=='awaiting_purchase' else 'ready_for_review'
+    if review.state!=expected or v.status not in ('draft','pending_approval') or doc.status=='archived':
         raise HTTPException(409,'This proposal is no longer ready for approval')
     if review.fingerprint!=item.fingerprint or proposal_fingerprint(doc,v,client)!=item.fingerprint:
         raise HTTPException(409,'The proposal changed after review. Prepare and review the latest version.')
@@ -295,7 +301,7 @@ async def approve_reviewed_item(db,user,client_id,item):
     for model,identity in ((Client,client.id),(Document,doc.id),(Voucher,v.id),(AccountingReview,doc.id)):
         pk=model.document_id if model is AccountingReview else model.id
         await db.execute(select(model).where(pk==identity).with_for_update().execution_options(populate_existing=True))
-    if (review.state!='ready_for_review' or v.status not in ('draft','pending_approval')
+    if (review.state!=expected or v.status not in ('draft','pending_approval')
         or doc.status=='archived' or review.fingerprint!=item.fingerprint
         or proposal_fingerprint(doc,v,client)!=item.fingerprint):
         raise HTTPException(409,'The proposal changed during validation. Review the latest version.')
@@ -307,23 +313,76 @@ async def approve_reviewed_item(db,user,client_id,item):
     job=await enqueue(db,tenant_id=client.tenant_id,client_id=client.id,actor_id=user.id,action='post',
                       target_id=v.id,request_key=key)
     job.approved_fingerprint=proposal_fingerprint(doc,v,client,for_posting=True)
-    review.state='posting'; review.updated_at=datetime.utcnow()
+    review.state='posting'; review.updated_at=datetime.utcnow(); review.issues=[]
+    if purchase_jobs:
+        v.purchase_jobs=purchase_jobs
+        job.result={'waiting_for_receipts':True,'message':'Awaiting verified purchase receipts before posting this sale.'}
     await audit_log(db,'voucher',v.id,'reviewed_background_post_requested',client_id=client.id,tenant_id=client.tenant_id,
-                    actor=user.email,details={'fingerprint':item.fingerprint,'job_id':job.id})
+                    actor=user.email,details={'fingerprint':item.fingerprint,'job_id':job.id,'purchase_jobs':purchase_jobs or []})
     # Approval commits the voucher, audit and durable post intent together.
-    await approve_voucher(v.id,VoucherApproveRequest(),db,user)
+    if sequenced:
+        from app.api.v1.vouchers import record_voucher_approval
+        await record_voucher_approval(v.id,VoucherApproveRequest(),db,user)
+        await db.flush()
+    else:
+        await approve_voucher(v.id,VoucherApproveRequest(),db,user)
     return {'document_id':doc.id,'status':'queued','job_id':job.id}
+
+
+async def approve_stock_group(db, user, client, items):
+    """Lock the selected proposals and commit stock intents together, in receipt order."""
+    from app.services.stock_sequence import purchase_dependencies
+    scope = dict(tenant_id=client.tenant_id, client_id=client.id)
+    await db.execute(select(Client).filter_by(id=client.id,tenant_id=client.tenant_id).with_for_update())
+    rows = (await db.execute(select(Voucher, AccountingReview)
+        .join(AccountingReview, AccountingReview.voucher_id==Voucher.id)
+        .join(Document, Document.id==Voucher.document_id)
+        .where(Voucher.tenant_id==client.tenant_id, Voucher.client_id==client.id,
+               AccountingReview.client_id==client.id, AccountingReview.tenant_id==client.tenant_id,
+               AccountingReview.document_id==Document.id, Document.client_id==client.id,
+               Document.tenant_id==client.tenant_id, Document.id.in_(items),
+               Voucher.logistics_mode=='linked_notes', Voucher.voucher_type.in_(['Purchase','Sales']))
+        .order_by(Voucher.voucher_type,Voucher.voucher_date,Voucher.id).with_for_update())).all()
+    if not any(v.voucher_type=='Sales' for v,_ in rows):
+        return []
+    keys = {f'post:{v.id}:{items[v.document_id].fingerprint}':v.document_id for v,_ in rows}
+    prior = (await db.execute(select(AccountingJob).filter_by(**scope,action='post')
+        .where(AccountingJob.request_key.in_(keys)))).scalars().all()
+    if prior:
+        if any(job.state == 'cancelled' for job in prior):
+            raise HTTPException(409,'An approval was withdrawn. Refresh and review the latest proposals.')
+        if len(prior)!=len(rows):
+            raise HTTPException(409,'Part of this stock selection was already submitted. Refresh and review outstanding entries.')
+        return [dict(document_id=keys[j.request_key],status=j.state,job_id=j.id) for j in prior]
+    purchases=[v for v,_ in rows if v.voucher_type=='Purchase']
+    sales={v.id:r.stock_snapshot for v,r in rows if v.voucher_type=='Sales'}
+    dependencies=purchase_dependencies(purchases,sales)
+    jobs={}
+    results=[]
+    for v,review in rows:
+        prerequisites=[jobs[pk] for pk in sorted(dependencies.get(v.id,()))]
+        result=await approve_reviewed_item(db,user,client.id,items[v.document_id],
+            sequenced=True,purchase_jobs=prerequisites)
+        jobs[v.id]=result['job_id']
+        results.append(result)
+    await db.commit()
+    return results
 
 @router.post('/{client_id}/approve',status_code=202)
 async def approve_batch(client_id:str,body:BatchApproval,db=Depends(get_db),user=Depends(get_current_user)):
     if user.role not in ('ca_admin','super_admin'): raise HTTPException(403,'Only an authorised administrator can approve and post')
-    await company_for(db,user,client_id)
+    client=await company_for(db,user,client_id)
     if not body.reviewed: raise HTTPException(422,'Confirm that you reviewed the selected proposals')
     if len({i.document_id for i in body.items})!=len(body.items): raise HTTPException(422,'Select each document only once')
-    results=[]
+    results=await approve_stock_group(db,user,client,{i.document_id:i for i in body.items})
+    handled={r['document_id'] for r in results}
+    # Release any read locks before using separate sessions for independent entries.
+    if not results:
+        await db.commit()
     # Each item is atomic; one blocked document cannot roll back the successful
     # approval of a different document or leave an invisible partial batch.
     for item in body.items:
+        if item.document_id in handled: continue
         async with AsyncSessionLocal() as item_db:
             try: results.append(await approve_reviewed_item(item_db,user,client_id,item))
             except Exception as exc:

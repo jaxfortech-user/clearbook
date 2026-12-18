@@ -152,7 +152,10 @@ def source_kind(data):
         if re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M): return kind
     return str(data.get('document_type') or '').lower().replace(' ','_')
 
-async def set_review(db,doc,state,issues=None,voucher=None,client=None):
+REVIEWABLE = ('ready_for_review', 'awaiting_purchase')
+
+
+async def set_review(db,doc,state,issues=None,voucher=None,client=None,*,stock_snapshot=None):
     row=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id).with_for_update())).scalar_one_or_none()
     if not row:
         row=AccountingReview(document_id=doc.id,tenant_id=doc.tenant_id,client_id=doc.client_id)
@@ -160,11 +163,12 @@ async def set_review(db,doc,state,issues=None,voucher=None,client=None):
     row.state=state; row.issues=issues or []; row.updated_at=datetime.utcnow()
     row.client_id=doc.client_id
     row.voucher_id=voucher.id if voucher else None if state=='supporting_document' else row.voucher_id
-    row.fingerprint=proposal_fingerprint(doc,voucher,client) if state=='ready_for_review' and voucher and client else None
+    row.stock_snapshot=stock_snapshot
+    row.fingerprint=proposal_fingerprint(doc,voucher,client) if state in REVIEWABLE and voucher and client else None
     await db.commit()
     return row
 
-async def validate_proposal(db,doc,v,client,*,live=True):
+async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
     """Run readiness without approving or writing Tally masters."""
     from app.api.v1.vouchers import _trading_details,_check_credit_note_reference,_check_bank_statement_match
     if not client.tally_company or not (client.tally_setup or {}).get('company_guid'):
@@ -234,8 +238,14 @@ async def validate_proposal(db,doc,v,client,*,live=True):
                 details=resolved
                 if details.logistics_mode=='linked_notes':
                     from app.services.trading_details import linked_note_plan
-                    result=await gateway.readiness(linked_note_plan(v.id,details),catalog,availability=True)
-                    if not result['ready']: raise HTTPException(422,result['reason'])
+                    plan=linked_note_plan(v.id,details)
+                    if stock_snapshot is not None and v.voucher_type=='Sales':
+                        result=await gateway.readiness(plan,catalog,availability=True,stock_snapshot=stock_snapshot)
+                    else:
+                        result=await gateway.readiness(plan,catalog,availability=True)
+                    if not result['ready'] and not (stock_snapshot and result['issues'] and
+                            all(i['code']=='insufficient_stock' for i in result['issues'])):
+                        raise HTTPException(422,result['reason'])
                 else:
                     masters={s['name']:s for s in catalog['stock_items']}
                     for item in details.stock_items:
@@ -263,6 +273,40 @@ async def validate_proposal(db,doc,v,client,*,live=True):
             func.lower(Voucher.bill_ref)==str(v.bill_ref).casefold(),func.lower(Voucher.party_name)==str(v.party_name or '').lower(),
             Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).first()
         if other: raise HTTPException(409,'Another active voucher uses this document reference and party')
+
+async def _prepare_review(db, doc, v, client, user):
+    from app.services.stock_sequence import purchase_dependencies, pending_receipts
+    snapshot = []
+    await validate_proposal(db, doc, v, client, stock_snapshot=snapshot)
+    if snapshot:
+        try:
+            purchase_dependencies([], {v.id: snapshot})
+        except HTTPException:
+            purchases = await pending_receipts(db, client)
+            try:
+                needed = purchase_dependencies(purchases, {v.id: snapshot})[v.id]
+            except HTTPException as exc:
+                return await set_review(db, doc, 'needs_attention',
+                    [{'message': exc.detail}], v, client, stock_snapshot=snapshot)
+            refs = sorted(p.bill_ref or p.id for p in purchases if p.id in needed)
+            return await set_review(db, doc, 'awaiting_purchase', [{
+                'message': 'Include these purchases in the batch: ' + ', '.join(refs),
+                'purchase_documents': [p.document_id for p in purchases if p.id in needed],
+            }], v, client, stock_snapshot=snapshot)
+    if v.voucher_type == 'Purchase' and v.logistics_mode == 'linked_notes':
+        # Sales can finish preparation before their receipt drafts. Recheck
+        # stock-only failures without reopening approvals or other exceptions.
+        from app.services.accounting_jobs import enqueue
+        from uuid import uuid4
+        blocked = (await db.execute(select(AccountingReview).where(
+            AccountingReview.tenant_id == client.tenant_id, AccountingReview.client_id == client.id,
+            AccountingReview.state == 'needs_attention'))).scalars().all()
+        for row in blocked:
+            if row.stock_snapshot:
+                await enqueue(db, tenant_id=client.tenant_id, client_id=client.id, actor_id=user.id,
+                    action='prepare', target_id=row.document_id, request_key=f'stock:{row.document_id}:{uuid4()}')
+    return await set_review(db, doc, 'ready_for_review', voucher=v, client=client, stock_snapshot=snapshot or None)
+
 
 async def _refresh_nonstock_draft(db, doc, v, client, user):
     """Replace a stale machine draft only when the source identifies one non-stock account."""
@@ -391,8 +435,7 @@ async def prepare_document(db,doc,user):
                 client_id=client.id,entity_type='voucher',entity_id=v.id,action='trading_details_updated')
                 .limit(1))).first()
             if edited:
-                await validate_proposal(db,doc,v,client)
-                return await set_review(db,doc,'ready_for_review',voucher=v,client=client)
+                return await _prepare_review(db,doc,v,client,user)
             from app.services.delivery_allocation import allocate_delivery_notes
             # Draft proposals must be refreshable when supporting notes or
             # company item mappings arrive later. The immutable snapshot check
@@ -427,5 +470,4 @@ async def prepare_document(db,doc,user):
             event='maps:'+hashlib.sha256(json.dumps(updated_mappings,sort_keys=True).encode()).hexdigest()[:32]
             await enqueue_company_preparation(db,client.id,client.tenant_id,user.id,event)
         await db.commit()
-    await validate_proposal(db,doc,v,client)
-    return await set_review(db,doc,'ready_for_review',voucher=v,client=client)
+    return await _prepare_review(db,doc,v,client,user)
