@@ -28,7 +28,39 @@ REPORT = statement(("Sales Accounts", "1,000.00"), ("Opening Stock", "-80"),
 COMPANY = '<ENVELOPE><COMPANY NAME="A &amp; B"><GUID>verified</GUID></COMPANY></ENVELOPE>'
 
 
+def vertical_statement(opening="", purchases="-15175.00", closing="-3577.00", cost="-11598.00"):
+    rows = [("Sales Accounts", "", "21591.00"), ("Cost of Sales :", "", cost),
+            ("Opening Stock", opening, ""), ("Add: Purchase Accounts", purchases, ""),
+            ("Less: Closing Stock", closing, ""), ("Indirect Expenses", "", "-2530.00")]
+    return "<ENVELOPE>" + "".join(
+        f"<DSPACCNAME><DSPDISPNAME>{name}</DSPDISPNAME></DSPACCNAME>"
+        f"<PLAMT><PLSUBAMT>{sub}</PLSUBAMT><BSMAINAMT>{main}</BSMAINAMT></PLAMT>"
+        for name, sub, main in rows) + "</ENVELOPE>"
+
+
 class ProfitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vertical_export_without_profit_rows(self):
+        self.send.side_effect = [COMPANY, vertical_statement()]
+        response = await self.api.get(self.dashboard)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(self.send.await_count, 2)
+        self.assertEqual(data["stock_bridge"], {"opening": 0, "net_purchases": 15175, "closing": 3577})
+        self.assertEqual(data["expenses"][0]["amount"], 11598)
+        self.assertEqual(data["total_expenses"], 14128)
+        self.assertEqual((data["gross_profit"], data["net_profit"]), (9993, 7463))
+
+    def test_vertical_stock_and_total_checks(self):
+        raw = vertical_statement(opening="-500", cost="-12098")
+        self.assertEqual(parse_profit_loss(raw)["net_profit"], 6963)
+        for invalid in (vertical_statement(cost="-11597"), raw.replace("Opening Stock", "Other"),
+                        raw.replace("Add: Purchase Accounts", "Less: Closing Stock"),
+                        raw.replace("</ENVELOPE>", statement(("Nett Profit", "999")).removeprefix("<ENVELOPE>")),
+                        raw.replace("<PLSUBAMT>-500</PLSUBAMT><BSMAINAMT></BSMAINAMT>", ""),
+                        raw.replace("-3577.00", "3577.00")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_profit_loss(invalid)
+
     def setUp(self):
         client = SimpleNamespace(id="id", name="A", tally_company="A & B", tally_setup={"company_guid": "verified"})
         db = AsyncMock()

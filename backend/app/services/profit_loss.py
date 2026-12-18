@@ -21,37 +21,55 @@ def _amount(text):
     return Decimal(value.replace(",", ""))
 
 
-def _rows(root):
-    """Pair each display name with a single main amount. Skip empty layout cells."""
-    name = None
+def _rows(root, vertical):
+    """Pair one value with each label, preserving explicit blank stock rows."""
+    name, value, blank = None, None, False
+    components = {"opening stock": "opening stock", "add: purchase accounts": "purchase accounts",
+                  "less: closing stock": "closing stock"}
+
+    def row():
+        if vertical and name in components:
+            if value is not None or blank:
+                return components[name], value if value is not None else ZERO
+        if value is None:
+            raise ValueError("Missing amount in Tally Profit and Loss.")
+        return name, value
+
     for node in root.iter():
         if node.tag == "DSPACCNAME":
             if name:
-                raise ValueError("Missing amount in Tally Profit and Loss.")
-            name = " ".join(txt(node, "DSPDISPNAME").casefold().split())
+                yield row()
+            name = _label(node)
+            value, blank = None, False
         elif node.tag == "PLAMT":
-            if txt(node, "PLSUBAMT"):
-                raise ValueError("Expected a condensed Profit and Loss report.")
-            raw = txt(node, "BSMAINAMT")
-            if not raw:
+            sub, main = txt(node, "PLSUBAMT"), txt(node, "BSMAINAMT")
+            if not sub and not main:
+                if node.find("PLSUBAMT") is not None and node.find("BSMAINAMT") is not None:
+                    blank = True
                 continue
-            if not name:
+            if not name or value is not None or (sub and main):
                 raise ValueError("Ambiguous or multi-column Tally Profit and Loss.")
-            yield name, _amount(raw)
-            name = None
+            if bool(sub) != (vertical and name in components):
+                raise ValueError("Unexpected subtotal in Tally Profit and Loss.")
+            value = _amount(sub or main)
     if name:
-        raise ValueError("Incomplete Tally Profit and Loss.")
+        yield row()
+
+
+def _label(node):
+    return " ".join(txt(node, "DSPDISPNAME").casefold().split()).removesuffix(":").strip()
 
 
 def parse_profit_loss(raw):
     root = xml_root(raw)
     if root.tag != "ENVELOPE" or root.findtext(".//STATUS") == "0":
         raise ValueError("Tally did not return a valid Profit and Loss report.")
+    vertical = any(_label(n) == "cost of sales" for n in root.iter("DSPACCNAME"))
     amounts, totals = {}, {}
-    for name, value in _rows(root):
+    for name, value in _rows(root, vertical):
         if name in ("direct income", "indirect income"):
             name += "s"
-        if name in GROUPS:
+        if name in GROUPS or name == "cost of sales":
             if name in amounts:
                 raise ValueError("Duplicate group in Tally Profit and Loss.")
             amounts[name] = value
@@ -65,14 +83,24 @@ def parse_profit_loss(raw):
         if key in totals and (key == "net" or totals[key] != signed):
             raise ValueError("Conflicting totals in Tally Profit and Loss.")
         totals[key] = signed
-    if not amounts or "net" not in totals:
+    if vertical:
+        # Tally's vertical export can omit the calculated gross and net lines.
+        # The cost subtotal is a check, never an additional expense.
+        required = {"opening stock", "purchase accounts", "closing stock", "sales accounts"}
+        if not required.issubset(amounts):
+            raise ValueError("Incomplete cost of sales breakdown in Tally Profit and Loss.")
+        cost = amounts.pop("cost of sales")
+        if amounts["opening stock"] + amounts["purchase accounts"] - amounts["closing stock"] != cost:
+            raise ValueError("Tally cost of sales does not reconcile to stock and purchases.")
+    elif not amounts or "net" not in totals:
         raise ValueError("Missing groups or net result in Tally Profit and Loss.")
 
     # Layouts can use debit-negative values or display both columns as positive.
     # Only accept an interpretation that reconciles to the native statement.
     candidates = {}
-    for debit_sign in (1, -1):
-        rows = {k: v * (debit_sign if k in COSTS else 1) for k, v in amounts.items()}
+    debits = (*COSTS, "closing stock") if vertical else COSTS
+    for debit_sign in ((-1,) if vertical else (1, -1)):
+        rows = {k: (v * (debit_sign if k in debits else 1)) or ZERO for k, v in amounts.items()}
         opening = rows.get("opening stock", ZERO)
         purchases = rows.get("purchase accounts", ZERO)
         closing = rows.get("closing stock", ZERO)
@@ -80,12 +108,13 @@ def parse_profit_loss(raw):
         revenue = sum((rows.get(k, ZERO) for k in INCOME), ZERO)
         gross = revenue - rows.get("indirect incomes", ZERO) - cogs - rows.get("direct expenses", ZERO)
         expenses = cogs + rows.get("direct expenses", ZERO) + rows.get("indirect expenses", ZERO)
-        if revenue - expenses != totals["net"] or gross != totals.get("gross", gross):
+        net = revenue - expenses
+        if net != totals.get("net", net) or gross != totals.get("gross", gross):
             continue
-        candidates[tuple(rows.items())] = (rows, opening, purchases, closing, cogs, revenue, gross)
+        candidates[tuple(rows.items())] = (rows, opening, purchases, closing, cogs, revenue, gross, net)
     if len(candidates) != 1:
         raise ValueError("Tally Profit and Loss totals do not reconcile uniquely. Check the statement in Tally.")
-    rows, opening, purchases, closing, cogs, revenue, gross = next(iter(candidates.values()))
+    rows, opening, purchases, closing, cogs, revenue, gross, net = next(iter(candidates.values()))
 
     def lines(groups):
         return [{"name": k.title(), "amount": float(rows[k])} for k in groups if k in rows]
@@ -94,8 +123,8 @@ def parse_profit_loss(raw):
         "income": lines(INCOME),
         "expenses": [{"name": "Cost of goods sold", "amount": float(cogs)},
                      *lines(("direct expenses", "indirect expenses"))],
-        "total_income": float(revenue), "total_expenses": float(revenue - totals["net"]),
-        "gross_profit": float(gross), "net_profit": float(totals["net"]),
+        "total_income": float(revenue), "total_expenses": float(revenue - net),
+        "gross_profit": float(gross), "net_profit": float(net),
         "stock_bridge": {"opening": float(opening), "net_purchases": float(purchases), "closing": float(closing)},
     }
 
