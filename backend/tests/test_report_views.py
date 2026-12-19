@@ -193,6 +193,44 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 parse_trial_balance(bad)
 
+    async def test_vat_reads_only_mapped_and_vat_ledgers_and_keeps_differences(self):
+        catalog = [ET.fromstring(f'<LEDGER NAME="{name}"><PARENT>Duties &amp; Taxes</PARENT></LEDGER>')
+                   for name in ("Output VAT", "Input Tax", "Cash", "Sales")]
+        self.client.tally_setup["vat_control_ledgers"] = ["input tax"]
+        calls = []
+        async def read(gateway, kind, name, fields):
+            if kind == "Company":
+                return COMPANY
+            calls.append((name, gateway.last, fields[-1]))
+            value = 4 if name == "Output VAT" and gateway.last == END else 0
+            return ET.fromstring(f"<LEDGER><CLOSINGBALANCE>{value}</CLOSINGBALANCE></LEDGER>")
+        with patch.object(views.TallyGateway, "object", read), patch.object(
+                views.TallyGateway, "collection", AsyncMock(return_value=catalog)) as chart, patch.object(
+                views, "dated_collection", AsyncMock(side_effect=AssertionError)), patch.object(
+                views.TallyGateway, "_vouchers", AsyncMock(return_value=[BILL])):
+            result = await views.controls(self.client, AUG, END, "vat-reconciliation")
+        self.assertEqual(chart.await_args.args[-1], ["Name", "Parent"])
+        self.assertEqual(calls, [(name, cutoff, "ClosingBalance")
+                                 for cutoff in (date(2026, 7, 31), END) for name in ("Output VAT", "Input Tax")])
+        self.assertEqual(result["metrics"]["Ledger exceptions"], 1)
+        self.assertEqual(result["rows"][1]["Difference"], 1)
+
+    async def test_vat_first_day_missing_control_and_timeout(self):
+        gateway = views.TallyGateway(self.client, "Test", AUG, END)
+        catalog = [ET.fromstring(f'<LEDGER NAME="{name}"/>') for name in ("Input VAT", "Other VAT")]
+        with patch.object(gateway, "collection", AsyncMock(return_value=catalog)), patch.object(
+                views.TallyGateway, "object", AsyncMock(side_effect=[
+                    ET.fromstring("<LEDGER><OPENINGBALANCE>-20</OPENINGBALANCE></LEDGER>"),
+                    TimeoutError()])) as read, patch.object(
+                views, "dated_collection", AsyncMock(side_effect=AssertionError)):
+            with self.assertRaises(ValueError):
+                await views.vat_snapshots(gateway, AUG, AUG, END, ["Missing"])
+            read.assert_not_awaited()
+            with self.assertRaises(TimeoutError):
+                await views.vat_snapshots(gateway, AUG, AUG, END, ["Input VAT"], exact=True)
+            self.assertEqual([(c.args[1], c.args[2][-1]) for c in read.await_args_list],
+                             [("Input VAT", "OpeningBalance"), ("Input VAT", "ClosingBalance")])
+
     async def test_bank_controls_only_read_bank_balances(self):
         calls = []
         async def read(gateway, kind, name, fields):

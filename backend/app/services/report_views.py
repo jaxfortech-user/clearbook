@@ -204,18 +204,48 @@ async def bank_snapshots(gateway, books, start, end, account=None):
     if not banks:
         raise ValueError("No bank ledgers returned by Tally.")
 
+    return await selected_snapshots(gateway, books, start, end, banks)
+
+
+async def selected_snapshots(gateway, books, start, end, ledgers):
+    """Read individual controls serially. Never retry with a full balance collection."""
+    if not ledgers or start < books or end < start:
+        raise ValueError("Check the selected ledgers and reporting dates.")
+
     async def snapshot(cutoff):
         field = "OpeningBalance" if cutoff < books else "ClosingBalance"
         point = TallyGateway(gateway.client, gateway.company, books, max(books, cutoff))
         balances = {}
-        for name, parent in banks.items():
+        for name, parent in ledgers.items():
             ledger = await point.object("Ledger", name, ["Name", field])
-            if ledger.find(field.upper()) is None:
-                raise ValueError(f"Tally omitted the balance for {name} at {cutoff}.")
-            balances[name] = (parent, -num(txt(ledger, field.upper()) or "0"))
+            cells = ledger.findall(field.upper())
+            if len(cells) != 1 or len(cells[0]):
+                raise ValueError(f"Tally omitted or duplicated the balance for {name} at {cutoff}.")
+            amount = num((cells[0].text or "").strip() or "0")
+            if not amount.is_finite():
+                raise ValueError(f"Invalid Tally balance for {name}.")
+            balances[name] = (parent, -amount)
         return balances
 
     return await snapshot(start - timedelta(days=1)), await snapshot(end)
+
+
+async def vat_snapshots(gateway, books, start, end, configured, *, exact=False):
+    # Catalog metadata only. Keep explicitly mapped controls even when their
+    # display names do not contain VAT. Never assume absent masters are zero.
+    wanted = {name.strip().casefold() for name in configured}
+    selected = {}
+    for node in await gateway.collection("VATLedgerNames", "Ledger", ["Name", "Parent"]):
+        name = (node.get("NAME") or txt(node, "NAME")).strip()
+        key = name.casefold()
+        if key not in wanted and (exact or "vat" not in key):
+            continue
+        if not key or key in selected:
+            raise ValueError("Missing or ambiguous VAT ledger name.")
+        selected[key] = (name, txt(node, "PARENT"))
+    if not selected or wanted.difference(selected):
+        raise ValueError("Check the VAT control ledger names in the selected Tally company.")
+    return await selected_snapshots(gateway, books, start, end, dict(selected.values()))
 
 
 async def controls(client, start, end, view, *, bank_account=None):
@@ -227,14 +257,18 @@ async def controls(client, start, end, view, *, bank_account=None):
     if start < books:
         raise ValueError(f"Select a start date on or after {books}.")
     banks = set()
+    vat_names = (client.tally_setup or {}).get("vat_control_ledgers") or []
     if view == "bank-statements":
         opening, closing = await bank_snapshots(gateway, books, start, end, bank_account)
         banks = set(opening)
+    elif view == "vat-reconciliation":
+        opening, closing = await vat_snapshots(gateway, books, start, end, vat_names)
+        vat_names = set(opening)
     else:
         opening = await ledger_balances(gateway, start - timedelta(days=1), books)
         closing = await ledger_balances(gateway, end, books)
     vouchers = await tally_report_vouchers(client, start, end)
-    report = reconcile(opening, closing, vouchers, view, banks, (client.tally_setup or {}).get("vat_control_ledgers") or [])
+    report = reconcile(opening, closing, vouchers, view, banks, vat_names)
     if bank_account is not None:
         report["sources"] = vouchers
     return report

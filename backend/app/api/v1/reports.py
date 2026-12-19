@@ -246,10 +246,9 @@ async def get_vat201(
 ):
     from app.models.client_period import ClientPeriod, VATReturn
     from types import SimpleNamespace
-    from datetime import timedelta
     from app.services.vat_workpaper import compute_boxes
     from app.services.financial_reports import verified_point
-    from app.services.report_views import ledger_balances
+    from app.services.report_views import vat_snapshots
     start=date.fromisoformat(from_date or f"{date.today().year}-04-01")
     end=date.fromisoformat(to_date or date.today().isoformat())
     if start>end:raise HTTPException(422,"Start date must be before end date")
@@ -324,11 +323,9 @@ async def get_vat201(
             gateway, _ = await verified_point(client, end)
             if start < gateway.first:
                 raise ValueError("VAT period starts before this company's books.")
-            async def controls_at(cutoff):
-                balances = await ledger_balances(gateway, cutoff, gateway.first, names=requested.values())
-                return {name.casefold(): amount for name, (_, amount) in balances.items()}
-            before_balances = await controls_at(start - timedelta(days=1))
-            after_balances = await controls_at(end)
+            before, after = await vat_snapshots(gateway, gateway.first, start, end, requested.values(), exact=True)
+            before_balances = {name.casefold(): amount for name, (_, amount) in before.items()}
+            after_balances = {name.casefold(): amount for name, (_, amount) in after.items()}
             for role,name in requested.items():
                 key=name.casefold()
                 if key not in before_balances or key not in after_balances:
