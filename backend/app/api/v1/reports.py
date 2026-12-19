@@ -508,20 +508,20 @@ async def get_balance_sheet(
     as_of_date: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Final balance sheet from the selected, verified Tally company's actual groups."""
-    today = date.fromisoformat(as_of_date) if as_of_date else date.today()
+    """Condensed, company-verified Tally balance sheet as of the requested date."""
+    try:
+        today = date.fromisoformat(as_of_date) if as_of_date else date.today()
+    except ValueError as exc:
+        raise HTTPException(422, "Balance Sheet date must use YYYY-MM-DD format.") from exc
     client = (await db.execute(select(Client).where(Client.id == client_id))).scalar_one()
-    from app.services.financial_reports import snapshot, balance_sheet
+    from app.services.native_balance_sheet import read_balance_sheet
     try:
         async with _read_scope(request, client):
-            data = await snapshot(client, today)
-        result = balance_sheet(data)
-        if not result["balanced"]:
-            raise ValueError("The live balance sheet does not balance; resolve ledger or inventory policy differences")
+            result, guid = await read_balance_sheet(client, today)
     except Exception as exc:
         raise HTTPException(409, f"Financial report unavailable: {exc}")
     return {**result, "client_id": client_id, "as_of_date": str(today), "source": "tally_live",
-        "company_guid": data["company_guid"], "accounting_policy": "purchases_opening_closing_stock"}
+        "company_guid": guid, "accounting_policy": "tally_native_balance_sheet"}
 
 
 # ── Tax Invoice Register ───────────────────────────────────────────────────────
