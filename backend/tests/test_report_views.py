@@ -126,6 +126,35 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                     await financial.ledger_point(gateway, catalog, END)
             self.assertEqual(send.await_count, 6)
 
+    async def test_collapsed_groups_checked_against_separate_debit_and_credit_totals(self):
+        gateway = views.TallyGateway(self.client, "Test", AUG, END)
+        catalog = ({"Duties & Taxes": "Primary"}, {
+            "input": ("Input", "Duties & Taxes"), "output": ("Output", "Duties & Taxes")})
+        def row(name, dr="", cr=""):
+            return (f"<DSPACCNAME><DSPDISPNAME>{name}</DSPDISPNAME></DSPACCNAME>"
+                    f"<DSPACCINFO><DSPCLDRAMT><DSPCLDRAMTA>{dr}</DSPCLDRAMTA></DSPCLDRAMT>"
+                    f"<DSPCLCRAMT><DSPCLCRAMTA>{cr}</DSPCLCRAMTA></DSPCLCRAMT></DSPACCINFO>")
+        def ledger(value):
+            return ET.fromstring(f"<LEDGER><PARENT>Duties &amp; Taxes</PARENT>"
+                                 f"<CLOSINGBALANCE>{value}</CLOSINGBALANCE></LEDGER>")
+        xml = ("<ENVELOPE>" + row("Opening Stock") + row("Sales Bills to Make")
+               + row("Purchase Bills to Come") + row("Duties &amp; Taxes", "-10", "15") + "</ENVELOPE>")
+        with patch.object(financial, "route_tally_xml", AsyncMock(return_value=xml)) as send, patch.object(
+                views.TallyGateway, "object", AsyncMock(side_effect=[
+                    ledger(-10), ledger(15), ledger(-11), ledger(16), TimeoutError()])) as read:
+            result = await financial.ledger_point(gateway, catalog, END)
+            self.assertEqual(result, {"Input": ("Duties & Taxes", 10), "Output": ("Duties & Taxes", -15)})
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                await financial.ledger_point(gateway, catalog, END)
+            with self.assertRaises(TimeoutError):
+                await financial.ledger_point(gateway, catalog, END)
+            for invalid in (xml.replace(row("Opening Stock"), row("Opening Stock", "-10")),
+                            xml.replace(row("Opening Stock"), row("Input", "-10"))):
+                send.return_value = invalid
+                with self.assertRaises(ValueError):
+                    await financial.ledger_point(gateway, catalog, END)
+            self.assertEqual(read.await_count, 5)
+
     async def test_audit_reports_compare_independent_totals_without_calculated_collections(self):
         def chart(label, kind, fields):
             self.assertNotIn("ClosingBalance", fields)

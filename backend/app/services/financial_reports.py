@@ -59,6 +59,35 @@ async def balance_catalog(gateway):
     return groups, ledgers
 
 
+async def _expand_collapsed_groups(gateway, cutoff, catalog, totals, balances):
+    """Only expand a fully collapsed leaf group with independent control totals."""
+    groups, ledgers = catalog
+    parents = {_key(parent) for parent in groups.values()}
+    missing = {}
+    for key, (name, parent) in ledgers.items():
+        if key not in balances:
+            missing.setdefault(_key(parent), []).append((key, name))
+    visible = {_key(ledgers[key][1]) for key in balances}
+    if any(group not in totals or group in parents or group in visible for group in missing):
+        raise ValueError("Tally omitted ledger balances without a complete group total.")
+    point = TallyGateway(gateway.client, gateway.company, gateway.first, cutoff)
+    for group, members in missing.items():
+        debit = credit = Decimal(0)
+        for key, name in members:
+            node = await point.object("Ledger", name, ["Name", "Parent", "ClosingBalance"])
+            cells = node.findall("CLOSINGBALANCE")
+            if len(cells) != 1 or len(cells[0]) or _key(txt(node, "PARENT")) != group:
+                raise ValueError("Tally omitted a ledger balance or its group changed during the read.")
+            amount = -num((cells[0].text or "").strip() or "0")
+            if not amount.is_finite():
+                raise ValueError("Invalid closing balance in Tally.")
+            balances[key] = amount
+            debit += max(amount, 0)
+            credit += max(-amount, 0)
+        if (debit, credit) != totals[group]:
+            raise ValueError(f"Ledger balances do not match the detailed Trial Balance for {group} on {cutoff}.")
+
+
 async def ledger_point(gateway, catalog, cutoff):
     """Read independent ledger totals from the built-in detailed Trial Balance."""
     from app.services.native_trial_balance import _closing
@@ -92,23 +121,29 @@ async def ledger_point(gateway, catalog, cutoff):
         if root.tag != "ENVELOPE" or root.findtext(".//STATUS") == "0":
             raise ValueError("Tally did not return a valid detailed Trial Balance.")
         key = None
+        totals = {}
+        seen = set()
         for node in root.iter():
             if node.tag == "DSPACCNAME":
                 if key is not None or len(node.findall("DSPDISPNAME")) != 1:
                     raise ValueError("Missing detailed Trial Balance amount.")
                 key = _key(txt(node, "DSPDISPNAME"))
             elif node.tag == "DSPACCINFO":
-                if not key or key in balances:
+                if not key or key in seen:
                     raise ValueError("Ambiguous detailed Trial Balance row.")
+                seen.add(key)
+                debit = _closing(node, "DR") or Decimal(0)
+                credit = _closing(node, "CR") or Decimal(0)
                 if key in ledgers:
-                    debit = _closing(node, "DR") or Decimal(0)
-                    credit = _closing(node, "CR") or Decimal(0)
                     balances[key] = debit - credit
-                elif key not in group_keys:
-                    raise ValueError("Unexpected detailed Trial Balance row. Check the company chart.")
+                elif key in group_keys:
+                    totals[key] = (debit, credit)
+                elif key not in {"opening stock", "sales bills to make", "purchase bills to come"} or debit or credit:
+                    raise ValueError(f"Unmapped detailed Trial Balance row '{key[:80]}'. Check the company chart.")
                 key = None
         if key is not None:
             raise ValueError("Incomplete detailed Trial Balance row.")
+        await _expand_collapsed_groups(gateway, cutoff, catalog, totals, balances)
     if balances.keys() != ledgers.keys() or any(not v.is_finite() for v in balances.values()):
         raise ValueError("Tally omitted ledger balances. Check the detailed Trial Balance with all accounts visible.")
     return {name: (parent, balances[key]) for key, (name, parent) in ledgers.items()}
