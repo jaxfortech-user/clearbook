@@ -27,6 +27,14 @@ BILL = ET.fromstring("""<VOUCHER><DATE>20260809</DATE><GUID>abc</GUID><MASTERID>
 <AMOUNT>100</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST></VOUCHER>""")
 
 
+TRIAL = "<ENVELOPE>" + "".join(
+    f"<DSPACCNAME><DSPDISPNAME>{name}</DSPDISPNAME></DSPACCNAME>"
+    f"<DSPACCINFO><DSPCLDRAMT><DSPCLDRAMTA>{dr}</DSPCLDRAMTA></DSPCLDRAMT>"
+    f"<DSPCLCRAMT><DSPCLCRAMTA>{cr}</DSPCLCRAMTA></DSPCLCRAMT></DSPACCINFO>"
+    for name, dr, cr in [("Loans", "", ""), ("Current Assets", "-40", ""), ("Capital Account", "", "40")]
+) + "</ENVELOPE>"
+
+
 class ReportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client = SimpleNamespace(id="test", name="Test", tenant_id="firm", tally_company="Test",
@@ -125,20 +133,16 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                     await views.ledger_balances(gateway, END, AUG)
             self.assertEqual(send.await_count, 6)
 
-    async def test_inventory_only_skips_ledgers_and_trial_skips_stock_summary(self):
-        item = ET.fromstring('<STOCKITEM NAME="Box"><OPENINGVALUE>-40</OPENINGVALUE></STOCKITEM>')
+    async def test_inventory_only_skips_ledgers(self):
         with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
                 financial, "financial_ledgers", AsyncMock(return_value=[])) as ledgers, patch.object(
                 financial, "stock_summary_nodes", AsyncMock(return_value=[])) as summary, patch.object(
-                financial, "dated_collection", AsyncMock(return_value=[item])) as balances:
+                financial, "dated_collection", AsyncMock(side_effect=AssertionError)) as balances:
             with self.assertRaisesRegex(ValueError, "start of books"):
                 await financial.snapshot(self.client, date(2026, 1, 1))
             await financial.snapshot(self.client, END, purpose="inventory")
             ledgers.assert_not_awaited()
             balances.assert_not_awaited()
-            result = await financial.snapshot(self.client, END, purpose="trial")
-            self.assertEqual(result["opening_stock"], 40)
-            self.assertEqual(balances.await_args.args[2:], ("StockItem", ["Name", "OpeningValue"]))
             summary.assert_awaited_once()
 
     async def test_disconnect_stops_next_batch_and_does_not_retry(self):
@@ -152,37 +156,42 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 await tally_report_vouchers(self.client, AUG, END)
             send.assert_awaited_once()
 
-    async def test_trial_balance_end_to_end_with_stock_and_no_full_valuation(self):
-        ledger = '<LEDGER NAME="Capital"><MASTERID>10</MASTERID><PARENT>Capital Account</PARENT>'
-        item = '<STOCKITEM NAME="Box"><MASTERID>20</MASTERID>'
-        replies = {
-            "CBFinancialGroups": '<GROUP NAME="Capital Account"/>',
-            "CBReportLedgerIDs": ledger + '</LEDGER>',
-            "CBFinancialLedgers": ledger + '<CLOSINGBALANCE>40</CLOSINGBALANCE></LEDGER>',
-            "CBReportStockItemIDs": item + '</STOCKITEM>',
-            "CBTrialOpenings": item + '<OPENINGVALUE>-40</OPENINGVALUE></STOCKITEM>',
-        }
-        def respond(pc, xml, timeout):
-            root = ET.fromstring(xml)
-            self.assertEqual(root.findtext(".//TALLYREQUEST"), "Export")
-            self.assertNotIn("19000101", xml)
-            self.assertNotIn("ClosingValue", xml)
-            if root.findtext(".//SUBTYPE") == "Company":
-                return '<ENVELOPE><COMPANY NAME="Test"><GUID>good</GUID><BOOKSFROM>20260729</BOOKSFROM></COMPANY></ENVELOPE>'
-            key = root.findtext(".//ID")
-            if key in {"CBFinancialLedgers", "CBTrialOpenings"}:
-                self.assertEqual(root.findtext(".//FILTER"), "CBReportIDs")
-                self.assertEqual(root.findtext(".//SVFROMDATE"), "20260729")
-            return "<ENVELOPE><COLLECTION>" + replies.pop(key) + "</COLLECTION></ENVELOPE>"
+    async def test_trial_balance_only_reads_identity_and_condensed_report(self):
+        company = '<ENVELOPE><COMPANY NAME="Test"><GUID>good</GUID><BOOKSFROM>20260729</BOOKSFROM></COMPANY></ENVELOPE>'
         manager = routing.tunnel_manager
         db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: self.client)))
         with patch.object(manager, "is_connected", return_value=True), patch.object(
                 manager, "tally_alive", return_value=True), patch.object(
-                manager, "send_and_wait", AsyncMock(side_effect=respond)):
+                manager, "send_and_wait", AsyncMock(side_effect=[company, TRIAL, company, TimeoutError()])) as send:
             async with routing.dashboard_tally_read(self.client):
                 report = await reports.get_tally_report("test", "trial_balance", str(AUG), str(END), db)
-        self.assertEqual(replies, {})
-        self.assertEqual(report["totals"], {"debit": 40, "credit": 40})
+            self.assertEqual(report["totals"], {"debit": 40, "credit": 40})
+            first, second = [ET.fromstring(c.args[1]) for c in send.await_args_list]
+            self.assertEqual(first.findtext(".//SUBTYPE"), "Company")
+            for tag, value in {"TYPE":"Data", "ID":"Trial Balance", "EXPLODEFLAG":"No",
+                               "SVCURRENTCOMPANY":"Test", "SVFROMDATE":"01-Aug-2026",
+                               "SVTODATE":"31-Aug-2026", "TALLYREQUEST":"Export"}.items():
+                self.assertEqual(second.findtext(".//" + tag), value)
+            self.assertIsNone(second.find(".//TDL"))
+            from app.services.native_trial_balance import read_trial_balance
+            async with routing.dashboard_tally_read(self.client):
+                with self.assertRaises(TimeoutError):
+                    await read_trial_balance(self.client, AUG, END)
+                with self.assertRaisesRegex(ConnectionError, "recovering"):
+                    await read_trial_balance(self.client, AUG, END)
+            self.assertEqual(send.await_count, 4)
+
+    def test_condensed_trial_validates_each_column_and_exact_totals(self):
+        from app.services.native_trial_balance import parse_trial_balance
+        rows = parse_trial_balance(TRIAL)["groups"][0]["entries"]
+        self.assertEqual([r["ledger"] for r in rows], ["Current Assets", "Capital Account"])
+        self.assertEqual(rows[0]["closing_dr"], 40)
+        for bad in (TRIAL.replace("-40", "-40.01"), TRIAL.replace("-40", "NaN"),
+                    TRIAL.replace("Current Assets", "Capital Account"),
+                    TRIAL.replace("<DSPCLCRAMTA></DSPCLCRAMTA>", "", 1),
+                    TRIAL.replace("-40", "").replace("40", ""), "<ENVELOPE/>"):
+            with self.assertRaises(ValueError):
+                parse_trial_balance(bad)
 
     async def test_bank_controls_only_read_bank_balances(self):
         calls = []

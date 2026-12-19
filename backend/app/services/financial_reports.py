@@ -44,11 +44,9 @@ async def dated_collection(gateway, label, kind, fields, *, names=None):
     Filter on numeric master IDs only. Names can contain TDL operators and
     quotes. Never fall back to an unfiltered balance calculation on failure.
     """
-    if kind not in {"Ledger", "StockItem"} or gateway.first > gateway.last:
+    if kind != "Ledger" or gateway.first > gateway.last:
         raise ValueError("Invalid report balance request.")
     catalog = await gateway.collection(f"Report{kind}IDs", kind, ["Name", "MasterID"])
-    if not catalog and kind == "StockItem":
-        return []
     selected = None if names is None else {name.strip().casefold() for name in names}
     ids, seen = {}, set()
     for node in catalog:
@@ -253,20 +251,9 @@ async def verified_point(client, as_of):
 
 async def snapshot(client, as_of, *, purpose="close"):
     gateway, company = await verified_point(client, as_of)
-    guid = txt(company, "GUID")
-    if purpose not in {"inventory", "trial", "position", "close"}:
+    if purpose not in {"inventory", "position", "close"}:
         raise ValueError("Unknown financial snapshot.")
     ledgers = [] if purpose == "inventory" else await financial_ledgers(gateway, position=purpose == "position")
-    if purpose == "trial":
-        # Trial balance only needs the original opening values, never closing stock.
-        items = await dated_collection(gateway, "TrialOpenings", "StockItem", ["Name", "OpeningValue"])
-        opening = Decimal(0)
-        for item in items:
-            raw = item.findtext("OPENINGVALUE")
-            if raw is None:
-                raise ValueError("Tally omitted an opening inventory value.")
-            opening += abs(num(raw or "0"))
-        return {"ledgers": ledgers, "company_guid": guid, "opening_stock": opening}
     if purpose in {"inventory", "position"}:
         # Only closing figures are displayed. Avoid a full history of movements.
         gateway.first = as_of

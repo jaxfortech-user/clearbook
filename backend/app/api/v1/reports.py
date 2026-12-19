@@ -133,30 +133,11 @@ async def get_tally_report(
     if _from > _to:
         raise HTTPException(status_code=422, detail="Start date must be on or before end date")
 
-    from app.services.financial_reports import snapshot
+    from app.services.native_trial_balance import read_trial_balance
     from app.services.profit_loss import read_profit_loss
-    from decimal import Decimal
     try:
-        if report_type == "profit_loss":
-            parsed, guid = await read_profit_loss(client, date.fromisoformat(_from), date.fromisoformat(_to))
-        else:
-            end = await snapshot(client,date.fromisoformat(_to), purpose="trial")
-            guid = end["company_guid"]
-            groups = {}
-            for row in end["ledgers"]:
-                if row["category"] == "stock": continue
-                balance = row["balance"]
-                groups.setdefault(row["parent"],[]).append({"ledger":row["name"],
-                    "closing_dr":float(max(balance,Decimal(0))),"closing_cr":float(max(-balance,Decimal(0))),
-                    "opening_dr":None,"opening_cr":None,"transactions_dr":None,"transactions_cr":None})
-            if end["opening_stock"]:
-                groups.setdefault("Stock-in-Hand",[]).append({"ledger":"Opening inventory", "closing_dr":float(end["opening_stock"]),"closing_cr":0,
-                    "opening_dr":None,"opening_cr":None,"transactions_dr":None,"transactions_cr":None})
-            debit = sum(r["closing_dr"] for rows in groups.values() for r in rows)
-            credit = sum(r["closing_cr"] for rows in groups.values() for r in rows)
-            if abs(debit-credit)>.01:
-                raise ValueError("The live trial balance does not reconcile")
-            parsed = {"groups":[{"name":k,"entries":v} for k,v in groups.items()],"totals":{"debit":round(debit,2),"credit":round(credit,2)}}
+        reader = read_profit_loss if report_type == "profit_loss" else read_trial_balance
+        parsed, guid = await reader(client, date.fromisoformat(_from), date.fromisoformat(_to))
         return {**parsed,"report_type":report_type,"period":period_label,"client_id":client_id,
             "client_name":client.name,"company_guid":guid,"source":"tally_live","generated_at":date.today().isoformat()}
     except Exception as exc:
