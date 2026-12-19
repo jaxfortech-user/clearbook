@@ -105,39 +105,53 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                     await routing.route_tally_xml(other, xml)
             send.assert_awaited_once()
 
-    async def test_batched_balances_require_exact_membership(self):
+    async def test_native_ledger_points_validate_membership_and_dates(self):
         gateway = views.TallyGateway(self.client, "Test & Co", AUG, END)
-        def ledger(i):
-            return (f'<LEDGER NAME="Account {i}"><MASTERID>{i}</MASTERID>'
-                    '<PARENT>Current Assets</PARENT><CLOSINGBALANCE>-4</CLOSINGBALANCE></LEDGER>')
-        def response(*ids):
-            return "<ENVELOPE><COLLECTION>" + "".join(map(ledger, ids)) + "</COLLECTION></ENVELOPE>"
-        catalog = [ET.fromstring(ledger(i)) for i in range(1, 4)]
-        with patch.object(financial, "BALANCE_BATCH_SIZE", 2), patch.object(
-                views.TallyGateway, "collection", AsyncMock(return_value=catalog)), patch.object(
-                financial, "route_tally_xml", AsyncMock(side_effect=[
-                    response(2, 1), response(3), response(2), response(1), response(1, 1), response(1, 3)
-                ])) as send:
-            rows = await views.ledger_balances(gateway, END, AUG)
-            self.assertEqual(len(rows), 3)
-            self.assertEqual(rows["Account 3"][1], Decimal(4))
-            first, second = [ET.fromstring(call.args[1]) for call in send.await_args_list]
-            self.assertEqual(first.findtext(".//SYSTEM"), "($MasterID = 1) OR ($MasterID = 2)")
-            self.assertEqual(second.findtext(".//SYSTEM"), "($MasterID = 3)")
-            self.assertEqual(first.findtext(".//SVCURRENTCOMPANY"), "Test & Co")
-            rows = await views.ledger_balances(gateway, END, AUG, names=["Account 2"])
-            self.assertEqual(list(rows), ["Account 2"])
-            self.assertEqual(ET.fromstring(send.await_args.args[1]).findtext(".//SYSTEM"), "($MasterID = 2)")
-            for _ in range(3):
+        catalog = ({"Loans": ""}, {"current assets": ("Current Assets", "Loans"),
+                                   "capital account": ("Capital Account", "Loans")})
+        with patch.object(financial, "route_tally_xml", AsyncMock(side_effect=[
+                TRIAL, TRIAL.replace("Current Assets", "Loans"), TRIAL.replace("Capital Account", "Current Assets"),
+                TRIAL.replace("Current Assets", "Unknown"), TRIAL.replace("-40", "NaN"),
+                TRIAL.replace("<DSPCLCRAMTA>40</DSPCLCRAMTA>", "")])) as send:
+            rows = await financial.ledger_point(gateway, catalog, END)
+            self.assertEqual(rows, {"Current Assets": ("Loans", 40), "Capital Account": ("Loans", -40)})
+            request = ET.fromstring(send.await_args.args[1])
+            self.assertEqual(request.findtext(".//SVCURRENTCOMPANY"), "Test & Co")
+            self.assertEqual(request.findtext(".//SVTODATE"), "31-Aug-2026")
+            self.assertEqual(request.findtext(".//EXPLODEFLAG"), "Yes")
+            self.assertEqual(request.findtext(".//ID"), "Trial Balance")
+            self.assertIsNone(request.find(".//TDL"))
+            for _ in range(5):
                 with self.assertRaises(ValueError):
-                    await views.ledger_balances(gateway, END, AUG)
+                    await financial.ledger_point(gateway, catalog, END)
             self.assertEqual(send.await_count, 6)
+
+    async def test_audit_reports_compare_independent_totals_without_calculated_collections(self):
+        def chart(label, kind, fields):
+            self.assertNotIn("ClosingBalance", fields)
+            if kind == "Group":
+                return [ET.fromstring('<GROUP NAME="Loans"/>')]
+            return [ET.fromstring(f'<LEDGER NAME="{name}"><PARENT>Loans</PARENT><OPENINGBALANCE>0</OPENINGBALANCE></LEDGER>')
+                    for name in ("Current Assets", "Capital Account")]
+        with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
+                views.TallyGateway, "collection", AsyncMock(side_effect=chart)), patch.object(
+                financial, "route_tally_xml", AsyncMock(return_value=TRIAL)) as send, patch.object(
+                views, "tally_report_vouchers", AsyncMock(return_value=[])) as vouchers:
+            for view in ("month-end", "accounting-exceptions", "tally-reconciliation"):
+                report = await views.controls(self.client, date(2026, 7, 29), END, view)
+                self.assertEqual(report["metrics"]["Ledger exceptions"], 2)
+            self.assertEqual(send.await_count, 3)
+            send.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                await views.controls(self.client, AUG, END, "tally-reconciliation")
+            self.assertEqual(send.await_count, 4)
+            self.assertEqual(vouchers.await_count, 3)
 
     async def test_inventory_only_skips_ledgers(self):
         with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
                 financial, "financial_ledgers", AsyncMock(return_value=[])) as ledgers, patch.object(
                 financial, "stock_summary_nodes", AsyncMock(return_value=[])) as summary, patch.object(
-                financial, "dated_collection", AsyncMock(side_effect=AssertionError)) as balances:
+                financial, "ledger_point", AsyncMock(side_effect=AssertionError)) as balances:
             with self.assertRaisesRegex(ValueError, "start of books"):
                 await financial.snapshot(self.client, date(2026, 1, 1))
             await financial.snapshot(self.client, END, purpose="inventory")
@@ -206,7 +220,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             return ET.fromstring(f"<LEDGER><CLOSINGBALANCE>{value}</CLOSINGBALANCE></LEDGER>")
         with patch.object(views.TallyGateway, "object", read), patch.object(
                 views.TallyGateway, "collection", AsyncMock(return_value=catalog)) as chart, patch.object(
-                views, "dated_collection", AsyncMock(side_effect=AssertionError)), patch.object(
+                views, "ledger_point", AsyncMock(side_effect=AssertionError)), patch.object(
                 views.TallyGateway, "_vouchers", AsyncMock(return_value=[BILL])):
             result = await views.controls(self.client, AUG, END, "vat-reconciliation")
         self.assertEqual(chart.await_args.args[-1], ["Name", "Parent"])
@@ -222,7 +236,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 views.TallyGateway, "object", AsyncMock(side_effect=[
                     ET.fromstring("<LEDGER><OPENINGBALANCE>-20</OPENINGBALANCE></LEDGER>"),
                     TimeoutError()])) as read, patch.object(
-                views, "dated_collection", AsyncMock(side_effect=AssertionError)):
+                views, "ledger_point", AsyncMock(side_effect=AssertionError)):
             with self.assertRaises(ValueError):
                 await views.vat_snapshots(gateway, AUG, AUG, END, ["Missing"])
             read.assert_not_awaited()
@@ -243,7 +257,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                    ET.fromstring('<LEDGER NAME="Sales"><PARENT>Sales Accounts</PARENT></LEDGER>')]
         with patch.object(views.TallyGateway, "object", read), patch.object(
                 views.TallyGateway, "collection", AsyncMock(side_effect=[groups, ledgers])), patch.object(
-                views, "dated_collection", AsyncMock(side_effect=AssertionError)), patch.object(
+                views, "ledger_point", AsyncMock(side_effect=AssertionError)), patch.object(
                 views, "tally_report_vouchers", AsyncMock(return_value=[])):
             report = await views.controls(self.client, AUG, END, "bank-statements")
         self.assertEqual(calls, [("Bank", date(2026, 7, 31), "ClosingBalance"), ("Bank", END, "ClosingBalance")])
@@ -291,7 +305,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stock_identity_and_incomplete_response(self):
         with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
-                views, "dated_collection", AsyncMock(return_value=[])) as export:
+                views, "ledger_point", AsyncMock(return_value=[])) as export:
             self.client.tally_setup = {"company_guid": "different"}
             with self.assertRaises(ValueError):
                 await views.inventory(self.client, AUG, END, "stock-summary")

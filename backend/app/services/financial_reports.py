@@ -27,9 +27,6 @@ def group_ancestry(parent, groups):
     return ancestry
 
 
-BALANCE_BATCH_SIZE = 16
-
-
 def books_start(company):
     raw = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
     try:
@@ -38,59 +35,83 @@ def books_start(company):
         raise ValueError("Tally did not return a valid start of books.") from exc
 
 
-async def dated_collection(gateway, label, kind, fields, *, names=None):
-    """Calculate dated balances in small, independently checked exports.
+def _key(name):
+    return " ".join(name.split()).casefold()
 
-    Filter on numeric master IDs only. Names can contain TDL operators and
-    quotes. Never fall back to an unfiltered balance calculation on failure.
-    """
-    if kind != "Ledger" or gateway.first > gateway.last:
-        raise ValueError("Invalid report balance request.")
-    catalog = await gateway.collection(f"Report{kind}IDs", kind, ["Name", "MasterID"])
-    selected = None if names is None else {name.strip().casefold() for name in names}
-    ids, seen = {}, set()
-    for node in catalog:
-        if node.tag != kind.upper():
-            raise ValueError("Unexpected object in Tally master list.")
-        name = (node.get("NAME") or txt(node, "NAME")).strip().casefold()
-        if selected is not None and name not in selected:
-            continue
-        key = txt(node, "MASTERID")
-        if not name or name in seen or not key.isascii() or not key.isdecimal() or int(key) <= 0 or key in ids:
-            raise ValueError("Missing or ambiguous Tally master identity.")
-        ids[key] = name
-        seen.add(name)
-    if not ids or (selected is not None and seen != selected):
-        raise ValueError("Tally did not return all requested masters.")
-    result = []
-    keys = list(ids)
-    fetch = escape(",".join(["MasterID", *fields]))
-    for pos in range(0, len(keys), BALANCE_BATCH_SIZE):
-        batch = keys[pos:pos + BALANCE_BATCH_SIZE]
-        condition = " OR ".join(f"($MasterID = {key})" for key in batch)
-        xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
-            f'<TYPE>Collection</TYPE><ID>CB{label}</ID></HEADER><BODY><DESC><STATICVARIABLES>'
+
+async def balance_catalog(gateway):
+    """Only static identities and parents. Never calculate balances in a collection."""
+    groups = {}
+    for node in await gateway.collection("FinancialGroups", "Group", ["Name", "Parent"]):
+        name = node.get("NAME") or txt(node, "NAME")
+        if not _key(name) or name in groups:
+            raise ValueError("Missing or ambiguous Tally account group.")
+        groups[name] = txt(node, "PARENT")
+    ledgers = {}
+    for node in await gateway.collection("ReportLedgers", "Ledger", ["Name", "Parent"]):
+        name = node.get("NAME") or txt(node, "NAME")
+        key = _key(name)
+        if not key or key in ledgers or not txt(node, "PARENT"):
+            raise ValueError("Missing or ambiguous Tally ledger identity.")
+        ledgers[key] = (name, txt(node, "PARENT"))
+    if not groups or not ledgers:
+        raise ValueError("Tally did not return the account chart.")
+    return groups, ledgers
+
+
+async def ledger_point(gateway, catalog, cutoff):
+    """Read independent ledger totals from the built-in detailed Trial Balance."""
+    from app.services.native_trial_balance import _closing
+
+    groups, ledgers = catalog
+    group_keys = {_key(name) for name in groups}
+    if group_keys.intersection(ledgers):
+        raise ValueError("A Tally ledger and group share a name. Cannot distinguish their balances.")
+    balances = {}
+    if cutoff < gateway.first:
+        # Before trading begins only original book openings are meaningful.
+        nodes = await gateway.collection("BookOpenings", "Ledger", ["Name", "OpeningBalance"])
+        for node in nodes:
+            key = _key(node.get("NAME") or txt(node, "NAME"))
+            cells = node.findall("OPENINGBALANCE")
+            if key not in ledgers or key in balances or len(cells) != 1 or len(cells[0]):
+                raise ValueError("Incomplete or ambiguous opening ledger balance.")
+            balances[key] = -num((cells[0].text or "").strip() or "0")
+    else:
+        xml = (
+            '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
+            '<TYPE>Data</TYPE><ID>Trial Balance</ID></HEADER><BODY><DESC><STATICVARIABLES>'
             f'<SVCURRENTCOMPANY>{escape(gateway.company)}</SVCURRENTCOMPANY>'
-            f'<SVFROMDATE>{gateway.first:%Y%m%d}</SVFROMDATE><SVTODATE>{gateway.last:%Y%m%d}</SVTODATE>'
-            f'<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>'
-            f'<COLLECTION NAME="CB{label}"><TYPE>{kind}</TYPE><FETCH>{fetch}</FETCH>'
-            '<FILTER>CBReportIDs</FILTER></COLLECTION>'
-            f'<SYSTEM TYPE="Formulae" NAME="CBReportIDs">{condition}</SYSTEM>'
-            '</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
+            f'<SVFROMDATE TYPE="Date">{gateway.first:%d-%b-%Y}</SVFROMDATE>'
+            f'<SVTODATE TYPE="Date">{cutoff:%d-%b-%Y}</SVTODATE>'
+            '<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><EXPLODEFLAG>Yes</EXPLODEFLAG>'
+            '<DSPSHOWALLACCOUNTS>Yes</DSPSHOWALLACCOUNTS>'
+            '</STATICVARIABLES></DESC></BODY></ENVELOPE>'
+        )
         root = xml_root(await route_tally_xml(gateway.client, xml))
-        pending = set(batch)
-        for node in root.findall(f".//COLLECTION/{kind.upper()}"):
-            key = txt(node, "MASTERID")
-            name = (node.get("NAME") or txt(node, "NAME")).strip().casefold()
-            if key not in pending or ids[key] != name:
-                raise ValueError("Unexpected master in Tally balance export. Read the report again after checking the masters.")
-            if any(node.find(field.upper()) is None for field in fields if field in {"OpeningBalance", "ClosingBalance", "OpeningValue"}):
-                raise ValueError("Tally omitted a requested balance.")
-            pending.remove(key)
-            result.append(node)
-        if pending:
-            raise ValueError("Incomplete Tally balance export.")
-    return result
+        if root.tag != "ENVELOPE" or root.findtext(".//STATUS") == "0":
+            raise ValueError("Tally did not return a valid detailed Trial Balance.")
+        key = None
+        for node in root.iter():
+            if node.tag == "DSPACCNAME":
+                if key is not None or len(node.findall("DSPDISPNAME")) != 1:
+                    raise ValueError("Missing detailed Trial Balance amount.")
+                key = _key(txt(node, "DSPDISPNAME"))
+            elif node.tag == "DSPACCINFO":
+                if not key or key in balances:
+                    raise ValueError("Ambiguous detailed Trial Balance row.")
+                if key in ledgers:
+                    debit = _closing(node, "DR") or Decimal(0)
+                    credit = _closing(node, "CR") or Decimal(0)
+                    balances[key] = debit - credit
+                elif key not in group_keys:
+                    raise ValueError("Unexpected detailed Trial Balance row. Check the company chart.")
+                key = None
+        if key is not None:
+            raise ValueError("Incomplete detailed Trial Balance row.")
+    if balances.keys() != ledgers.keys() or any(not v.is_finite() for v in balances.values()):
+        raise ValueError("Tally omitted ledger balances. Check the detailed Trial Balance with all accounts visible.")
+    return {name: (parent, balances[key]) for key, (name, parent) in ledgers.items()}
 
 
 def category(parent, groups):
@@ -261,27 +282,15 @@ async def snapshot(client, as_of, *, purpose="close"):
 
 
 async def financial_ledgers(gateway, *, position=False):
-    groups = {n.get("NAME") or txt(n,"NAME"): txt(n,"PARENT")
-        for n in await gateway.collection("FinancialGroups", "Group", ["Name", "Parent"])}
+    catalog = await balance_catalog(gateway)
+    groups, _ = catalog
     ledgers = []
-    names = None
-    if position:
-        relevant = {"Current Assets", "Current Liabilities", "Bank Accounts", "Cash-in-Hand",
-                    "Sundry Debtors", "Sundry Creditors", "Stock-in-Hand"}
-        chart = await gateway.collection("PositionLedgers", "Ledger", ["Name", "Parent"])
-        if not chart or not groups:
-            raise ValueError("Tally omitted the closing position chart.")
-        names = [node.get("NAME") or txt(node, "NAME") for node in chart
-                 if group_ancestry(txt(node, "PARENT"), groups) & relevant]
-        if not names:
-            raise ValueError("Tally returned no current accounts for the closing position.")
-    for node in await dated_collection(gateway, "FinancialLedgers", "Ledger",
-                                       ["Name", "Parent", "ClosingBalance"], names=names):
-        raw = node.findtext("CLOSINGBALANCE")
-        if raw is None:
-            raise ValueError("Tally ledger export omitted a closing balance")
-        balance = -num(raw or "0")  # Tally negative is debit; internal positive is debit.
-        parent = txt(node, "PARENT")
+    relevant = {"Current Assets", "Current Liabilities", "Bank Accounts", "Cash-in-Hand",
+                "Sundry Debtors", "Sundry Creditors", "Stock-in-Hand"}
+    balances = await ledger_point(gateway, catalog, gateway.last)
+    for name, (parent, balance) in balances.items():
+        if position and not group_ancestry(parent, groups) & relevant:
+            continue
         if balance or parent in ROOTS or parent in groups:
             # Even zero-balance bank/cash accounts are needed for movement reports.
             try: resolved = category(parent,groups)
@@ -289,11 +298,13 @@ async def financial_ledgers(gateway, *, position=False):
                 if balance: raise
                 continue
             ancestry = group_ancestry(parent, groups)
-            ledgers.append({"name": node.get("NAME") or txt(node,"NAME"), "parent": parent,
+            ledgers.append({"name": name, "parent": parent,
                 "category": resolved, "balance": balance, "groups": ancestry,
                 "bank_account": bool(ancestry & {"Bank Accounts","Bank OD A/c","Bank OCC A/c"}),
                 "cash_account": bool(ancestry & {"Bank Accounts","Cash-in-Hand","Bank OD A/c","Bank OCC A/c"}),
                 "investing_account": bool(ancestry & {"Fixed Assets","Investments"})})
+    if position and not ledgers:
+        raise ValueError("Tally returned no current accounts for the closing position.")
     return ledgers
 
 

@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.models.voucher import Voucher
-from app.services.financial_reports import dated_collection, group_ancestry, stock_summary_nodes
+from app.services.financial_reports import balance_catalog, ledger_point, group_ancestry, stock_summary_nodes
 from app.services.linked_tally import TallyGateway, num, quantity, txt
 from app.services.tally_report_data import tally_report_vouchers
 
@@ -131,22 +131,6 @@ def vat_dashboard(vouchers):
                         "Output less input": totals["Output"] - totals["Input"]}, "rows": rows}
 
 
-async def ledger_balances(gateway, as_of, books, *, names=None):
-    # At the start of books there is no preceding period to query.
-    field = "OpeningBalance" if as_of < books else "ClosingBalance"
-    point = TallyGateway(gateway.client, gateway.company, books, max(books, as_of))
-    nodes = await dated_collection(point, "ControlBalances", "Ledger", ["Name", "Parent", field], names=names)
-    balances = {}
-    for node in nodes:
-        name = node.get("NAME") or txt(node, "NAME")
-        if not name or name in balances or node.find(field.upper()) is None:
-            raise ValueError("Tally returned missing or ambiguous ledger balances.")
-        balances[name] = (txt(node, "PARENT"), -num(txt(node, field.upper()) or "0"))
-    if not balances:
-        raise ValueError("Tally returned no ledger balances.")
-    return balances
-
-
 def reconcile(opening, closing, vouchers, view, banks, vat_names):
     activity = defaultdict(list)
     for v in vouchers:
@@ -265,8 +249,10 @@ async def controls(client, start, end, view, *, bank_account=None):
         opening, closing = await vat_snapshots(gateway, books, start, end, vat_names)
         vat_names = set(opening)
     else:
-        opening = await ledger_balances(gateway, start - timedelta(days=1), books)
-        closing = await ledger_balances(gateway, end, books)
+        gateway.first = books
+        catalog = await balance_catalog(gateway)
+        opening = await ledger_point(gateway, catalog, start - timedelta(days=1))
+        closing = await ledger_point(gateway, catalog, end)
     vouchers = await tally_report_vouchers(client, start, end)
     report = reconcile(opening, closing, vouchers, view, banks, vat_names)
     if bank_account is not None:
