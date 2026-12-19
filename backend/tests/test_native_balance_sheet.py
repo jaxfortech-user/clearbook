@@ -79,6 +79,27 @@ class NativeBalanceTests(unittest.IsolatedAsyncioTestCase):
                 await self.read()
             self.send.assert_awaited_once()
 
+    def test_condensed_explicit_empty_groups_and_trailing_blank(self):
+        xml = statement(("Capital Account", ""), ("Loans (Liability)", ""),
+                        ("Current Liabilities", "20584.55"), ("Profit &amp; Loss A/c", "7463.00"),
+                        ("Fixed Assets", "-1800.00"), ("Current Assets", "-26247.55"),
+                        ("Investments", "")).replace("<BSAMT><BSSUBAMT/><BSMAINAMT/></BSAMT>", "")
+        result = parse_balance_sheet(xml)
+        self.assertEqual(result["total_assets"], 28047.55)
+        self.assertEqual(result["total_liabilities_and_equity"], 28047.55)
+        self.assertEqual(result["total_equity"], 7463)
+        self.assertEqual(result["liabilities"][0]["amount"], 0)
+        self.assertEqual(result["assets"][-1]["amount"], 0)
+        for broken in (xml.replace("<BSMAINAMT></BSMAINAMT>", "", 1),
+                       xml.replace("<BSAMT><BSSUBAMT/><BSMAINAMT></BSMAINAMT></BSAMT>", "", 1),
+                       statement(("Capital Account", ""), ("Current Assets", ""))):
+            with self.assertRaises(ValueError):
+                parse_balance_sheet(broken)
+
+    def test_blank_first_column_does_not_hide_populated_amount(self):
+        xml = REPORT.replace("<BSAMT>", "<BSAMT><BSSUBAMT/><BSMAINAMT/></BSAMT><BSAMT>", 1)
+        self.assertEqual(parse_balance_sheet(xml), parse_balance_sheet(REPORT))
+
     def test_refuses_incomplete_ambiguous_and_unbalanced_responses(self):
         for xml in ("<ENVELOPE/>", REPORT.replace("500", "500.01"), REPORT.replace("500", "NaN"),
                     REPORT.replace("500", ""), REPORT.replace("Current Assets", "Fixed Assets"),

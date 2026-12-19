@@ -21,26 +21,42 @@ _GROUPS = {label: section for section, labels in _SECTIONS.items() for label in 
 def _entries(root):
     """Tally pairs each display name with one amount and may add blank columns."""
     name = None
+    blank = False
+    populated = False
     for node in root.iter():
         if node.tag == "DSPDISPNAME":
             if name:
-                raise ValueError("Missing amount in Tally Balance Sheet.")
+                if not blank:
+                    raise ValueError("Missing amount in Tally Balance Sheet.")
+                yield name, Decimal(0)
             name = " ".join((node.text or "").split()).rstrip(":").strip()
+            blank = False
         elif node.tag == "BSAMT":
             if txt(node, "BSSUBAMT"):
                 raise ValueError("Expected a condensed Balance Sheet from Tally.")
             raw = txt(node, "BSMAINAMT")
             if not raw:
+                # A blank cell may precede a populated column. Only settle it
+                # at the row boundary, and only for an explicit empty pair.
+                main, sub = node.find("BSMAINAMT"), node.find("BSSUBAMT")
+                if main is None or sub is None or len(main) or len(sub):
+                    raise ValueError("Missing amount in Tally Balance Sheet.")
+                blank = True
                 continue
             if not name:
                 raise ValueError("Ambiguous or multi-column Tally Balance Sheet.")
             raw = raw.replace("(-)", "-").replace("- ", "-")
             if not re.fullmatch(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", raw):
                 raise ValueError("Invalid amount in Tally Balance Sheet.")
+            populated = True
             yield name, Decimal(raw.replace(",", ""))
             name = None
     if name:
-        raise ValueError("Incomplete Tally Balance Sheet.")
+        if not blank:
+            raise ValueError("Incomplete Tally Balance Sheet.")
+        yield name, Decimal(0)
+    if not populated:
+        raise ValueError("No populated amounts in Tally Balance Sheet.")
 
 
 def parse_balance_sheet(raw):
