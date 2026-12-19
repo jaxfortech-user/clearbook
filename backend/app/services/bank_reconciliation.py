@@ -35,11 +35,13 @@ async def reconciliation_bridge(db, rec, review=None, *, book_balance=None):
         book = book_balance
     else:
         try:
-            gateway = TallyGateway(client, client.tally_company, rec.period_start, rec.period_end)
-            company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
-            if not txt(company, "GUID") or txt(company, "GUID") != (client.tally_setup or {}).get("company_guid"):
-                raise ValueError("Verify this company's identity in company setup first")
-            ledger = await gateway.object("Ledger", rec.bank_account, ["Name", "ClosingBalance"])
+            from app.core.tally_routing import dashboard_tally_read
+            async with dashboard_tally_read(client):
+                gateway = TallyGateway(client, client.tally_company, rec.period_start, rec.period_end)
+                company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
+                if not txt(company, "GUID") or txt(company, "GUID") != (client.tally_setup or {}).get("company_guid"):
+                    raise ValueError("Verify this company's identity in company setup first")
+                ledger = await gateway.object("Ledger", rec.bank_account, ["Name", "ClosingBalance"])
             raw = ledger.findtext("CLOSINGBALANCE")
             if raw is None:
                 raise ValueError("Tally did not supply the bank book balance")

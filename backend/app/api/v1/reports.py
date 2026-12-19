@@ -1,6 +1,4 @@
 """Financial reports with fail-closed responses and tenant-scoped access."""
-import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape
 from datetime import date
 from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -9,7 +7,7 @@ from sqlalchemy import select
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, tenant_filter
-from app.core.tally_routing import dashboard_tally_read, route_tally_xml
+from app.core.tally_routing import dashboard_tally_read
 from app.models.client import Client
 from app.models.user import User
 from app.services.tally_report_data import tally_report_vouchers, tally_bill_rows
@@ -101,66 +99,6 @@ async def get_trading_dashboard_profit(
         raise HTTPException(409, f"Tally profit and loss is unavailable: {exc}") from exc
 
 
-# ── Tally XML builders ────────────────────────────────────────────────────────
-
-def _trial_balance_xml(company: str, from_date: str, to_date: str) -> str:
-    return f"""<ENVELOPE>
-  <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
-  <BODY><EXPORTDATA>
-    <REQUESTDESC>
-      <REPORTNAME>Trial Balance</REPORTNAME>
-      <STATICVARIABLES>
-        <SVFROMDATE>{from_date}</SVFROMDATE>
-        <SVTODATE>{to_date}</SVTODATE>
-        <SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>
-        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-      </STATICVARIABLES>
-    </REQUESTDESC>
-  </EXPORTDATA></BODY>
-</ENVELOPE>"""
-
-
-def _parse_trial_balance(xml_text: str, period: str) -> dict:
-    """Parse Tally Trial Balance XML into structured groups."""
-    try:
-        root = ET.fromstring(xml_text)
-        groups: dict = {}
-
-        for ledger in root.iter("LEDGER"):
-            name = ledger.findtext("NAME") or ledger.get("NAME", "Unknown")
-            parent = ledger.findtext("PARENT") or "Uncategorised"
-            closing_dr = -float(ledger.findtext("CLOSINGBALANCE") or 0)
-            closing_cr = 0.0
-            if closing_dr < 0:
-                closing_cr = abs(closing_dr)
-                closing_dr = 0.0
-
-            if parent not in groups:
-                groups[parent] = []
-            groups[parent].append({
-                "ledger": name,
-                # This Tally response only supplies closing balances. Never present
-                # unavailable opening/transaction movements as genuine zeroes.
-                "opening_dr": None, "opening_cr": None,
-                "transactions_dr": None, "transactions_cr": None,
-                "closing_dr": closing_dr,
-                "closing_cr": closing_cr,
-            })
-
-        total_dr = sum(e["closing_dr"] for g in groups.values() for e in g)
-        total_cr = sum(e["closing_cr"] for g in groups.values() for e in g)
-
-        return {
-            "report_type": "trial_balance",
-            "period": period,
-            "source": "tally",
-            "groups": [{"name": k, "entries": v} for k, v in groups.items()],
-            "totals": {"debit": round(total_dr, 2), "credit": round(total_cr, 2)},
-        }
-    except Exception:
-        return None
-
-
 @router.get("/tally")
 async def get_tally_report(
     client_id: str = Query(...),
@@ -202,7 +140,7 @@ async def get_tally_report(
         if report_type == "profit_loss":
             parsed, guid = await read_profit_loss(client, date.fromisoformat(_from), date.fromisoformat(_to))
         else:
-            end = await snapshot(client,date.fromisoformat(_to))
+            end = await snapshot(client,date.fromisoformat(_to), purpose="trial")
             guid = end["company_guid"]
             groups = {}
             for row in end["ledgers"]:
@@ -310,7 +248,7 @@ async def get_stock_on_hand(client_id: str = Query(...), db: AsyncSession = Depe
     from app.services.financial_reports import snapshot
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
     try:
-        data=await snapshot(client,as_of_date or date.today())
+        data=await snapshot(client,as_of_date or date.today(), purpose="inventory")
     except Exception as exc:
         raise HTTPException(409,f"Inventory report unavailable: {exc}")
     return {"client_id":client_id,"as_of_date":as_of_date or date.today(),"items":data["stock_rows"],"total_value":float(data["stock"]),
@@ -329,7 +267,8 @@ async def get_vat201(
     from types import SimpleNamespace
     from datetime import timedelta
     from app.services.vat_workpaper import compute_boxes
-    from app.services.financial_reports import snapshot
+    from app.services.financial_reports import verified_point
+    from app.services.report_views import ledger_balances
     start=date.fromisoformat(from_date or f"{date.today().year}-04-01")
     end=date.fromisoformat(to_date or date.today().isoformat())
     if start>end:raise HTTPException(422,"Start date must be before end date")
@@ -395,16 +334,20 @@ async def get_vat201(
                 "amount":float(v["amount"]),"tax_amount":float(v["tax_amount"]),"document_id":None,
                 "tally_verified_at":"live"} for v in live if v["id"] in source_ids]
 
-            before=await snapshot(client,start-timedelta(days=1),include_stock=False)
-            after=await snapshot(client,end,include_stock=False)
-            before_balances={r["name"].casefold():r["balance"] for r in before["ledgers"]}
-            after_balances={r["name"].casefold():r["balance"] for r in after["ledgers"]}
             requested={role:configuration[f"{role}_ledger"] for role in ("input","output")}
             if len({name.casefold() for name in requested.values()})!=2:
                 raise ValueError("Select separate input and output VAT control ledgers in the reviewed workpaper")
             setup_controls=set((client.tally_setup or {}).get("vat_control_ledgers") or [])
             if setup_controls and setup_controls!={name for name in requested.values()}:
                 raise ValueError("The workpaper VAT control ledgers differ from the verified Tally company setup")
+            gateway, _ = await verified_point(client, end)
+            if start < gateway.first:
+                raise ValueError("VAT period starts before this company's books.")
+            async def controls_at(cutoff):
+                balances = await ledger_balances(gateway, cutoff, gateway.first, names=requested.values())
+                return {name.casefold(): amount for name, (_, amount) in balances.items()}
+            before_balances = await controls_at(start - timedelta(days=1))
+            after_balances = await controls_at(end)
             for role,name in requested.items():
                 key=name.casefold()
                 if key not in before_balances or key not in after_balances:
@@ -664,26 +607,19 @@ async def get_party_ledger(
 
     from datetime import timedelta
     from decimal import Decimal
-    from app.services.linked_tally import TallyGateway, num, txt
+    from app.services.financial_reports import verified_point
+    from app.services.linked_tally import num, txt
     client=(await db.execute(select(Client).where(Client.id==client_id))).scalar_one()
     try:
-        # Read only the selected party's ledger balance for the opening point.
-        # A full financial snapshot also exports every ledger and stock item,
-        # which is unnecessary here and can make Tally unresponsive.
-        if not client.tally_company:
-            raise ValueError("Configure this company's Tally connection before loading the party ledger")
-        opening_date = _from-timedelta(days=1)
-        gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), opening_date)
-        company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
-        guid = txt(company, "GUID")
-        configured_guid = (client.tally_setup or {}).get("company_guid")
-        if not guid or guid != configured_guid:
-            raise ValueError("The selected Tally company identity is not verified")
-        ledger = await gateway.object("Ledger", party_name, ["Name", "Parent", "ClosingBalance"])
-        raw_opening = txt(ledger, "ClosingBalance")
-        if not raw_opening:
+        if _from > _to:
+            raise ValueError("Choose an end date on or after the start date.")
+        gateway, _ = await verified_point(client, _to)
+        field = "OpeningBalance" if _from <= gateway.first else "ClosingBalance"
+        gateway.last = max(gateway.first, _from - timedelta(days=1))
+        ledger = await gateway.object("Ledger", party_name, ["Name", "Parent", field])
+        if ledger.find(field.upper()) is None:
             raise ValueError("Tally did not return this party's opening balance")
-        opening = -num(raw_opening)  # Tally negative is debit; internal positive is debit.
+        opening = -num(txt(ledger, field.upper()) or "0")
         vouchers=await tally_report_vouchers(client,_from,_to)
     except Exception as exc:
         raise HTTPException(409,f"Live Tally party ledger unavailable: {exc}")

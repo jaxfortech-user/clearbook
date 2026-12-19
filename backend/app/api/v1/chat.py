@@ -571,7 +571,8 @@ async def _evidence_context(db: AsyncSession, user, client, period, question: st
             if any(token in question.casefold() for token in ("expense", "cost")):
                 try:
                     from app.services.financial_reports import cash_flow_ledger_chart
-                    chart = await cash_flow_ledger_chart(client)
+                    async with dashboard_tally_read(client):
+                        chart = await cash_flow_ledger_chart(client)
                     expense_ledgers = {item["name"].strip().casefold() for item in chart if item.get("category") == "expenses"}
                     expense_totals: dict[str, dict] = {}
                     for row in live_rows:

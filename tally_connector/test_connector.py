@@ -12,6 +12,27 @@ import connector as c
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(c._recovering, clear=True))
+        self.enterContext(patch.object(c, "pending_local_read", return_value=False))
+        self.enterContext(patch.object(c, "RECOVERY_SECONDS", 0))
+
+    async def test_reconnect_respects_cooldown_and_checks_pending_before_resuming(self):
+        clock = [100]
+        with patch.object(c, "monotonic", lambda: clock[0]), patch.object(
+                c, "RECOVERY_SECONDS", 120), patch.object(c, "_state", "checking"), patch.object(
+                c, "pending_local_read", side_effect=[False, True, False]) as pending, patch.object(
+                c, "forward_to_tally", AsyncMock(side_effect=[TimeoutError(),
+                '<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><COLLECTION/></ENVELOPE>'])) as send:
+            for now in (100, 115, 219, 220, 325):
+                clock[0] = now
+                self.assertEqual((await c.probe("localhost", 9000))[0], "unresponsive")
+            self.assertEqual(pending.call_count, 2)
+            send.assert_awaited_once()
+            clock[0] = 340
+            self.assertEqual((await c.probe("localhost", 9000))[0], "no_company")
+            self.assertEqual(send.await_count, 2)
+
     async def test_wait_for_tally_to_release_timed_out_connections(self):
         with patch.object(c, "_state", "unresponsive"), patch.object(
                 c, "pending_local_read", side_effect=[True, False]), patch.object(

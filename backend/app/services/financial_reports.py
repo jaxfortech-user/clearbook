@@ -1,5 +1,5 @@
 """Company-verified Tally ledger/stock snapshots, with explicit group classification."""
-from datetime import date, timedelta
+from datetime import date, datetime
 from decimal import Decimal
 from xml.sax.saxutils import escape
 from app.services.linked_tally import TallyGateway, txt, num, xml_root
@@ -27,19 +27,72 @@ def group_ancestry(parent, groups):
     return ancestry
 
 
-async def dated_collection(gateway, label, kind, fields):
-    xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
-        f'<TYPE>Collection</TYPE><ID>CB{label}</ID></HEADER><BODY><DESC><STATICVARIABLES>'
-        f'<SVCURRENTCOMPANY>{escape(gateway.company)}</SVCURRENTCOMPANY>'
-        f'<SVFROMDATE>{gateway.first:%Y%m%d}</SVFROMDATE><SVTODATE>{gateway.last:%Y%m%d}</SVTODATE>'
-        f'<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>'
-        f'<COLLECTION NAME="CB{label}"><TYPE>{kind}</TYPE><FETCH>{escape(",".join(fields))}</FETCH>'
-        '</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
-    root = xml_root(await route_tally_xml(gateway.client, xml))
-    collection = root.find('.//COLLECTION')
-    if collection is None:
-        raise ValueError(f"Tally did not return the {label} collection")
-    return list(collection.iter(kind.upper()))
+BALANCE_BATCH_SIZE = 16
+
+
+def books_start(company):
+    raw = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
+    try:
+        return datetime.strptime(raw, "%Y%m%d").date()
+    except ValueError as exc:
+        raise ValueError("Tally did not return a valid start of books.") from exc
+
+
+async def dated_collection(gateway, label, kind, fields, *, names=None):
+    """Calculate dated balances in small, independently checked exports.
+
+    Filter on numeric master IDs only. Names can contain TDL operators and
+    quotes. Never fall back to an unfiltered balance calculation on failure.
+    """
+    if kind not in {"Ledger", "StockItem"} or gateway.first > gateway.last:
+        raise ValueError("Invalid report balance request.")
+    catalog = await gateway.collection(f"Report{kind}IDs", kind, ["Name", "MasterID"])
+    if not catalog and kind == "StockItem":
+        return []
+    selected = None if names is None else {name.strip().casefold() for name in names}
+    ids, seen = {}, set()
+    for node in catalog:
+        if node.tag != kind.upper():
+            raise ValueError("Unexpected object in Tally master list.")
+        name = (node.get("NAME") or txt(node, "NAME")).strip().casefold()
+        if selected is not None and name not in selected:
+            continue
+        key = txt(node, "MASTERID")
+        if not name or name in seen or not key.isascii() or not key.isdecimal() or int(key) <= 0 or key in ids:
+            raise ValueError("Missing or ambiguous Tally master identity.")
+        ids[key] = name
+        seen.add(name)
+    if not ids or (selected is not None and seen != selected):
+        raise ValueError("Tally did not return all requested masters.")
+    result = []
+    keys = list(ids)
+    fetch = escape(",".join(["MasterID", *fields]))
+    for pos in range(0, len(keys), BALANCE_BATCH_SIZE):
+        batch = keys[pos:pos + BALANCE_BATCH_SIZE]
+        condition = " OR ".join(f"($MasterID = {key})" for key in batch)
+        xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
+            f'<TYPE>Collection</TYPE><ID>CB{label}</ID></HEADER><BODY><DESC><STATICVARIABLES>'
+            f'<SVCURRENTCOMPANY>{escape(gateway.company)}</SVCURRENTCOMPANY>'
+            f'<SVFROMDATE>{gateway.first:%Y%m%d}</SVFROMDATE><SVTODATE>{gateway.last:%Y%m%d}</SVTODATE>'
+            f'<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>'
+            f'<COLLECTION NAME="CB{label}"><TYPE>{kind}</TYPE><FETCH>{fetch}</FETCH>'
+            '<FILTER>CBReportIDs</FILTER></COLLECTION>'
+            f'<SYSTEM TYPE="Formulae" NAME="CBReportIDs">{condition}</SYSTEM>'
+            '</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>')
+        root = xml_root(await route_tally_xml(gateway.client, xml))
+        pending = set(batch)
+        for node in root.findall(f".//COLLECTION/{kind.upper()}"):
+            key = txt(node, "MASTERID")
+            name = (node.get("NAME") or txt(node, "NAME")).strip().casefold()
+            if key not in pending or ids[key] != name:
+                raise ValueError("Unexpected master in Tally balance export. Read the report again after checking the masters.")
+            if any(node.find(field.upper()) is None for field in fields if field in {"OpeningBalance", "ClosingBalance", "OpeningValue"}):
+                raise ValueError("Tally omitted a requested balance.")
+            pending.remove(key)
+            result.append(node)
+        if pending:
+            raise ValueError("Incomplete Tally balance export.")
+    return result
 
 
 def category(parent, groups):
@@ -60,7 +113,7 @@ async def expense_ledger_names(client):
     """
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection before loading expense analysis")
-    gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), date.today())
+    gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
     company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
     guid = txt(company, "GUID")
     if not guid or guid != (client.tally_setup or {}).get("company_guid"):
@@ -87,7 +140,7 @@ async def cash_flow_ledger_chart(client):
     """Read only ledger/group masters needed to classify cash-flow movements."""
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection before loading cash flow")
-    gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), date.today())
+    gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
     company = await gateway.object("Company", client.tally_company, ["Name", "GUID"])
     guid = txt(company, "GUID")
     if not guid or guid != (client.tally_setup or {}).get("company_guid"):
@@ -141,7 +194,7 @@ async def stock_summary_nodes(gateway):
     Only fetch static master metadata and reject grouped or partial answers.
     """
     import xml.etree.ElementTree as ET
-    masters = await gateway.stock_collection("ReportItems", ["Name", "Parent", "BaseUnits", "OpeningValue"])
+    masters = await gateway.stock_collection("ReportItems", ["Name", "Parent", "BaseUnits"])
     if not masters:
         return []
     xml = (f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>'
@@ -171,7 +224,10 @@ async def stock_summary_nodes(gateway):
             amount = node.find(".//DSPCLAMT")
         if closing is None or amount is None:
             raise ValueError("Tally Stock Summary omitted quantity or value. Check the report settings.")
-        for target, source in (("CLOSINGBALANCE", closing), ("CLOSINGVALUE", amount),
+        opening = node.find(".//DSPOPAMTA")
+        if opening is None:
+            opening = node.find(".//DSPOPAMT")
+        for target, source in (("OPENINGVALUE", opening), ("CLOSINGBALANCE", closing), ("CLOSINGVALUE", amount),
                                ("OPENINGBALANCE", node.find(".//DSPOPQTY"))):
             if source is not None:
                 ET.SubElement(master, target).text = (source.text or "").strip().replace("(-)", "-").strip()
@@ -181,25 +237,63 @@ async def stock_summary_nodes(gateway):
     return list(masters.values())
 
 
-async def snapshot(client, as_of, *, include_stock=True):
+async def verified_point(client, as_of):
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection first")
-    gateway = TallyGateway(client, client.tally_company, date(1900, 1, 1), as_of)
+    gateway = TallyGateway(client, client.tally_company, as_of, as_of)
     company = await gateway.object("Company", client.tally_company, ["Name", "GUID", "StartingFrom", "BooksFrom"])
     guid = txt(company, "GUID")
     if not guid or guid != (client.tally_setup or {}).get("company_guid"):
         raise ValueError("Verify this company identity in company setup before producing financial reports")
-    financial_start = txt(company,"STARTINGFROM")
-    if financial_start:
-        gateway.first = date(int(financial_start[:4]),int(financial_start[4:6]),int(financial_start[6:8]))
+    gateway.first = books_start(company)
+    if as_of < gateway.first:
+        raise ValueError("Select a date on or after the start of books.")
+    return gateway, company
+
+
+async def snapshot(client, as_of, *, purpose="close"):
+    gateway, company = await verified_point(client, as_of)
+    guid = txt(company, "GUID")
+    if purpose not in {"inventory", "trial", "position", "close"}:
+        raise ValueError("Unknown financial snapshot.")
+    ledgers = [] if purpose == "inventory" else await financial_ledgers(gateway, position=purpose == "position")
+    if purpose == "trial":
+        # Trial balance only needs the original opening values, never closing stock.
+        items = await dated_collection(gateway, "TrialOpenings", "StockItem", ["Name", "OpeningValue"])
+        opening = Decimal(0)
+        for item in items:
+            raw = item.findtext("OPENINGVALUE")
+            if raw is None:
+                raise ValueError("Tally omitted an opening inventory value.")
+            opening += abs(num(raw or "0"))
+        return {"ledgers": ledgers, "company_guid": guid, "opening_stock": opening}
+    if purpose in {"inventory", "position"}:
+        # Only closing figures are displayed. Avoid a full history of movements.
+        gateway.first = as_of
+    return await inventory_snapshot(gateway, company, ledgers, require_opening=purpose == "close")
+
+
+async def financial_ledgers(gateway, *, position=False):
     groups = {n.get("NAME") or txt(n,"NAME"): txt(n,"PARENT")
         for n in await gateway.collection("FinancialGroups", "Group", ["Name", "Parent"])}
     ledgers = []
-    for node in await dated_collection(gateway, "FinancialLedgers", "Ledger", ["Name", "Parent", "ClosingBalance"]):
+    names = None
+    if position:
+        relevant = {"Current Assets", "Current Liabilities", "Bank Accounts", "Cash-in-Hand",
+                    "Sundry Debtors", "Sundry Creditors", "Stock-in-Hand"}
+        chart = await gateway.collection("PositionLedgers", "Ledger", ["Name", "Parent"])
+        if not chart or not groups:
+            raise ValueError("Tally omitted the closing position chart.")
+        names = [node.get("NAME") or txt(node, "NAME") for node in chart
+                 if group_ancestry(txt(node, "PARENT"), groups) & relevant]
+        if not names:
+            raise ValueError("Tally returned no current accounts for the closing position.")
+    for node in await dated_collection(gateway, "FinancialLedgers", "Ledger",
+                                       ["Name", "Parent", "ClosingBalance"], names=names):
         raw = node.findtext("CLOSINGBALANCE")
         if raw is None:
             raise ValueError("Tally ledger export omitted a closing balance")
-        balance = -num(raw)  # Tally negative is debit; internal positive is debit.
+        balance = -num(raw or "0")  # Tally negative is debit; internal positive is debit.
         parent = txt(node, "PARENT")
         if balance or parent in ROOTS or parent in groups:
             # Even zero-balance bank/cash accounts are needed for movement reports.
@@ -213,8 +307,11 @@ async def snapshot(client, as_of, *, include_stock=True):
                 "bank_account": bool(ancestry & {"Bank Accounts","Bank OD A/c","Bank OCC A/c"}),
                 "cash_account": bool(ancestry & {"Bank Accounts","Cash-in-Hand","Bank OD A/c","Bank OCC A/c"}),
                 "investing_account": bool(ancestry & {"Fixed Assets","Investments"})})
-    if not include_stock:
-        return {"ledgers": ledgers, "company_guid": guid}
+    return ledgers
+
+
+async def inventory_snapshot(gateway, company, ledgers, *, require_opening):
+    client, guid = gateway.client, txt(company, "GUID")
     stock_rows = []
     opening_stock = Decimal(0)
     for node in await stock_summary_nodes(gateway):
@@ -223,7 +320,7 @@ async def snapshot(client, as_of, *, include_stock=True):
         if raw is None:
             raise ValueError("Tally stock export omitted valuation; financial statements cannot be finalised")
         opening = node.findtext("OPENINGVALUE")
-        if opening is None:
+        if require_opening and opening is None:
             raise ValueError("Tally stock export omitted opening valuation")
         opening_stock += abs(num(opening or "0"))
         qty = quantity(txt(node,"CLOSINGBALANCE"))[0] if txt(node,"CLOSINGBALANCE") else Decimal(0)

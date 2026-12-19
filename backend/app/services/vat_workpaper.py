@@ -91,6 +91,12 @@ async def evidence(db, period, configuration, require_closed=False):
         raise ValueError("Review the VAT return period dates")
     client = (await db.execute(select(Client).where(Client.id == period.client_id,
         Client.tenant_id == period.tenant_id))).scalar_one()
+    from app.core.tally_routing import dashboard_tally_read
+    async with dashboard_tally_read(client):
+        return await _live_evidence(client, start, end, configuration)
+
+
+async def _live_evidence(client, start, end, configuration):
     live = await tally_report_vouchers(client, start, end)
     # VAT is prepared from the verified live Tally company. Clearbook's local
     # voucher cache may lag behind Tally and must not silently omit transactions.

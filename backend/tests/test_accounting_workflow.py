@@ -331,7 +331,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 Result(rows=[]),Result(value='doc')]))
             review=[{'voucher_id':'v','source_document_id':'doc','reason':'Awaiting bank clearance',
                 'evidence_relevance_confirmed':confirmed}]
-            with patch('app.services.bank_reconciliation.TallyGateway',Gateway):
+            with patch('app.services.bank_reconciliation.TallyGateway',Gateway), patch(
+                    'app.core.tally_routing._connector_for_client', AsyncMock(return_value=NS(id='bank-pc'))):
                 bridge=await reconciliation_bridge(db,rec,review)
             self.assertEqual(bridge['outstanding'][0]['reviewed'],confirmed)
             self.assertEqual(bridge['all_reviewed'],confirmed)

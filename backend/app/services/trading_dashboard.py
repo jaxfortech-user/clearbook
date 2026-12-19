@@ -148,7 +148,7 @@ def closing_position(data):
 
 
 async def dashboard_position(client, end):
-    return closing_position(await snapshot(client, end))
+    return closing_position(await snapshot(client, end, purpose="position"))
 
 
 def dashboard_source(client, start, end):

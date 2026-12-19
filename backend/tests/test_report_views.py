@@ -11,7 +11,7 @@ from httpx import AsyncClient, ASGITransport
 from app.api.v1 import reports
 from app.core.database import get_db
 from app.core import tally_routing as routing
-from app.services import report_views as views
+from app.services import report_views as views, financial_reports as financial
 from app.services.tally_report_data import tally_report_vouchers
 
 AUG = date(2026, 8, 1)
@@ -29,7 +29,7 @@ BILL = ET.fromstring("""<VOUCHER><DATE>20260809</DATE><GUID>abc</GUID><MASTERID>
 
 class ReportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.client = SimpleNamespace(id="test", tenant_id="firm", tally_company="Test",
+        self.client = SimpleNamespace(id="test", name="Test", tenant_id="firm", tally_company="Test",
                                       tally_setup={"company_guid": "good"}, tally_direct_mode=False)
         self.connector = SimpleNamespace(id="test-pc", name="Test PC")
         self.enterContext(patch.object(routing, "_connector_for_client", AsyncMock(return_value=self.connector)))
@@ -78,6 +78,111 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ConnectionError, "recovering"):
                     await routing.route_tally_xml(self.client, xml)
             send.assert_awaited_once()
+
+    async def test_cancelled_export_pauses_pc_across_companies(self):
+        import asyncio
+        manager = routing.tunnel_manager
+        xml = "<TALLYREQUEST>Export</TALLYREQUEST>"
+        other = SimpleNamespace(id="other", tally_company="Different")
+        with patch.object(manager, "is_connected", return_value=True), patch.object(
+                manager, "tally_alive", return_value=True), patch.object(
+                manager, "send_and_wait", AsyncMock(side_effect=asyncio.CancelledError())) as send:
+            async with routing.dashboard_tally_read(self.client):
+                with self.assertRaisesRegex(ValueError, "switch companies"):
+                    await routing.route_tally_xml(other, xml)
+                with self.assertRaises(asyncio.CancelledError):
+                    await routing.route_tally_xml(self.client, xml)
+            async with routing.dashboard_tally_read(other):
+                with self.assertRaisesRegex(ConnectionError, "recovering"):
+                    await routing.route_tally_xml(other, xml)
+            send.assert_awaited_once()
+
+    async def test_batched_balances_require_exact_membership(self):
+        gateway = views.TallyGateway(self.client, "Test & Co", AUG, END)
+        def ledger(i):
+            return (f'<LEDGER NAME="Account {i}"><MASTERID>{i}</MASTERID>'
+                    '<PARENT>Current Assets</PARENT><CLOSINGBALANCE>-4</CLOSINGBALANCE></LEDGER>')
+        def response(*ids):
+            return "<ENVELOPE><COLLECTION>" + "".join(map(ledger, ids)) + "</COLLECTION></ENVELOPE>"
+        catalog = [ET.fromstring(ledger(i)) for i in range(1, 4)]
+        with patch.object(financial, "BALANCE_BATCH_SIZE", 2), patch.object(
+                views.TallyGateway, "collection", AsyncMock(return_value=catalog)), patch.object(
+                financial, "route_tally_xml", AsyncMock(side_effect=[
+                    response(2, 1), response(3), response(2), response(1), response(1, 1), response(1, 3)
+                ])) as send:
+            rows = await views.ledger_balances(gateway, END, AUG)
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows["Account 3"][1], Decimal(4))
+            first, second = [ET.fromstring(call.args[1]) for call in send.await_args_list]
+            self.assertEqual(first.findtext(".//SYSTEM"), "($MasterID = 1) OR ($MasterID = 2)")
+            self.assertEqual(second.findtext(".//SYSTEM"), "($MasterID = 3)")
+            self.assertEqual(first.findtext(".//SVCURRENTCOMPANY"), "Test & Co")
+            rows = await views.ledger_balances(gateway, END, AUG, names=["Account 2"])
+            self.assertEqual(list(rows), ["Account 2"])
+            self.assertEqual(ET.fromstring(send.await_args.args[1]).findtext(".//SYSTEM"), "($MasterID = 2)")
+            for _ in range(3):
+                with self.assertRaises(ValueError):
+                    await views.ledger_balances(gateway, END, AUG)
+            self.assertEqual(send.await_count, 6)
+
+    async def test_inventory_only_skips_ledgers_and_trial_skips_stock_summary(self):
+        item = ET.fromstring('<STOCKITEM NAME="Box"><OPENINGVALUE>-40</OPENINGVALUE></STOCKITEM>')
+        with patch.object(views.TallyGateway, "object", AsyncMock(return_value=COMPANY)), patch.object(
+                financial, "financial_ledgers", AsyncMock(return_value=[])) as ledgers, patch.object(
+                financial, "stock_summary_nodes", AsyncMock(return_value=[])) as summary, patch.object(
+                financial, "dated_collection", AsyncMock(return_value=[item])) as balances:
+            with self.assertRaisesRegex(ValueError, "start of books"):
+                await financial.snapshot(self.client, date(2026, 1, 1))
+            await financial.snapshot(self.client, END, purpose="inventory")
+            ledgers.assert_not_awaited()
+            balances.assert_not_awaited()
+            result = await financial.snapshot(self.client, END, purpose="trial")
+            self.assertEqual(result["opening_stock"], 40)
+            self.assertEqual(balances.await_args.args[2:], ("StockItem", ["Name", "OpeningValue"]))
+            summary.assert_awaited_once()
+
+    async def test_disconnect_stops_next_batch_and_does_not_retry(self):
+        manager = routing.tunnel_manager
+        with patch.object(manager, "is_connected", return_value=True), patch.object(
+                manager, "tally_alive", return_value=True), patch.object(
+                manager, "send_and_wait", AsyncMock(side_effect=ConnectionError("disconnected during request"))) as send:
+            with self.assertRaisesRegex(ConnectionError, "disconnected"):
+                await tally_report_vouchers(self.client, AUG, END)
+            with self.assertRaisesRegex(ConnectionError, "recovering"):
+                await tally_report_vouchers(self.client, AUG, END)
+            send.assert_awaited_once()
+
+    async def test_trial_balance_end_to_end_with_stock_and_no_full_valuation(self):
+        ledger = '<LEDGER NAME="Capital"><MASTERID>10</MASTERID><PARENT>Capital Account</PARENT>'
+        item = '<STOCKITEM NAME="Box"><MASTERID>20</MASTERID>'
+        replies = {
+            "CBFinancialGroups": '<GROUP NAME="Capital Account"/>',
+            "CBReportLedgerIDs": ledger + '</LEDGER>',
+            "CBFinancialLedgers": ledger + '<CLOSINGBALANCE>40</CLOSINGBALANCE></LEDGER>',
+            "CBReportStockItemIDs": item + '</STOCKITEM>',
+            "CBTrialOpenings": item + '<OPENINGVALUE>-40</OPENINGVALUE></STOCKITEM>',
+        }
+        def respond(pc, xml, timeout):
+            root = ET.fromstring(xml)
+            self.assertEqual(root.findtext(".//TALLYREQUEST"), "Export")
+            self.assertNotIn("19000101", xml)
+            self.assertNotIn("ClosingValue", xml)
+            if root.findtext(".//SUBTYPE") == "Company":
+                return '<ENVELOPE><COMPANY NAME="Test"><GUID>good</GUID><BOOKSFROM>20260729</BOOKSFROM></COMPANY></ENVELOPE>'
+            key = root.findtext(".//ID")
+            if key in {"CBFinancialLedgers", "CBTrialOpenings"}:
+                self.assertEqual(root.findtext(".//FILTER"), "CBReportIDs")
+                self.assertEqual(root.findtext(".//SVFROMDATE"), "20260729")
+            return "<ENVELOPE><COLLECTION>" + replies.pop(key) + "</COLLECTION></ENVELOPE>"
+        manager = routing.tunnel_manager
+        db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: self.client)))
+        with patch.object(manager, "is_connected", return_value=True), patch.object(
+                manager, "tally_alive", return_value=True), patch.object(
+                manager, "send_and_wait", AsyncMock(side_effect=respond)):
+            async with routing.dashboard_tally_read(self.client):
+                report = await reports.get_tally_report("test", "trial_balance", str(AUG), str(END), db)
+        self.assertEqual(replies, {})
+        self.assertEqual(report["totals"], {"debit": 40, "credit": 40})
 
     async def test_bank_controls_only_read_bank_balances(self):
         calls = []
@@ -131,7 +236,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(side_effect=[xml, "<ENVELOPE/>", xml.replace("Valve", "Primary")])) as send:
             data = views.stock_rows(await views.stock_summary_nodes(gateway), "stock-valuation")
             self.assertEqual(data["metrics"]["Closing value (AED)"], 60)
-            self.assertFalse({"ClosingBalance", "ClosingValue", "CostingMethod"} & set(catalog.await_args.args[1]))
+            self.assertFalse({"ClosingBalance", "ClosingValue", "OpeningValue", "CostingMethod"} & set(catalog.await_args.args[1]))
             self.assertIn("<ID>Stock Summary</ID>", send.await_args.args[1])
             for _ in range(2):
                 with self.assertRaises(ValueError):

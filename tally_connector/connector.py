@@ -6,6 +6,7 @@ Features: system tray icon, single-instance, auto-start on login.
 """
 
 import asyncio
+from time import monotonic
 import json
 import logging
 import os
@@ -119,6 +120,16 @@ _auth_error = False
 _state = "checking"
 _reload = threading.Event()
 HEALTH_INTERVAL = 15
+RECOVERY_SECONDS = 120
+# Preserve recovery across websocket reconnects. Heartbeats can still tell
+# the server the PC is unavailable without sending anything to Tally.
+_recovering = {}
+
+
+def pause_tally(host, port):
+    _recovering[host, port] = monotonic() + RECOVERY_SECONDS
+
+
 _HEALTH_XML = (
     "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>"
     "<TYPE>Collection</TYPE><ID>CBHealth</ID></HEADER><BODY><DESC>"
@@ -153,8 +164,20 @@ def pending_local_read(host, port):
 
 async def probe(host, port):
     """Require a completed XML export. A frozen Tally can still accept TCP."""
+    endpoint = (host, port)
+    if _recovering.get(endpoint, 0) > monotonic():
+        return "unresponsive", set()
+    state, names = await _probe_once(host, port)
+    if state == "unresponsive":
+        pause_tally(host, port)
+    else:
+        _recovering.pop(endpoint, None)
+    return state, names
+
+
+async def _probe_once(host, port):
     try:
-        if _state == "unresponsive" and await asyncio.to_thread(pending_local_read, host, port):
+        if (_state in {"unresponsive", "checking"} or (host, port) in _recovering) and await asyncio.to_thread(pending_local_read, host, port):
             return "unresponsive", set()
         xml = await asyncio.wait_for(forward_to_tally(_HEALTH_XML, host, port), 4)
         root = ET.fromstring(xml.replace("\x00", "").lstrip("\ufeff"))
@@ -294,16 +317,15 @@ async def session(ws, stop_event):
 
     while not stop_event.is_set() and not _reload.is_set():
         if loop.time() >= due:
-            started = loop.time()
             await publish(*await probe(_tally_host, _tally_port))
-            due = started + HEALTH_INTERVAL
         try:
             raw = await asyncio.wait_for(ws.recv(), max(0.01, min(1, due - loop.time())))
         except TimeoutError:
             continue
         msg = json.loads(raw)
         if msg.get("type") == "ping":
-            due = 0
+            if _state != "unresponsive":
+                due = 0
             continue
         rid, xml = msg.get("request_id"), msg.get("xml")
         if not rid or not xml:
@@ -318,6 +340,8 @@ async def session(ws, stop_event):
             else:
                 response = await asyncio.wait_for(forward_to_tally(xml, _tally_host, _tally_port), 27)
         except (httpx.HTTPError, TimeoutError) as exc:
+            if not isinstance(exc, httpx.ConnectError):
+                pause_tally(_tally_host, _tally_port)
             error = "Tally did not respond. Check the books before resending any posting."
             log.warning("Tally request %s failed (%s)", rid[:8], type(exc).__name__)
             await publish("offline" if isinstance(exc, httpx.ConnectError) else "unresponsive", set())

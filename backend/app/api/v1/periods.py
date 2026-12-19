@@ -256,7 +256,9 @@ async def _period_comparison(period: ClientPeriod, db: AsyncSession) -> dict:
         Client.tenant_id == period.tenant_id))).scalar_one()
     available, error, financial = False, "", None
     try:
-        financial = await snapshot(client, period.period_end)
+        from app.core.tally_routing import dashboard_tally_read
+        async with dashboard_tally_read(client):
+            financial = await snapshot(client, period.period_end)
         statements = balance_sheet(financial)
         if not statements["balanced"]: raise ValueError("Live financial balances do not reconcile")
         from app.services.accounting import verified_ledger_balances
@@ -841,10 +843,12 @@ async def analyze_vat_from_tally(
     try:
         from app.services.tally_report_data import tally_report_vouchers, tally_control_movements
         from app.services.linked_tally import TallyGateway, txt
-        live = await tally_report_vouchers(client, period.period_start, period.period_end)
-        identity = await TallyGateway(client, client.tally_company, period.period_start, period.period_end).object(
-            "Company", client.tally_company, ["Name", "GUID"]
-        )
+        from app.core.tally_routing import dashboard_tally_read
+        async with dashboard_tally_read(client):
+            live = await tally_report_vouchers(client, period.period_start, period.period_end)
+            identity = await TallyGateway(client, client.tally_company, period.period_start, period.period_end).object(
+                "Company", client.tally_company, ["Name", "GUID"]
+            )
         guid = txt(identity, "GUID")
         saved = (client.tally_setup or {}).get("vat_configuration") or {}
         saved_rules = saved.get("mappings", []) if saved.get("company_guid") == guid else []

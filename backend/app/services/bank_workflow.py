@@ -46,8 +46,10 @@ def live_identity(voucher, row, amount, account):
 
 
 async def read_book(client, rec):
-    report = await controls(client, rec.period_start, rec.period_end,
-                            "bank-statements", bank_account=rec.bank_account)
+    from app.core.tally_routing import dashboard_tally_read
+    async with dashboard_tally_read(client):
+        report = await controls(client, rec.period_start, rec.period_end,
+                                "bank-statements", bank_account=rec.bank_account)
     ledger = next((r for r in report["rows"] if r["Ledger"] == rec.bank_account), None)
     if not ledger or ledger["Difference"] != 0:
         raise ValueError("Check the selected bank and its opening and closing balances in Tally.")

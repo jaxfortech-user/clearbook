@@ -57,7 +57,7 @@ def stock_rows(nodes, view):
 
 
 async def inventory(client, start, end, view):
-    gateway, _ = await verified_gateway(client, start, end)
+    gateway, _ = await verified_gateway(client, start if view == "stock-summary" else end, end)
     return stock_rows(await stock_summary_nodes(gateway), view)
 
 
@@ -131,11 +131,11 @@ def vat_dashboard(vouchers):
                         "Output less input": totals["Output"] - totals["Input"]}, "rows": rows}
 
 
-async def ledger_balances(gateway, as_of, books):
+async def ledger_balances(gateway, as_of, books, *, names=None):
     # At the start of books there is no preceding period to query.
     field = "OpeningBalance" if as_of < books else "ClosingBalance"
     point = TallyGateway(gateway.client, gateway.company, books, max(books, as_of))
-    nodes = await dated_collection(point, "ControlBalances", "Ledger", ["Name", "Parent", field])
+    nodes = await dated_collection(point, "ControlBalances", "Ledger", ["Name", "Parent", field], names=names)
     balances = {}
     for node in nodes:
         name = node.get("NAME") or txt(node, "NAME")

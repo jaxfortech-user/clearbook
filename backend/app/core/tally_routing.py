@@ -38,6 +38,16 @@ _active_dashboard_pcs = set()
 _report_backoff = {}
 REPORT_BUDGET = 90
 REPORT_PAUSE = 0.15
+REPORT_COOLDOWN = 120
+
+
+def _pause_reports(key, xml, reason):
+    _report_backoff[key] = monotonic() + REPORT_COOLDOWN
+    # Never log raw XML, company or ledger names.
+    stage = re.search(r"<(?:SUBTYPE|ID)>([a-zA-Z ]{1,64})</", xml)
+    logger.warning("Tally report paused pc=%s stage=%s reason=%s", key,
+                   stage[1] if stage else "export", reason)
+
 
 
 async def _direct_http(host: str, port: int, xml_payload: str, timeout: float = 30.0) -> str:
@@ -83,8 +93,8 @@ async def dashboard_tally_read(client: Client, *, is_disconnected=None):
     key = ("connector", connector.id) if connector else ("direct", client.tally_host, client.tally_port)
     if key in _active_dashboard_pcs:
         raise ConnectionError("This Tally PC is already reading a report. Wait for that read to finish.")
+    token = _dashboard_route.set((connector, is_disconnected, key, monotonic() + REPORT_BUDGET, client.id))
     _active_dashboard_pcs.add(key)
-    token = _dashboard_route.set((connector, is_disconnected, key, monotonic() + REPORT_BUDGET))
     try:
         yield
     finally:
@@ -92,10 +102,22 @@ async def dashboard_tally_read(client: Client, *, is_disconnected=None):
         _active_dashboard_pcs.remove(key)
 
 
+@asynccontextmanager
+async def report_session(client):
+    """Standalone service reads share the enclosing report's PC and deadline."""
+    if _dashboard_route.get() is not None:
+        yield
+    else:
+        async with dashboard_tally_read(client):
+            yield
+
+
 async def route_tally_xml(client: Client, xml_payload: str) -> str:
     dashboard = _dashboard_route.get()
     if dashboard is not None:
-        connector, is_disconnected, key, deadline = dashboard
+        connector, is_disconnected, key, deadline, client_id = dashboard
+        if client.id != client_id:
+            raise ValueError("Cannot switch companies during a report.")
         if _report_backoff.get(key, 0) > monotonic():
             raise ConnectionError("Tally is recovering from a timeout. Reports pause for two minutes. Confirm Tally is responsive before trying again.")
         _report_backoff.pop(key, None)
@@ -123,9 +145,10 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
     timeout = TALLY_READ_TIMEOUT_SECONDS if read_only else 30.0
     if dashboard is not None:
         timeout = min(30.0, deadline - monotonic())
-        if timeout <= 0:
+        if timeout < 5:
             raise TimeoutError("Report time limit reached.")
     for attempt in range(attempts):
+        sent = False
         try:
             if connector is not None and tunnel_manager.is_connected(connector.id):
                 if dashboard is not None and tunnel_manager.has_pending_request(connector.id):
@@ -140,19 +163,36 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
                         f"Open '{client.tally_company}' on '{connector.name}' and wait for the next 15-second check."
                     )
                 logger.info("[TallyRoute] Via connector=%s client=%s", connector.id, client.id)
-                result = await tunnel_manager.send_and_wait(connector.id, xml_payload, timeout=timeout)
+                sent = True
+                request = tunnel_manager.send_and_wait(connector.id, xml_payload, timeout=timeout)
+                result = await asyncio.wait_for(request, timeout) if dashboard else await request
                 if dashboard and result.strip().startswith("<ERROR>"):
                     from xml.etree.ElementTree import fromstring
-                    raise ConnectionError(fromstring(result).text or "Tally connector failed to read the report.")
+                    message = fromstring(result).text or "Tally connector failed to read the report."
+                    if message.startswith(("Open ", "Invalid Tally company")):
+                        sent = False  # connector rejected the request before sending XML
+                    raise ConnectionError(message)
                 return result
 
             if direct:
                 logger.info("[TallyRoute] Via direct HTTP: %s:%s", client.tally_host, client.tally_port)
-                return await _direct_http(client.tally_host, client.tally_port, xml_payload, timeout=timeout)
+                sent = True
+                request = _direct_http(client.tally_host, client.tally_port, xml_payload, timeout=timeout)
+                return await asyncio.wait_for(request, timeout) if dashboard else await request
             break
-        except (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.ConnectError) as exc:
-            if dashboard and (isinstance(exc, (TimeoutError, httpx.TimeoutException)) or "did not respond" in str(exc)):
-                _report_backoff[key] = monotonic() + 120
+        except asyncio.CancelledError:
+            if dashboard and sent:
+                _pause_reports(key, xml_payload, "cancelled")
+            raise
+        except (ConnectionError, TimeoutError, httpx.TransportError) as exc:
+            if dashboard and sent:
+                _pause_reports(key, xml_payload, type(exc).__name__)
+                if isinstance(exc, TimeoutError):
+                    raise TimeoutError("Tally did not respond to the report. No entries were sent. Wait two minutes before trying again.") from exc
+                if "did not respond" in str(exc).lower() or isinstance(exc, httpx.TransportError):
+                    raise ConnectionError("Tally did not respond to the report. No entries were sent. Wait two minutes before trying again.") from exc
+            if not isinstance(exc, (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
+                raise
             if attempt + 1 >= attempts:
                 raise
             logger.warning("Read-only Tally request timed out; retrying once client=%s error=%s", client.id, exc)

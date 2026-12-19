@@ -154,21 +154,27 @@ async def tally_report_vouchers(client, start: date, end: date, *, include_inven
     """Export active voucher rows from Tally for the selected period."""
     if not client.tally_company:
         raise ValueError("Configure this company's Tally connection before loading reports")
-    gateway = TallyGateway(client, client.tally_company, start, end)
+    if start > end:
+        raise ValueError("Choose an end date on or after the start date.")
+    from app.core.tally_routing import report_session
+    async with report_session(client):
+        return await _read_windows(client, start, end, include_inventory)
+
+
+async def _read_windows(client, start, end, include_inventory):
+    gateway = TallyGateway(client, client.tally_company, end, end)
     company = await gateway.object("Company", client.tally_company, ["Name", "GUID", "BooksFrom", "StartingFrom"])
     guid = txt(company, "GUID")
     configured_guid = (client.tally_setup or {}).get("company_guid")
     if not guid or guid != configured_guid:
         raise ValueError("The selected Tally company identity is not verified")
     query_start = start
-    if start.year <= 1900:
-        raw_begin = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
+    raw_begin = txt(company, "BOOKSFROM") or txt(company, "STARTINGFROM")
+    if start.year <= 1900 or raw_begin:
         try:
             query_start = max(start, datetime.strptime(raw_begin, "%Y%m%d").date())
         except ValueError as exc:
             raise ValueError("Tally did not return the books start date. Cannot safely read outstanding bills.") from exc
-    if start > end:
-        raise ValueError("Choose an end date on or after the start date.")
     rows = []
     while query_start <= end:
         last = min(end, query_start.replace(day=monthrange(query_start.year, query_start.month)[1]))
