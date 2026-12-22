@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     SQS_QUEUE_URL: str
 
     OPENAI_API_KEY: str = ""
+    SIGNUP_TURNSTILE_SECRET: str = ""
+    SIGNUP_HOSTNAME: str = ""
     # Verified SES sender for alerts (e.g. "alerts@clearbook.example"). Empty = no email, in-app banner only.
     ALERT_EMAIL_FROM: str = ""
     ALLOWED_ORIGINS: List[str] = [

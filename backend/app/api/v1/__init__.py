@@ -31,6 +31,8 @@ include_business_router(parties_router, prefix="/parties", tags=["parties"])
 from app.api.v1.accounting_review import router as accounting_review_router
 include_business_router(accounting_review_router,prefix='/accounting-review',tags=['accounting-review'])
 api_router.include_router(auth_router)
+from app.api.v1.turnstile import router as turnstile_router
+api_router.include_router(turnstile_router)
 include_business_router(clients_router)
 include_business_router(documents_router,     prefix="/documents",           tags=["documents"])
 include_business_router(vouchers_router,      prefix="/vouchers",            tags=["vouchers"])
