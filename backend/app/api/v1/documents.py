@@ -23,6 +23,7 @@ from app.models.user import User
 from app.models.document import Document
 from app.models.voucher import Voucher
 from app.models.client import Client
+from app.services.subscriptions import meter
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
 from app.services.party_resolution import extract_text, resolve_side, classify_invoice_direction
 from app.services.logistics_extraction import normalize_logistics_locations
@@ -115,6 +116,7 @@ def _s3_presigned_url(s3_key: str, expiry: int = 3600) -> str:
 async def _run_extraction(doc_id: str):
     """Background task: download from S3, extract with Vision API, update DB."""
     tmp_path = None
+    tokens = [0, 0]
     async with AsyncSessionLocal() as db:
         try:
             result = await db.execute(select(Document).filter(Document.id == doc_id))
@@ -122,6 +124,7 @@ async def _run_extraction(doc_id: str):
             if not doc or doc.status in ('archived','voucher_created'):
                 return
 
+            await meter(db, doc.tenant_id, doc.id, event="attempt")
             doc.status = "processing"
             doc.updated_at = datetime.utcnow()
             await db.commit()
@@ -129,6 +132,7 @@ async def _run_extraction(doc_id: str):
             if doc.file_type not in ('pdf','jpg','jpeg','png','webp'):
                 # Preserve office/CSV uploads for openings and other evidence;
                 # they must never be submitted to the vision API as JPEG bytes.
+                await meter(db, doc.tenant_id, doc.id, event="used")
                 doc.document_type='supporting_file'; doc.status='needs_review'
                 doc.confidence_score=None
                 doc.extracted_data={'document_type':'supporting_file',
@@ -140,7 +144,8 @@ async def _run_extraction(doc_id: str):
             suffix = f".{doc.file_type}" if doc.file_type else ".jpg"
             tmp_path = await asyncio.to_thread(_download_from_s3_to_temp, doc.s3_key, suffix)
 
-            result_data = await asyncio.to_thread(extract_document, tmp_path)
+            from app.services.ai_extraction_service import measure_extraction
+            result_data = await asyncio.to_thread(measure_extraction, extract_document, tmp_path, tokens)
             result_data["source_text"] = await asyncio.to_thread(extract_text, tmp_path)
             result_data['source_text_method']='pdf_text'
             if not result_data['source_text'].strip():
@@ -188,6 +193,7 @@ async def _run_extraction(doc_id: str):
             doc.status = "extracted" if (confidence >= threshold and not trn_flags and not result_data.get('invoice_direction_review') and not result_data.get('source_evidence_review')) else "needs_review"
             doc.updated_at = datetime.utcnow()
 
+            await meter(db, doc.tenant_id, doc.id, event="used", tokens=tokens)
             await audit_log(db, "document", doc.id, "extraction_complete",
                             client_id=doc.client_id,tenant_id=doc.tenant_id,actor=doc.uploaded_by,
                             details={"document_type": doc.document_type,
@@ -203,6 +209,7 @@ async def _run_extraction(doc_id: str):
                 result = await db.execute(select(Document).filter(Document.id == doc_id).execution_options(populate_existing=True))
                 doc = result.scalar_one_or_none()
                 if doc and doc.status not in ('archived','voucher_created'):
+                    await meter(db, doc.tenant_id, doc.id, event="failed", tokens=tokens)
                     doc.status = "failed"
                     doc.extracted_data = {'error':'Extraction could not complete. Retry from the review queue.',
                         'error_type':type(e).__name__}
@@ -241,18 +248,17 @@ async def upload_document(
     if not file_bytes or len(file_bytes)>25*1024*1024:
         raise HTTPException(413,'Choose a non-empty file up to 25 MB')
     content_hash=hashlib.sha256(file_bytes).hexdigest()
-    if client_id:
-        # Serialise identical content uploads before checking; the database
-        # unique index is the final guard across all API instances.
-        from sqlalchemy import text
-        if db.bind.dialect.name=='postgresql':
-            lock_key=int.from_bytes(hashlib.sha256(f'{tid}:{client_id}:{content_hash}'.encode()).digest()[:8],'big',signed=True)
-            await db.execute(text('SELECT pg_advisory_xact_lock(:key)'),{'key':lock_key})
-        duplicate=(await db.execute(select(Document).where(Document.tenant_id==tid,
-            Document.client_id==client_id,Document.content_hash==content_hash,Document.status!='archived'))).scalar_one_or_none()
-        if duplicate:
-            return {'id':duplicate.id,'file_name':duplicate.file_name,'status':duplicate.status,
-                    'duplicate':True,'message':'This file is already uploaded for this company.'}
+    # Serialise identical content uploads before checking; the database
+    # unique index is the final guard across all API instances.
+    from sqlalchemy import text
+    if db.bind.dialect.name=='postgresql':
+        lock_key=int.from_bytes(hashlib.sha256(f'{tid}:{client_id}:{content_hash}'.encode()).digest()[:8],'big',signed=True)
+        await db.execute(text('SELECT pg_advisory_xact_lock(:key)'),{'key':lock_key})
+    duplicate=(await db.execute(select(Document).where(Document.tenant_id==tid,
+        Document.client_id==client_id,Document.content_hash==content_hash,Document.status!='archived').limit(1))).scalar_one_or_none()
+    if duplicate:
+        return {'id':duplicate.id,'file_name':duplicate.file_name,'status':duplicate.status,
+                'duplicate':True,'message':'This file is already uploaded for this company.'}
     file_type = ext.lstrip(".")
 
     doc_id = str(uuid.uuid4())
@@ -263,6 +269,7 @@ async def upload_document(
         "png": "image/png", "webp": "image/webp",
     }
     content_type = content_type_map.get(file_type, "application/octet-stream")
+    await meter(db, tid, doc_id, data=file_bytes, ext=ext)
     await asyncio.to_thread(_upload_to_s3, file_bytes, s3_key, content_type)
 
     doc = Document(
@@ -399,7 +406,10 @@ async def delete_document(
         raise HTTPException(404, "Document not found")
     if doc.status == "archived":
         return {"message": "Document is already archived", "id": doc_id, "retained": True}
+    if doc.status == "processing":
+        raise HTTPException(409, "Wait for processing to finish before archiving.")
     previous_status = doc.status
+    await meter(db, doc.tenant_id, doc.id, event="failed")
     doc.status = "archived"
     doc.updated_at = datetime.utcnow()
     await audit_log(db, "document", doc.id, "document_archived", client_id=doc.client_id,
@@ -465,6 +475,13 @@ async def trigger_extraction(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
+    if tenant_filter(user) and doc.tenant_id != user.tenant_id:
+        raise HTTPException(404, "Document not found")
+    if doc.document_type == "bank_statement":
+        raise HTTPException(409, "Use bank reconciliation to review this statement.")
+    if doc.status in ('uploaded', 'processing'):
+        raise HTTPException(409, "Extraction already queued")
+    await meter(db, doc.tenant_id, doc.id)
     if doc.status in ('voucher_created','archived'):
         raise HTTPException(409,'This source is linked or archived; review the existing record instead')
     doc.status = "uploaded"

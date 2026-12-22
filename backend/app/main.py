@@ -18,6 +18,8 @@ async def lifespan(app: FastAPI):
     alert_task = asyncio.create_task(run_alert_loop())
     from app.services.accounting_jobs import run_accounting_worker
     accounting_tasks=[asyncio.create_task(run_accounting_worker()) for _ in range(settings.ACCOUNTING_WORKERS)]
+    from app.services.trial_notices import run_notices
+    accounting_tasks.append(asyncio.create_task(run_notices()))
     app.state.accounting_tasks=accounting_tasks
     yield
     # Shutdown

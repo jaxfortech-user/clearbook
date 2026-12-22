@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 import re
 import base64
 import io
@@ -9,6 +10,26 @@ from openai import OpenAI
 from app.core.config import settings
 
 client = OpenAI(api_key=settings.OPENAI_API_KEY)
+
+_tokens = ContextVar("extraction_tokens", default=None)
+
+
+def measure_extraction(fn, path, usage):
+    token = _tokens.set(usage)
+    try:
+        return fn(path)
+    finally:
+        _tokens.reset(token)
+
+
+def _read_json(response):
+    counters = _tokens.get()
+    usage = getattr(response, "usage", None)
+    if counters is not None and usage is not None:
+        counters[0] += int(usage.prompt_tokens)
+        counters[1] += int(usage.completion_tokens)
+    return json.loads(response.choices[0].message.content)
+
 
 EXTRACTION_PROMPT = """You are a precise UAE accounting document extractor. Always return valid JSON only.
 
@@ -153,7 +174,7 @@ def extract_structured_data(raw_text: str, forms: dict) -> dict:
         response_format={"type": "json_object"},
         temperature=0,
     )
-    return json.loads(response.choices[0].message.content)
+    return _read_json(response)
 
 
 def extract_from_image_with_vision(image_bytes: bytes, mime_type: str) -> dict:
@@ -175,7 +196,7 @@ def extract_from_image_with_vision(image_bytes: bytes, mime_type: str) -> dict:
         response_format={"type": "json_object"},
         temperature=0,
     )
-    return json.loads(response.choices[0].message.content)
+    return _read_json(response)
 
 
 # -- New: file-path wrapper (called by background task in documents.py) --------
@@ -314,7 +335,7 @@ def _extract_from_multi_page_pdf(pages: list[tuple[bytes, str]], prompt: str = E
         response_format={"type": "json_object"},
         temperature=0,
     )
-    return json.loads(response.choices[0].message.content)
+    return _read_json(response)
 
 
 def _pdf_to_images(pdf_path: str, max_pages: int | None = None) -> list[tuple[bytes, str]]:
@@ -879,7 +900,7 @@ def extract_bank_statement(file_path: str) -> dict:
         response_format={"type": "json_object"},
         temperature=0,
     )
-    return json.loads(response.choices[0].message.content)
+    return _read_json(response)
 
 
 def _extract_bank_statement_csv(file_path: str) -> dict:
@@ -904,7 +925,7 @@ def _extract_bank_statement_csv(file_path: str) -> dict:
         response_format={"type": "json_object"},
         temperature=0,
     )
-    return json.loads(response.choices[0].message.content)
+    return _read_json(response)
 
 
 def _extract_bank_statement_excel(file_path: str) -> dict:
@@ -937,7 +958,7 @@ def _extract_bank_statement_excel(file_path: str) -> dict:
         response_format={"type": "json_object"},
         temperature=0,
     )
-    return json.loads(response.choices[0].message.content)
+    return _read_json(response)
 
 
 _BANK_STATEMENT_PROMPT = """Extract all transactions from this bank statement. Return a JSON object:

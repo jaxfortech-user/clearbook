@@ -732,6 +732,7 @@ export function resetChecklist(clientId: string, period?: string) {
 
 // ── Tenants (super_admin) ──────────────────────────────────────────────────────
 export interface TenantSummary {
+  managed?: boolean;
   id: string;
   name: string;
   slug: string;

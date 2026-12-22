@@ -5,16 +5,19 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Mail, LockKeyhole, ShieldCheck } from "lucide-react";
 import Image from "next/image";
 import skyline from "../skyline.png";
+import { PolicyLinks } from "@/app/policy-links";
 import { PublicHeader } from "../public-header";
 import styles from "../public.module.css";
 import { Button } from "@/components/ui/button";
-import { login } from "@/lib/api";
+import { GoogleIdentity } from "@/components/google-identity";
+import { api, type LoginResponse, login } from "@/lib/api";
 import { setToken, setAuthUser } from "@/lib/auth";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const next = searchParams.get("next") ?? "/dashboard";
+  const destination = searchParams.get("next") ?? "";
+  const next = /^\/(?![\/\\])/.test(destination) ? destination : "/dashboard";
 
   const [signup, setSignup] = useState(searchParams.get("mode") === "signup");
   const [admin, setAdmin] = useState("");
@@ -65,7 +68,7 @@ function LoginForm() {
         <section className={styles.card} aria-labelledby="access-title">
           <div className={styles.tabs}>
             <button disabled={loading} aria-pressed={!signup} onClick={() => switchMode(false)}>Sign in</button>
-            <button disabled={loading} aria-pressed={signup} onClick={() => switchMode(true)}>Sign up</button>
+            <button disabled={loading} aria-pressed={signup} onClick={() => switchMode(true)}>Request access</button>
           </div>
           <h2 id="access-title">{signup ? "Request access" : "Welcome back"}</h2>
           <p>{signup ? "Your firm administrator manages access. Send them a request from your email app." : "Sign in to your Jaxfor Finance account."}</p>
@@ -99,9 +102,19 @@ function LoginForm() {
               {signup ? "Open email draft" : loading ? "Signing in…" : "Sign in"} <ArrowRight size={18} />
             </Button>
           </form>
+          {!signup && <GoogleIdentity onToken={async token=>{
+            setLoading(true);
+            try{
+              const {access_token,...profile}=await api.post<LoginResponse>("/api/v1/auth/google",{token});
+              setToken(access_token); setAuthUser(profile); router.push("/dashboard");
+            }catch(e){setError(e instanceof Error ? e.message : "Sign-in failed")}
+            finally{setLoading(false)}
+          }}/>}
+          {process.env.NEXT_PUBLIC_TRIAL_ENABLED==="true" && <a className="block mt-4 text-blue-700 underline" href="/signup">Start a 7-day trial for a new firm</a>}
           <div className={styles.note}><ShieldCheck size={16} aria-hidden /> {signup ? "Access requires approval from your firm" : "Secure access for accountants and clients"}</div>
         </section>
       </main>
+    <PolicyLinks />
     </div>
   );
 }

@@ -203,7 +203,7 @@ export default function BankRecPage() {
               if (!selected) { setRec(null); return; }
               setRec(null); setUploading(true); setUploadError(null);
               try { setRec(await getReconciliation(selected)); } catch (error) { setUploadError(error instanceof Error ? error.message : "Could not open statement"); } finally { setUploading(false); }
-            }}><option value="">Select a statement</option>{visibleHistory.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status}</option>)}</select></label>
+            }}><option value="">Select a statement</option>{visibleHistory.map(row => <option key={row.id} value={row.id}>{row.bank_account} · {row.period_start} to {row.period_end} · {row.status} · {row.id.slice(0, 8)}</option>)}</select></label>
             {rec && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <Button type="button" size="sm" disabled={uploading || rec.status !== "in_progress"} onClick={handleRefreshMatches}>
                 <RefreshCw size={14} /> Run auto reconciliation
@@ -219,7 +219,7 @@ export default function BankRecPage() {
             {statement.filename} does not appear in this filtered list. Check the account and dates before uploading again.
           </div>}
           {rec && selected && <div className={finance.notice} role="status">
-            <strong>{rec.filename}</strong> · {selected.period_start} to {selected.period_end} · {selected.bank_account}
+            <strong>{rec.filename}</strong> · {rec.id.slice(0, 8)} · {selected.period_start} to {selected.period_end} · {selected.bank_account}
           </div>}
           {rec && <BankRun rec={rec} />}
           {rec && !rec.final_brs && <BankOutstandingReview key={rec.id} rec={rec} onChange={setRec} />}

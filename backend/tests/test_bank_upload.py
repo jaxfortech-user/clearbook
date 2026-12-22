@@ -21,7 +21,8 @@ class StatementUploadTests(unittest.IsolatedAsyncioTestCase):
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             conn.exec_driver_sql("CREATE TABLE clients (id TEXT PRIMARY KEY)")
             conn.exec_driver_sql("INSERT INTO clients VALUES ('client')")
-            for model in (bank.Document, AuditLog, bank.BankReconciliation, bank.BankTransaction):
+            from app.models.subscription import Subscription
+            for model in (Subscription, bank.Document, AuditLog, bank.BankReconciliation, bank.BankTransaction):
                 model.__table__.create(conn)
         session = self.enterContext(Session(engine, expire_on_commit=False))
         client = SimpleNamespace(id="client", period_locked_until=None)

@@ -61,6 +61,8 @@ async def create_client(
     data.pop("type", None)
 
     tid = tenant_filter(user) or "system"
+    from app.services.subscriptions import check_capacity
+    await check_capacity(db, tid, Client)
     client = Client(id=str(uuid.uuid4()), tenant_id=tid, **{k: v for k, v in data.items() if v is not None})
     db.add(client)
     await db.flush()
@@ -120,6 +122,9 @@ async def update_client(
         update_data["entity_type"] = payload.type
     update_data.pop("type", None)
 
+    if update_data.get("is_active") and not client.is_active:
+        from app.services.subscriptions import check_capacity
+        await check_capacity(db, client.tenant_id, Client)
     for key, value in update_data.items():
         setattr(client, key, value)
     client.updated_at = datetime.utcnow()

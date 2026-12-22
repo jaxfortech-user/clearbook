@@ -43,8 +43,16 @@ export default function TenantsPage() {
       router.replace("/dashboard");
       return;
     }
-    void load();
-  }, [load, router]);
+    const controller = new AbortController();
+    getTenants().then(rows => {
+      if (!controller.signal.aborted) setTenants(rows);
+    }).catch(e => {
+      if (!controller.signal.aborted) setError(e.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [router]);
 
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
@@ -112,6 +120,7 @@ export default function TenantsPage() {
         <div className={styles.heading}>
           <div>
             <h1>CA Firms</h1>
+            <a href="/admin/subscriptions" style={{color:"inherit",textDecoration:"underline"}}>Trial and subscription controls</a>
             <p>Manage firms, plans, and access to Jaxfor Finance.</p>
           </div>
           <Button type="button" onClick={openForm}><Plus aria-hidden /> Add CA firm</Button>
@@ -156,11 +165,11 @@ export default function TenantsPage() {
                     <td>{tenant.client_count}</td>
                     <td>
                       <span className={styles.status} data-active={tenant.is_active}>{tenant.is_active ? "Active" : "Inactive"}</span>
-                      <button type="button" className={styles.statusAction} disabled={updating !== null}
+                      {tenant.managed ? <a href="/admin/subscriptions">Manage subscription</a> : <button type="button" className={styles.statusAction} disabled={updating !== null}
                         aria-label={`${tenant.is_active ? "Deactivate" : "Activate"} ${tenant.name}`}
                         onClick={() => void toggleActive(tenant)}>
                         {updating === tenant.id ? "Updating…" : tenant.is_active ? "Deactivate" : "Activate"}
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 ))}

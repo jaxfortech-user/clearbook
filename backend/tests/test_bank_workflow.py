@@ -22,7 +22,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-            for model in (bank.Client, bank.Document, AuditLog, bank.BankReconciliation, bank.BankTransaction):
+            from app.models.subscription import Subscription
+            for model in (Subscription, bank.Client, bank.Document, AuditLog, bank.BankReconciliation, bank.BankTransaction):
                 model.__table__.create(conn)
             with patch.object(bank.Voucher.__table__.c.line_items, "type", JSON()):
                 bank.Voucher.__table__.create(conn)
@@ -188,3 +189,13 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(drafts["PAY-001"].bill_ref, "PI-001")
         self.assertEqual(drafts["FEE-001"].tax_amount, D("2.50"))
         self.assertTrue(all(v.status == "draft" and not v.tally_verified_at for v in drafts.values()))
+
+    async def test_same_pdf_with_reparsed_references_cannot_create_second_statement(self):
+        first = await self.upload()
+        self.statement["transactions"][0].update(reference="RC-001", description="Customer LLC")
+        with self.assertRaises(HTTPException) as exc:
+            await self.upload()
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertIn(first["id"][:8], exc.exception.detail)
+        self.assertEqual(self.session.query(bank.BankReconciliation).count(), 1)
+        self.book.assert_awaited_once()

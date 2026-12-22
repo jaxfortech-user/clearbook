@@ -27,9 +27,16 @@ class Settings(BaseSettings):
     EMAIL_PROVIDER: Literal["ses", "resend"] = "ses"
     EMAIL_FROM: str = ""
     RESEND_API_KEY: SecretStr = SecretStr("")
+    SIGNUP_ENABLED: bool = False
     SIGNUP_TURNSTILE_SECRET: str = ""
     SIGNUP_HOSTNAME: str = ""
-    # Verified SES sender for alerts (e.g. "alerts@clearbook.example"). Empty = no email, in-app banner only.
+    SIGNUP_GOOGLE_CLIENT_ID: str = ""
+    SIGNUP_BLOCKED_DOMAINS: str = "mailinator.com,guerrillamail.com,10minutemail.com,yopmail.com,temp-mail.org"
+    SIGNUP_TERMS_VERSION: str = "1"
+    EXTRACTION_INPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
+    EXTRACTION_OUTPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
+    TRIAL_EXTRACTION_TOKEN_LIMIT: int = Field(1000000, ge=1)
+    UPGRADE_EMAIL: str = ""
     ALERT_EMAIL_FROM: str = ""
     ALLOWED_ORIGINS: List[str] = [
         "http://localhost:3000",

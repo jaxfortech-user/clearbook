@@ -6,7 +6,8 @@ import { ArrowUpRight, BookOpen, Menu, X } from "lucide-react";
 import styles from "./public.module.css";
 import s from "./landing.module.css";
 
-export const signup = "/login?mode=signup";
+export const trials = process.env.NEXT_PUBLIC_TRIAL_ENABLED === "true";
+export const signup = trials ? "/signup" : "/login?mode=signup";
 export const productUrl = "/products/jaxfor-finance";
 
 export function PublicHeader({ marketing = false }: { marketing?: boolean }) {
@@ -31,7 +32,7 @@ export function PublicHeader({ marketing = false }: { marketing?: boolean }) {
         </nav>
         <div className={s.actions}>
           <Link href="/login">Sign in</Link>
-          <Link className={s.primary} href={signup}>Sign up</Link>
+          <Link className={s.primary} href={signup}>{trials ? "Start 7-day free trial" : "Sign up"}</Link>
           <button aria-label="Menu" aria-expanded={open} aria-controls="navigation" onClick={() => setOpen(!open)}>
             {open ? <X /> : <Menu />}
           </button>

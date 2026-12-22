@@ -40,6 +40,11 @@ async def _connector_for_token(token: str) -> Optional[tuple[str, str]]:
                 )
             )
         ).first()
+        if row:
+            from app.services.subscriptions import subscription
+            sub = await subscription(db, row[1])
+            if sub and (sub.suspended or sub.end <= datetime.utcnow()):
+                return None
     return (row[0], row[1]) if row else None
 
 

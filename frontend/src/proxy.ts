@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-const PUBLIC_PATHS = ["/login", "/", "/products/jaxfor-finance", "/jaxfor-finance.mp4", "/jaxfor-poster.jpg"];
+import { policies } from "./lib/policies";
+
+const PUBLIC_PATHS = [...Object.keys(policies), "/workspace-demo", "/signup", "/login", "/", "/products/jaxfor-finance", "/jaxfor-finance.mp4", "/jaxfor-poster.jpg"];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;

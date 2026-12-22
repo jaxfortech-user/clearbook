@@ -153,7 +153,8 @@ async def prepare_company(client_id:str,db=Depends(get_db),user=Depends(get_curr
     await enqueue_company_preparation(db,client.id,client.tenant_id,user.id,event)
     # Recover uploads from before durable extraction was introduced.
     pending=(await db.execute(select(Document).where(Document.tenant_id==client.tenant_id,
-        Document.client_id==client.id,Document.status.in_(['uploaded','processing','failed'])))).scalars().all()
+        Document.client_id==client.id,Document.document_type.is_distinct_from("bank_statement"),
+        Document.status.in_(['uploaded','processing','failed'])))).scalars().all()
     for doc in pending:
         active=(await db.execute(select(AccountingJob.id).where(AccountingJob.tenant_id==client.tenant_id,
             AccountingJob.target_id==doc.id,AccountingJob.action=='extract',

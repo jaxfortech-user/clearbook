@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, CirclePlay, Files, BookOpenCheck, ChartColumn, Plus, Check } from "lucide-react";
+import { PolicyLinks } from "@/app/policy-links";
 import { PublicHeader } from "./public-header";
 import { Preview } from "./preview";
 import s from "./landing.module.css";
@@ -11,7 +12,7 @@ const features = [
 ] as const;
 
 const questions = [
-  ["How do I join my firm?", "Choose Sign up, enter your work email and your firm administrator’s email, then send the draft in your email app. Your administrator arranges access."],
+  ["How do I join my firm?", "Choose Request access on the sign-in page, enter your work email and your firm administrator’s email, then send the draft in your email app. Your administrator arranges access."],
   ["Can I use my existing account?", "Yes. Choose Sign in and use the email and password your firm has set up for you."],
   ["Does uploading an invoice post it to Tally?", "No. Your team can review the extracted details and ledger allocations before approving and posting the voucher."],
   ["Where do the reports get their data?", "The trading dashboard reads from the selected Tally company through the connector. The example above uses sample figures."],
@@ -19,7 +20,7 @@ const questions = [
 ];
 
 function Signup() {
-  return <Link className={s.primary} href="/login?mode=signup">Get started <ArrowRight size={18} /></Link>;
+  return <Link className={s.primary} href={process.env.NEXT_PUBLIC_TRIAL_ENABLED === "true" ? "/signup" : "/login?mode=signup"}>{process.env.NEXT_PUBLIC_TRIAL_ENABLED === "true" ? "Start 7-day free trial" : "Get started"} <ArrowRight size={18} /></Link>;
 }
 
 export default function Home() {
@@ -71,5 +72,6 @@ export default function Home() {
       <Link href="/products/jaxfor-finance#pricing">Pricing</Link>
       <a href="#faq">FAQ</a><Link href="/login">Sign in</Link>
     </footer>
+    <PolicyLinks />
   </div>;
 }

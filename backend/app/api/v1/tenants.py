@@ -64,6 +64,8 @@ async def list_tenants(
 ):
     result = await db.execute(select(Tenant).order_by(Tenant.created_at.desc()))
     tenants = result.scalars().all()
+    from app.models.subscription import Subscription
+    enrolled = dict((await db.execute(select(Subscription.tenant_id, Subscription.suspended))).all())
     out = []
     for t in tenants:
         users_r = await db.execute(select(func.count()).where(User.tenant_id == t.id))
@@ -71,7 +73,8 @@ async def list_tenants(
         out.append({
             "id": t.id, "name": t.name, "slug": t.slug,
             "contact_email": t.contact_email, "contact_phone": t.contact_phone,
-            "plan": t.plan, "is_active": t.is_active, "notes": t.notes,
+            "plan": t.plan, "is_active": t.is_active and not enrolled.get(t.id), "notes": t.notes,
+            "managed": t.id in enrolled,
             "created_at": t.created_at.isoformat(),
             "user_count": users_r.scalar(),
             "client_count": clients_r.scalar(),
@@ -173,6 +176,9 @@ async def update_tenant(
     t = r.scalar_one_or_none()
     if not t:
         raise HTTPException(404, "Tenant not found")
+    from app.services.subscriptions import subscription
+    if await subscription(db, t.id) and (payload.plan is not None or payload.is_active is not None):
+        raise HTTPException(409, "Use subscription controls for this firm.")
     for field, val in payload.model_dump(exclude_none=True).items():
         setattr(t, field, val)
     await db.commit()
@@ -189,5 +195,8 @@ async def delete_tenant(
     t = r.scalar_one_or_none()
     if not t:
         raise HTTPException(404, "Tenant not found")
+    from app.services.subscriptions import subscription
+    if await subscription(db, t.id):
+        raise HTTPException(409, "Suspend the subscription to preserve accounting evidence.")
     await db.delete(t)
     await db.commit()

@@ -1,0 +1,139 @@
+// Browser smoke test with isolated responses; no live company or Tally writes.
+const {chromium}=require('playwright-core');
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const fs=require('node:fs');
+const path=require('node:path');
+(async()=>{
+ let browser,server;
+ try {
+  if(!process.env.TRIAL_TEST_EXTERNAL_SERVER){
+   let occupied=false;
+   try{await fetch('http://127.0.0.1:3116');occupied=true;}catch{}
+   assert(!occupied,'Test port 3116 is in use; stop the previous test server or set TRIAL_TEST_EXTERNAL_SERVER=1');
+   server=spawn(process.execPath,[require.resolve('next/dist/bin/next'),'start','--hostname','127.0.0.1','--port','3116'],{stdio:'ignore',windowsHide:true,detached:process.platform!=='win32'});
+   let available=false;
+   for(let i=0;i<100;i++){
+    try{available=(await fetch('http://127.0.0.1:3116')).ok;}catch{}
+    if(available)break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+   }
+   assert(available,'The isolated frontend test server did not start');
+  }
+  fs.mkdirSync('test-results',{recursive:true});
+  browser=await chromium.launch({headless:true});
+  const context=await browser.newContext({viewport:{width:1700,height:1000}});
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  const stub={plan:"trial",owner:true,used:1,documents:20,pages:50,pages_allocated:2,pending:0,
+    clients:1,seats:2,end:"2035-01-01T00:00:00Z",tenant_id:"demo"};
+  let googleSignup,emailSignup;
+  await page.route("**/*",async route=>{
+    const address=new URL(route.request().url());
+    if(address.hostname==="accounts.google.com")return route.fulfill({contentType:"application/javascript",body:"window.google={accounts:{id:{initialize:o=>window.googleCallback=o.callback,renderButton:()=>{}}}}"});
+    if(address.hostname==="challenges.cloudflare.com")return route.fulfill({contentType:"application/javascript",body:"window.turnstile={render:(host,o)=>{window.challenge=o;return 'id'},remove:()=>{}}"});
+    if(address.pathname.startsWith("/api/v1/")){
+      const endpoint=address.pathname.slice(8);
+      if(route.request().method()==="POST" && endpoint==="auth/trial" && route.request().postDataJSON().google_token)
+        return route.fulfill({json:{sent:false,google_proof:"x".repeat(43),name:"Test Google"},headers:{"Access-Control-Allow-Origin":"*"}});
+      if(route.request().method()==="POST" && endpoint==="auth/trial/verify" && route.request().postDataJSON().google_proof)
+        googleSignup=route.request().postDataJSON();
+      else if(route.request().method()==="POST" && endpoint==="auth/trial/verify")
+        emailSignup=route.request().postDataJSON();
+      const data=endpoint==="auth/trial/verify"?{access_token:"test",user_id:"owner",role:"ca_admin",tenant_id:"demo",email:"test@example.org"}:
+        endpoint==="tally-queue"?{clients:[],count:0}:endpoint==="auth/trial"?{sent:true}:endpoint==="subscription"?stub:
+        endpoint==="admin/turnstile"?{verified:true,hostname:"127.0.0.1"}:
+        endpoint==="admin/subscriptions"?{metrics:{total:1,monthly_fils:0,converted:0},items:[{...stub,name:"Example Firm"}]}:[];
+      return route.fulfill({json:data,headers:{"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"*","Access-Control-Allow-Methods":"*"}});
+    }
+    if(address.hostname==="127.0.0.1")return route.continue();
+    return route.abort();
+  });
+  await page.goto("http://127.0.0.1:3116/signup");
+  if(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID){
+    await page.waitForFunction(()=>window.googleCallback && window.challenge);
+    await page.evaluate(()=>{
+      window.googleCallback({credential:"test."+btoa(JSON.stringify({email:"tester@gmail.com"}))+".stub"});
+      window.challenge.callback("stub");
+    });
+    await page.getByRole("button",{name:"Continue with Google"}).click();
+    await page.getByText("Enter your firm details").waitFor();
+    assert.equal(await page.locator('input[name="name"]').inputValue(),"Test Google");
+    assert.equal(await page.locator('input[name="code"],input[name="password"]').count(),0);
+    for(const [key,value] of Object.entries({country:"India",firm:"Google test"}))
+      await page.locator('input[name="'+key+'"]').fill(value);
+    const mobile=page.getByLabel("Mobile number",{exact:true});
+    assert(await mobile.evaluate(el=>el.validity.valueMissing));
+    await mobile.fill("1234567890");
+    assert(!await mobile.evaluate(el=>el.checkValidity()));
+    await mobile.fill("+91 98765-43210");
+    await page.locator("input[type=checkbox]").check();
+    await page.getByRole("button",{name:"Start 7-day free trial"}).click();
+    await page.waitForURL("**/workspace");
+    assert.equal(googleSignup.google_proof,"x".repeat(43));
+    assert.equal(googleSignup.terms_version,"1");
+    assert.equal(googleSignup.mobile,"+919876543210");
+    assert.equal(googleSignup.accepted,true);
+    assert(!googleSignup.password && !googleSignup.code);
+    await context.clearCookies();
+    await page.evaluate(()=>localStorage.clear());
+    await page.goto("http://127.0.0.1:3116/signup");
+  }
+  await page.getByLabel("Business email").fill("test@example.org");
+  const send=page.getByRole("button",{name:"Send verification code"});
+  await page.waitForFunction(()=>window.challenge?.action==="signup");
+  assert(await send.isDisabled());
+  await page.evaluate(()=>window.challenge.callback("expired"));
+  await page.waitForFunction(()=>!document.querySelector('button[type=submit],form button:not([type])').disabled);
+  await page.evaluate(()=>window.challenge["expired-callback"]());
+  await page.waitForFunction(()=>document.querySelector('button[type=submit],form button:not([type])').disabled);
+  await page.evaluate(()=>{window.oldChallenge=window.challenge;window.challenge["error-callback"]()});
+  await page.getByRole("button",{name:"Retry security check"}).click();
+  await page.waitForFunction(()=>window.challenge!==window.oldChallenge);
+  await page.evaluate(()=>window.oldChallenge.callback("stale"));
+  assert(await send.isDisabled());
+  await page.evaluate(()=>window.challenge.callback("stub"));
+  await send.click();
+  for(const [key,value] of Object.entries({code:"012345",name:"Test Owner",country:"UAE",firm:"Example Firm",password:"Example-123456"})){
+    await page.locator('input[name="'+key+'"]').fill(value);
+  }
+  await page.locator("input[type=checkbox]").check();
+  await page.getByLabel("Mobile country code").selectOption("+971");
+  const phone=page.getByLabel("Mobile number",{exact:true});
+  for(const value of ["+919876543210","0511234567","050123456","05012345678"]){
+    await phone.fill(value);
+    assert(!await phone.evaluate(el=>el.checkValidity()));
+  }
+  await phone.fill("050 123 4567");
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.getByRole("button",{name:"Start 7-day free trial"}).click();
+  await page.waitForURL("**/workspace");
+  assert.equal(emailSignup.mobile,"+971501234567");
+  await page.getByRole("button",{name:"Request a plan upgrade"}).click();
+  await page.getByRole("button",{name:/Upgrade requested/}).waitFor();
+  await page.goto("http://127.0.0.1:3116/workspace-demo");
+  await page.getByText("Show proposal").click();
+  await page.getByText("Simulate approval").click();
+  await page.getByText("Simulated posting complete").waitFor();
+  await page.goto("http://127.0.0.1:3116/admin/subscriptions");
+  await page.getByText("Example Firm").waitFor();
+  await page.evaluate(()=>localStorage.setItem("clearbook_user",JSON.stringify({role:"super_admin"})));
+  await page.goto("http://127.0.0.1:3116/admin/turnstile");
+  await page.getByRole("button",{name:"Test Turnstile"}).click();
+  await page.waitForFunction(()=>window.challenge?.action==="signup");
+  await page.evaluate(()=>window.challenge.callback("admin-test"));
+  await page.getByRole("button",{name:"Verify challenge"}).click();
+  await page.getByText("Signup challenge verified for 127.0.0.1.").waitFor();
+  assert.deepEqual(errors,[]);
+  console.log("Trial, upgrade request, sample and dashboard passed");
+ } finally {
+  if(browser)await browser.close();
+  if(server&&server.exitCode===null){
+   if(process.platform==='win32')server.kill('SIGKILL');
+   else process.kill(-server.pid,'SIGTERM');
+  }
+ }
+})().catch(error=>{console.error(error);process.exitCode=1;});

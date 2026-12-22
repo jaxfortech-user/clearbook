@@ -20,6 +20,7 @@ import {
   Menu,
   X,
 } from "lucide-react";
+import { TrialMeter } from "@/components/trial-meter";
 import { clearToken, getAuthUser } from "@/lib/auth";
 
 const nav = [
@@ -176,6 +177,7 @@ export function Sidebar() {
             </div>
           )}
         </nav>
+        {authUser?.tenant_id && <TrialMeter/>}
         <div className="sidebar-account">
           <button id="sidebar-account-toggle" className="sidebar-account-toggle" type="button"
             aria-expanded={userOpen} aria-controls="sidebar-account-actions"

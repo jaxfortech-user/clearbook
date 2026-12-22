@@ -71,6 +71,11 @@ async def retry_queued_for_connector(connector_id: str) -> None:
             logger.info("[TallyQueue] Retrying %d queued voucher(s) for connector=%s", len(rows), connector_id)
 
         for voucher, client in rows:
+            from app.services.subscriptions import subscription
+            async with AsyncSessionLocal() as access_db:
+                sub = await subscription(access_db, client.tenant_id)
+                if sub and (sub.suspended or sub.end <= datetime.utcnow()):
+                    continue
             if not tunnel_manager.is_connected(connector_id) or not tunnel_manager.tally_alive(connector_id):
                 break  # went offline again; the next connect/heartbeat retries
             company = client.tally_company

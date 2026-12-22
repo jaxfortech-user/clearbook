@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, Files, ChartNoAxesCombined, BookOpenCheck } from "lucide-react";
+import { PolicyLinks } from "@/app/policy-links";
 import { PublicHeader } from "../../public-header";
 import styles from "../../public.module.css";
 
@@ -18,7 +19,7 @@ export default function FinanceProduct() {
         <div>
           <h1>A clearer <span>month-end.</span></h1>
           <p>Jaxfor Finance brings invoice review, Tally posting and financial reporting into one workspace for accounting firms.</p>
-          <Link href="/login?mode=signup" className={styles.cta}>Sign up <ArrowRight size={17} /></Link>
+          <Link href={process.env.NEXT_PUBLIC_TRIAL_ENABLED === "true" ? "/signup" : "/login?mode=signup"} className={styles.cta}>Sign up <ArrowRight size={17} /></Link>
         </div>
         <video controls playsInline preload="none" poster="/jaxfor-poster.jpg" src="/jaxfor-finance.mp4"
           aria-label="Jaxfor Finance demo with music. A purchase invoice becomes a voucher ready for review." />
@@ -33,5 +34,6 @@ export default function FinanceProduct() {
         <a className={styles.cta} href="mailto:jaxfortech@gmail.com?subject=Jaxfor%20Finance%20quote%20request">Request a quote <ArrowUpRight size={17} /></a>
       </section>
     </main>
+    <PolicyLinks />
   </>;
 }

@@ -89,6 +89,14 @@ async def finish(job,state,result,delay=0):
         owned=(await db.execute(select(AccountingJob).where(AccountingJob.id==job.id,
             AccountingJob.state=='running',AccountingJob.lease_token==job.lease_token).with_for_update())).scalar_one_or_none()
         if not owned: return
+        if owned.action == "extract" and state == "needs_attention":
+            from app.services.subscriptions import meter
+            await meter(db, owned.tenant_id, owned.target_id, event="failed")
+            from app.models.document import Document
+            source = (await db.execute(select(Document).where(Document.id == owned.target_id,
+                Document.tenant_id == owned.tenant_id))).scalar_one_or_none()
+            if source and source.status in ("uploaded", "processing"):
+                source.status = "failed"
         if result.get('contention'): owned.attempts=max(0,owned.attempts-1)
         if owned.action in ('prepare','master_discovery') and owned.rerun_requested:
             state='queued'; delay=0
@@ -103,6 +111,8 @@ async def execute_job(job):
         user=(await db.execute(select(User).where(User.id==job.actor_id))).scalar_one_or_none()
         if not user or not user.is_active or user.tenant_id!=job.tenant_id:
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
+        from app.services.subscriptions import subscription, require_active
+        require_active(await subscription(db, job.tenant_id))
         if job.action in ('master_discovery', 'master_setup'):
             from app.services.master_workflow import process
             return await process(db, job, user)

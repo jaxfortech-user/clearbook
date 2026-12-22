@@ -537,13 +537,42 @@ async def upload_bank_statement(
         raise HTTPException(413, "Choose a non-empty statement file up to 25 MB")
     content_hash = hashlib.sha256(content).hexdigest()
 
+    # Preserve the original statement in the evidence store. Reuse an identical
+    # active document for duplicate uploads rather than creating duplicate blobs.
+    document_lock_key = int.from_bytes(hashlib.sha256(
+        f"{current_user.tenant_id}:{client_id}:{content_hash}".encode()).digest()[:8], "big", signed=True)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": document_lock_key})
+    source_document = (await db.execute(select(Document).where(
+        Document.tenant_id == current_user.tenant_id, Document.client_id == client_id,
+        Document.content_hash == content_hash, Document.status != "archived",
+    ))).scalar_one_or_none()
+    # Extraction can move references between fields on a retry. The retained
+    # file identity stays stable even when every transaction signature changes.
+    if source_document is not None:
+        prior_id = (await db.execute(select(BankReconciliation.id).where(
+            BankReconciliation.tenant_id == current_user.tenant_id,
+            BankReconciliation.client_id == client_id,
+            BankReconciliation.source_document_id == source_document.id,
+            BankReconciliation.status != "archived",
+        ).order_by(BankReconciliation.created_at.desc()).limit(1))).scalar_one_or_none()
+        if prior_id:
+            raise HTTPException(409, f"This file is already saved. Open statement {prior_id[:8]} instead.")
+    source_document_id = source_document.id if source_document else str(uuid.uuid4())
+    from app.services.subscriptions import meter, subscription
+    if await subscription(db, current_user.tenant_id):
+        from app.services.signup import throttle
+        await throttle("statement", current_user.tenant_id, 60, 3600)
+        await meter(db, current_user.tenant_id, source_document_id, data=content, ext=ext, event="attempt")
+
     # Save to temp file for AI extraction
     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
 
     try:
-        ai_result = await asyncio.to_thread(extract_bank_statement, tmp_path)
+        from app.services.ai_extraction_service import measure_extraction
+        tokens = [0, 0]
+        ai_result = await asyncio.to_thread(measure_extraction, extract_bank_statement, tmp_path, tokens)
     except Exception as e:
         ai_result = {"transactions": [], "error": str(e)}
     finally:
@@ -635,17 +664,7 @@ async def upload_bank_statement(
         if set(incoming).intersection(signatures):
             raise HTTPException(409, f"This statement overlaps reconciliation {previous.id}. Review the existing upload before importing a replacement")
 
-    # Preserve the original statement in the evidence store. Reuse an identical
-    # active document for duplicate uploads rather than creating duplicate blobs.
-    document_lock_key = int.from_bytes(hashlib.sha256(
-        f"{current_user.tenant_id}:{client_id}:{content_hash}".encode()).digest()[:8], "big", signed=True)
-    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": document_lock_key})
-    source_document = (await db.execute(select(Document).where(
-        Document.tenant_id == current_user.tenant_id, Document.client_id == client_id,
-        Document.content_hash == content_hash, Document.status != "archived",
-    ))).scalar_one_or_none()
     if source_document is None:
-        source_document_id = str(uuid.uuid4())
         s3_key = f"documents/{current_user.tenant_id}/{client_id}/{source_document_id}{ext}"
         content_types = {".pdf": "application/pdf", ".csv": "text/csv",
             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -718,6 +737,7 @@ async def upload_bank_statement(
 
     await db.flush()
 
+    await meter(db, current_user.tenant_id, source_document_id, event="used", tokens=tokens)
     run = await _run_bank_workflow(db, rec, client, txn_objects, current_user)
 
     # Balance proof: opening balance + net movement must equal the statement's closing balance

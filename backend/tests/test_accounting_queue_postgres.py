@@ -44,6 +44,112 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(DropSchema(self.schema,cascade=True))
         await self.engine.dispose()
 
+    async def test_trial_http_access(self):
+        from app.core.database import get_db
+        from app.core.config import settings
+        from app.main import app
+        from app.models.subscription import Subscription
+        from app.services import signup
+        from httpx import ASGITransport, AsyncClient
+        from app.services import turnstile
+        from unittest.mock import AsyncMock
+        async def sessions():
+            async with self.sessions() as db:
+                yield db
+                await db.commit()
+        app.dependency_overrides[get_db]=sessions
+        self.addCleanup(app.dependency_overrides.pop,get_db)
+        self.enterContext(patch.object(signup,"enabled"))
+        self.enterContext(patch.object(signup,"email_ready",return_value=True))
+        self.enterContext(patch.object(settings,"SIGNUP_TURNSTILE_SECRET","test-only"))
+        self.enterContext(patch.object(settings,"SIGNUP_HOSTNAME","www.jaxforfin.com"))
+        self.enterContext(patch.object(signup,"throttle",new=AsyncMock()))
+        self.enterContext(patch.object(signup,"send_email",new=AsyncMock()))
+        self.enterContext(patch.object(signup.secrets,"randbelow",return_value=12345))
+        captcha=self.enterContext(patch.object(turnstile.httpx,"AsyncClient"))
+        captcha.return_value.__aenter__.return_value.post=AsyncMock()
+        captcha.return_value.__aenter__.return_value.post.return_value=SimpleNamespace(
+            raise_for_status=lambda:None,json=lambda:dict(success=True,hostname=settings.SIGNUP_HOSTNAME,action="signup"))
+        async with AsyncClient(transport=ASGITransport(app=app),base_url="http://test/api/v1/") as http:
+            email="team@example.org"
+            start=await http.post("auth/trial",json=dict(email=email,captcha="fake"))
+            self.assertEqual(start.status_code,200,start.text)
+            profile=dict(email=email,code="012345",firm="Test Company",country="India",name="Test Owner",
+                         mobile="+919876543210",accepted=True,terms_version="1",password="Example password 123")
+            response=await http.post("auth/trial/verify",json=profile)
+            self.assertEqual(response.status_code,201)
+            token=response.json()
+            self.assertEqual(token["role"],"ca_admin")
+            http.headers["Authorization"]="Bearer "+token["access_token"]
+            self.assertEqual((await http.get("subscription")).json()["documents"],20)
+            self.assertEqual((await http.get("admin/subscriptions")).status_code,403)
+            self.assertEqual((await http.post("clients/",json={"name":"Company"})).status_code,201)
+            self.assertEqual((await http.post("clients/",json={"name":"Another"})).status_code,402)
+            async with self.sessions() as db:
+                sub=await db.get(Subscription,token["tenant_id"])
+                sub.end=datetime.utcnow()-timedelta(minutes=1)
+                await db.commit()
+            login=await http.post("auth/login",json=dict(email=email,password=profile["password"]))
+            self.assertEqual(login.status_code,200)
+            self.assertEqual((await http.get("clients/")).status_code,200)
+            self.assertEqual((await http.get("documents/")).status_code,200)
+            self.assertEqual((await http.get("vouchers/")).status_code,200)
+            self.assertEqual((await http.get("reports/stock")).status_code,402)
+            self.assertEqual((await http.post("subscription/upgrade")).status_code,200)
+
+    async def test_verified_firm_access_and_reporting(self):
+        from app.models.subscription import Challenge, Notice, Subscription
+        from app.models.user import User
+        from app.services import signup
+        from app.services.trial_notices import schedule
+        from app.api.v1.subscriptions import firms, current
+        from app.services.subscriptions import guard_request
+        email = "owner@example.org"
+        async with self.sessions() as db:
+            db.add(Challenge(email=email, digest=signup.digest(email+":012345"),issued=datetime.utcnow()))
+            await db.commit()
+            with patch.object(signup, "enabled"):
+                owner = await signup.finish(db, signup.Finish(email=email, code="012345", firm="Example",
+                    name="Tenant Owner", mobile="+971500000000", country="UAE", password="valid PASSWORD123", accepted=True,terms_version="1"))
+            sub = await db.get(Subscription, owner.tenant_id)
+            sub.end = datetime.utcnow()+timedelta(hours=12)
+            await db.commit()
+            await schedule(db,datetime.utcnow())
+            await schedule(db,datetime.utcnow())
+            self.assertEqual((await db.execute(select(Notice.kind))).scalars().all(),["final day"])
+            self.assertEqual((await firms(0,db,SimpleNamespace()))["metrics"]["active"],1)
+            req=SimpleNamespace(method="GET",url=SimpleNamespace(path="/api/v1/subscription"))
+            await guard_request(req,owner,db)
+            self.assertEqual((await current(db,owner))["documents"],20)
+            self.assertEqual((await db.execute(select(User.id))).scalar_one(),owner.id)
+
+    async def test_simultaneous_trial_capacity(self):
+        from app.models.subscription import Subscription
+        from app.models.tenant import Tenant
+        from app.services.subscriptions import meter, summary
+        from fastapi import HTTPException
+        async with self.sessions() as db:
+            db.add(Tenant(id="firm", name="Test", slug="test"))
+            await db.flush()
+            db.add(Subscription(tenant_id="firm", owner_id="owner", country="UAE",
+                start=datetime.utcnow(), end=datetime.utcnow()+timedelta(days=7),
+                firm_key="test", terms_version="1", documents=2, pages=2))
+            await db.commit()
+        async def reserve(i):
+            async with self.sessions() as db:
+                try:
+                    await meter(db, "firm", str(i), data=b"file", ext="csv")
+                    await db.commit()
+                    return 1
+                except HTTPException as exc:
+                    self.assertEqual(exc.status_code, 402)
+                    return 0
+        results=await asyncio.gather(*(reserve(i) for i in range(8)))
+        self.assertEqual(sum(results),2)
+        async with self.sessions() as db:
+            sub=await db.get(Subscription,"firm")
+            self.assertEqual((await summary(db, sub))["pending"],2)
+
     async def enqueue(self,key,action='prepare',client_id='company'):
         async with self.sessions() as db:
             job=await jobs.enqueue(db,tenant_id='tenant',client_id=client_id,actor_id='actor',

@@ -6,7 +6,7 @@ Roles:
   ca_admin     — CA firm admin, scoped to their tenant
   ca_staff     — CA firm staff, scoped to their tenant (read/create, no delete)
 """
-from fastapi import Depends, HTTPException, status
+from fastapi import Request, Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -19,6 +19,7 @@ bearer_scheme = HTTPBearer()
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
@@ -29,6 +30,11 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
+    if user.role != "super_admin":
+        if not user.tenant_id:
+            raise HTTPException(403, "Firm membership required")
+        from app.services.subscriptions import guard_request
+        await guard_request(request, user, db)
     return user
 
 

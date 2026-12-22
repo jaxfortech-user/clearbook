@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
-from app.core.deps import require_ca_admin
+from app.core.deps import require_ca_admin, get_current_user
 from app.core.security import hash_password, verify_password, create_access_token, decode_token
 from app.models.user import User
 from app.schemas.auth import LoginRequest, TokenResponse, UserCreate, UserResponse
@@ -29,15 +29,30 @@ async def register(
     result = await db.execute(select(User).where(User.email == payload.email.lower()))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
+    from app.services.subscriptions import check_capacity, subscription
+    if await subscription(db, tenant_id):
+        from app.services.signup import Start
+        try:
+            Start.address(payload.email)
+        except ValueError:
+            raise HTTPException(422, "Enter a valid business email")
+        if len(payload.password) < 12 or len(payload.password.encode()) > 72:
+            raise HTTPException(422, "Password must have at least 12 characters and at most 72 bytes")
+    await check_capacity(db, tenant_id, User)
     user = User(
-        email=payload.email,
+        email=payload.email.strip().lower(),
         hashed_password=hash_password(payload.password),
         full_name=payload.full_name,
         role=payload.role,
         tenant_id=tenant_id,
     )
     db.add(user)
-    await db.commit()
+    from sqlalchemy.exc import IntegrityError
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "Account already registered") from exc
     await db.refresh(user)
     return user
 
@@ -48,8 +63,16 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
     user = result.scalar_one_or_none()
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    return await issue_session(db, user)
+
+
+async def issue_session(db, user):
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
+    from app.services.subscriptions import subscription
+    sub = await subscription(db, user.tenant_id)
+    if sub and sub.suspended:
+        raise HTTPException(403, "Firm suspended. Contact support.")
     token = create_access_token({
         "sub": user.id,
         "email": user.email,
@@ -67,15 +90,5 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_me(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
-):
-    payload = decode_token(credentials.credentials)
-    if not payload:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
-    result = await db.execute(select(User).where(User.id == payload["sub"]))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+async def get_me(user: User = Depends(get_current_user)):
     return user
