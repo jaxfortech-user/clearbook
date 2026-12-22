@@ -1,0 +1,4 @@
+services:
+  api:
+    env_file:
+      - ${JAXFOR_RESEND_FILE:?Set the path to the private Resend environment file}

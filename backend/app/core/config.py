@@ -1,6 +1,6 @@
 from pydantic_settings import BaseSettings
-from typing import List
-from pydantic import Field
+from typing import List, Literal
+from pydantic import Field, SecretStr
 
 
 class Settings(BaseSettings):
@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     SQS_QUEUE_URL: str
 
     OPENAI_API_KEY: str = ""
+    EMAIL_PROVIDER: Literal["ses", "resend"] = "ses"
+    EMAIL_FROM: str = ""
+    RESEND_API_KEY: SecretStr = SecretStr("")
     SIGNUP_TURNSTILE_SECRET: str = ""
     SIGNUP_HOSTNAME: str = ""
     # Verified SES sender for alerts (e.g. "alerts@clearbook.example"). Empty = no email, in-app banner only.

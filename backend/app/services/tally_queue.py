@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
+from app.services.email_delivery import email_ready, send_email
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.tally_tunnel import tunnel_manager
@@ -174,29 +175,14 @@ async def retry_queued_for_connector(connector_id: str) -> None:
 
 # ── Stale-queue alerts ────────────────────────────────────────────────────────
 
-async def _send_alert_email(to_address: str, subject: str, body: str) -> None:
-    """Send via SES. Runs in a thread so the event loop is not blocked."""
-    import boto3
-
-    def _send():
-        ses = boto3.client("ses", region_name=settings.AWS_REGION)
-        ses.send_email(
-            Source=settings.ALERT_EMAIL_FROM,
-            Destination={"ToAddresses": [to_address]},
-            Message={"Subject": {"Data": subject}, "Body": {"Text": {"Data": body}}},
-        )
-
-    await asyncio.to_thread(_send)
-
-
 async def alert_stale_queue() -> int:
     """
     Email the firm about vouchers that have been queued for more than an hour.
     Each voucher alerts once. Returns the number of emails sent.
-    Email is only sent when ALERT_EMAIL_FROM is configured; the in-app banner
-    always shows the queue regardless.
+    Keep alerts opt-in through ALERT_EMAIL_FROM even when signup mail is enabled.
+    The in-app banner always shows the queue.
     """
-    if not settings.ALERT_EMAIL_FROM:
+    if not settings.ALERT_EMAIL_FROM or not email_ready():
         return 0
 
     threshold = datetime.utcnow() - timedelta(minutes=STALE_AFTER_MINUTES)
@@ -238,7 +224,7 @@ async def alert_stale_queue() -> int:
                 "once the PC is back."
             )
             try:
-                await _send_alert_email(tenant.contact_email, "Clearbook: vouchers waiting for Tally", body)
+                await send_email(tenant.contact_email, "Clearbook: vouchers waiting for Tally", body)
             except Exception:
                 logger.exception("[TallyQueue] Alert email failed for tenant=%s", tenant.id)
                 continue
