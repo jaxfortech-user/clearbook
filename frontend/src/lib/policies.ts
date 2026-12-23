@@ -1,5 +1,5 @@
 export const policyVersion = "1";
-export const operator = "[Legal Company Name]";
+export const operator = "Jaxfor Finance";
 export const contact = "jaxfortech@gmail.com";
 export const policies = {
   "/privacy-policy": "Privacy Policy",

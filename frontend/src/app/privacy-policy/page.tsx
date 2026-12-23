@@ -8,7 +8,7 @@ export const metadata = policyMetadata(path, summary);
 export default function Page() {
   return <PolicyDocument path={path} summary={summary} sections={[
     ["roles", "Who handles your information", <>
-      <p>{operator} operates Jaxfor Finance. We decide how to use information for account administration, billing, support and security. When a firm uploads client records, the firm normally directs that processing. A firm acting for another organisation must also follow that organisation’s instructions.</p>
+      <p>{operator} decides how to use information for account administration, billing, support and security. When a firm uploads client records, the firm normally directs that processing. A firm acting for another organisation must also follow that organisation’s instructions.</p>
       <p>If your information appears in an invoice or ledger, contact the firm that manages the record first. We can help route a request if you cannot identify the firm.</p>
     </>],
     ["data", "Information and purposes", <>

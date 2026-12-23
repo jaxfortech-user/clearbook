@@ -28,7 +28,9 @@ const paths = ["/privacy-policy","/terms-of-service","/cookie-policy","/data-pro
       for (const href of paths) assert(await page.locator('nav a[href="'+href+'"]').first().isVisible(), path+href);
       if (!paths.includes(path)) continue;
       assert.equal(await page.locator("h1").count(),1);
-      assert((await page.locator("main").innerText()).includes("[Legal Company Name]"));
+      const content=await page.locator("main").innerText();
+      assert(content.includes("Version 1 · Jaxfor Finance"));
+      assert(!content.includes("[Legal Company Name]"));
       assert(await page.evaluate(()=>Array.from(document.querySelectorAll('a[href^="#"]')).every(a=>document.getElementById(a.hash.slice(1)))));
       for (const width of [320,390,768,1366]) {
         await page.setViewportSize({width,height:850});

@@ -8,7 +8,7 @@ export const metadata = policyMetadata(path, summary);
 export default function Page() {
   return <PolicyDocument path={path} summary={summary} sections={[
     ["agreement", "Who can use the service", <>
-      <p>These terms are proposed between {operator} and the firm identified at registration or in a signed order. You must be at least 18 and authorised to act for your firm. Use the service for professional or business purposes. A signed order governs conflicting commercial terms. An agreed <a href="/data-processing">Data Processing Agreement</a> governs conflicting processing terms.</p>
+      <p>These terms are between {operator} and the firm identified at registration or in a signed order. You must be at least 18 and authorised to act for your firm. Use the service for professional or business purposes. A signed order governs conflicting commercial terms. An agreed <a href="/data-processing">Data Processing Agreement</a> governs conflicting processing terms.</p>
     </>],
     ["accounts", "Accounts and client authority", <>
       <p>Give each user a separate account. Keep passwords, verification codes and connector keys private. Administrators must review access, remove departing staff and report suspected misuse promptly. Obtain client authority before sharing documents, connecting a company or initiating a posting. Review the <a href="/privacy-policy">Privacy Policy</a> before inviting users.</p>

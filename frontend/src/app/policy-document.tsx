@@ -33,7 +33,7 @@ export function PolicyDocument({path, summary, sections}: {
         <div className={s.label}>India &amp; United Arab Emirates</div>
         <h1>{title}</h1>
         <p>{summary}</p>
-        <div className={s.meta}><strong>Draft for review</strong> Version {policyVersion} · {operator}</div>
+        <div className={s.meta}>Version {policyVersion} · {operator}</div>
       </header>
       <div className={s.body}>
         <aside>

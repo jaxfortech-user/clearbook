@@ -2,7 +2,7 @@ import { Contact, PolicyDocument, policyMetadata } from "../policy-document";
 import { operator } from "@/lib/policies";
 
 const path = "/data-processing";
-const summary = "Proposed processing instructions and safeguards for firms handling client records in India and the UAE. This draft requires agreement by both parties.";
+const summary = "Proposed processing instructions and safeguards for firms handling client records in India and the UAE. This agreement takes effect only when both parties agree.";
 export const metadata = policyMetadata(path, summary);
 
 export default function Page() {
