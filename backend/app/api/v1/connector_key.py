@@ -139,10 +139,10 @@ async def list_connectors(
             "last_seen_at": c.last_seen_at.isoformat() if c.last_seen_at else None,
             "clients": assigned,
         })
-    unassigned = [{"id": cl.id, "name": cl.name} for cl in clients if not cl.connector_id]
+    unassigned = [{"id": cl.id, "name": cl.name} for cl in clients if not cl.connector_id and not cl.parent_client_id]
     all_clients = [
         {"id": cl.id, "name": cl.name, "connector_id": cl.connector_id}
-        for cl in sorted(clients, key=lambda x: (x.name or "").lower())
+        for cl in sorted(clients, key=lambda x: (x.name or "").lower()) if not cl.parent_client_id
     ]
     return {"connectors": out, "unassigned_clients": unassigned, "all_clients": all_clients}
 
@@ -173,6 +173,15 @@ async def delete_connector(
     db: AsyncSession = Depends(get_db),
 ):
     connector = await _tenant_connector(db, str(current_user.tenant_id), connector_id)
+    shared = (await db.execute(select(Client.id).where(Client.tenant_id == connector.tenant_id,
+        Client.connector_id == connector.id, Client.parent_client_id.is_not(None)))).first()
+    primary_ids = (await db.execute(select(Client.id).where(Client.tenant_id == connector.tenant_id,
+        Client.connector_id == connector.id))).scalars().all()
+    if primary_ids and (await db.execute(select(Client.id).where(
+            Client.tenant_id == connector.tenant_id, Client.parent_client_id.in_(primary_ids)))).first():
+        raise HTTPException(409, "This PC is the primary connection for a shared company.")
+    if shared:
+        raise HTTPException(409, "This PC has a shared company workspace. Keep its connection to preserve posting history.")
     await db.execute(
         update(Client)
         .where(Client.connector_id == connector.id)
@@ -226,12 +235,21 @@ async def set_connector_clients(
     clients = (
         await db.execute(select(Client).where(Client.tenant_id == tenant_id))
     ).scalars().all()
-    if not wanted <= {c.id for c in clients}:
+    if not wanted <= {c.id for c in clients if not c.parent_client_id}:
         raise HTTPException(status_code=400, detail="One or more clients do not belong to this firm")
 
     status = _live_status(connector)
     for c in clients:
+        if c.parent_client_id:
+            continue
+        if c.connector_id == connector.id and c.id not in wanted:
+            child = (await db.execute(select(Client.id).where(Client.parent_client_id == c.id))).first()
+            if child:
+                raise HTTPException(409, "Keep the primary PC assigned while shared workspaces exist.")
         if c.id in wanted:
+            if c.connector_id != connector.id and (await db.execute(select(Client.id).where(
+                    Client.parent_client_id == c.id))).first():
+                raise HTTPException(409, "The primary PC cannot be moved while shared workspaces exist.")
             c.connector_id = connector.id
             c.tally_connector_status = status
         elif c.connector_id == connector.id:

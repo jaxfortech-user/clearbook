@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import styles from "@/components/tally-workspace.module.css";
+import { TallyPairingWizard } from "@/components/tally-pairing-wizard";
 import {
   AlertCircle, CheckCircle, Loader2, Plug, Copy, Check, Download,
   Plus, RefreshCw, Trash2, Search, Monitor,
@@ -220,9 +221,7 @@ export default function ConnectorsPage() {
   return (
     <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
       <Topbar title="Tally PCs" subtitle="Manage the computers that connect Jaxfor Finance to Tally."
-        actions={<a href={EXE_URL} download style={{ ...btn(true), textDecoration: "none" }}>
-          <Download size={14} /> Download connector
-        </a>}
+        actions={<TallyPairingWizard onConnected={() => void load(true)} />}
       />
 
       <div className={styles.stack + " " + styles.settings}>

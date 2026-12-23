@@ -4,6 +4,7 @@ import { OpeningCutoverSetup } from "@/components/opening-cutover-setup";
 import { PeriodReadiness } from "@/components/period-readiness";
 import { VatWorkpaper } from "@/components/vat-workpaper";
 import { CompanyTallySetup } from "@/components/company-tally-setup";
+import { TallyWorkspaces } from "@/components/tally-workspaces";
 import tallyStyles from "@/components/tally-workspace.module.css";
 import ManualVoucherModal from "@/components/ManualVoucherModal";
 
@@ -797,6 +798,7 @@ function ClientDetailInner() {
 
             </section>
 
+            <TallyWorkspaces clientId={String(id)} />
             <CompanyTallySetup clientId={String(id)} />
             <OpeningCutoverSetup clientId={id} />
           </div>

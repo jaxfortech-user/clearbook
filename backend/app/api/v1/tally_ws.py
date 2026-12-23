@@ -99,6 +99,7 @@ async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
                 modern = "state" in data
                 alive = data["tally_alive"] is True
                 added = tunnel_manager.update_companies(connector_id, data.get("company_ids"))
+                tunnel_manager.update_company_names(connector_id, data.get("company_names"))
                 tunnel_manager.set_tally_alive(connector_id, alive)
                 status = "connected" if alive else {
                     "unresponsive": "tally_unresponsive", "no_company": "no_company"

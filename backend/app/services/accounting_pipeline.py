@@ -173,6 +173,8 @@ async def set_review(db,doc,state,issues=None,voucher=None,client=None,*,stock_s
 
 async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
     """Run readiness without approving or writing Tally masters."""
+    from app.services.tally_workspaces import check_shared_source
+    await check_shared_source(db, doc)
     from app.api.v1.vouchers import _trading_details,_check_credit_note_reference,_check_bank_statement_match
     if not client.tally_company or not (client.tally_setup or {}).get('company_guid'):
         raise HTTPException(422,'Verify the Tally company setup before review')

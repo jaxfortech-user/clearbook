@@ -129,7 +129,8 @@ async def pending_approval(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    q = select(Voucher).filter(Voucher.status == "pending_approval").order_by(Voucher.created_at.desc())
+    q = select(Voucher).filter(Voucher.status == "pending_approval",
+        Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None)))).order_by(Voucher.created_at.desc())
     tid = tenant_filter(user)
     if tid:
         q = q.filter(Voucher.tenant_id == tid)
@@ -151,6 +152,8 @@ async def list_vouchers(
         q = q.filter(Voucher.tenant_id == tid)
     if client_id:
         q = q.filter(Voucher.client_id == client_id)
+    else:
+        q = q.filter(Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None))))
     if status:
         q = q.filter(Voucher.status == status)
     if not include_voided:
@@ -925,6 +928,18 @@ async def post_voucher_to_tally(
     client_lock = (await db.execute(client_query)).scalar_one_or_none()
     if not client_lock:
         raise HTTPException(404, "Client not found")
+    if client_lock.parent_client_id:
+        from app.services.tally_workspaces import check_shared_source
+        if v.document_id:
+            shared_doc = (await db.execute(select(Document).where(Document.id == v.document_id,
+                Document.tenant_id == v.tenant_id, Document.client_id == v.client_id))).scalar_one_or_none()
+            if not shared_doc:
+                raise HTTPException(409, "Shared source is unavailable")
+            await check_shared_source(db, shared_doc)
+        root = (await db.execute(select(Client).where(Client.id == client_lock.parent_client_id,
+            Client.tenant_id == client_lock.tenant_id))).scalar_one_or_none()
+        if not root or not root.is_active or (root.period_locked_until and v.voucher_date <= root.period_locked_until):
+            raise HTTPException(409, "The shared company is archived or its accounting period is locked.")
     if client_lock and client_lock.period_locked_until and v.voucher_date <= client_lock.period_locked_until:
         raise HTTPException(400, f"The period up to {client_lock.period_locked_until} is locked. This voucher cannot be posted.")
     if not client_lock.tally_company or tally_company.strip() != client_lock.tally_company.strip():

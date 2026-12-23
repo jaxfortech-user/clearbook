@@ -21,6 +21,12 @@ async def get_dashboard(
 
     def _c(model, *filters):
         q = select(func.count()).select_from(model)
+        if model is Client:
+            q = q.where(Client.parent_client_id.is_(None))
+        elif model is Document:
+            q = q.where(Document.source_document_id.is_(None))
+        elif model is Voucher:
+            q = q.where(Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None))))
         if tid and hasattr(model, "tenant_id"):
             q = q.where(model.tenant_id == tid)
         for f in filters:
@@ -84,7 +90,8 @@ async def get_dashboard(
 
     # Fallback to recent vouchers if audit log is empty
     if not activity:
-        v_q = select(Voucher).order_by(Voucher.updated_at.desc()).limit(6)
+        v_q = select(Voucher).where(Voucher.client_id.in_(
+            select(Client.id).where(Client.parent_client_id.is_(None)))).order_by(Voucher.updated_at.desc()).limit(6)
         if tid:
             v_q = v_q.where(Voucher.tenant_id == tid)
         for v in (await db.execute(v_q)).scalars().all():

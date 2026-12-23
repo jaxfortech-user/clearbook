@@ -36,12 +36,17 @@ api_router.include_router(turnstile_router)
 from app.api.v1.subscriptions import router as subscriptions_router
 api_router.include_router(subscriptions_router)
 include_business_router(clients_router)
+from app.api.v1.tally_workspaces import router as tally_workspaces_router
+include_business_router(tally_workspaces_router, prefix="/clients", tags=["tally-workspaces"])
 include_business_router(documents_router,     prefix="/documents",           tags=["documents"])
 include_business_router(vouchers_router,      prefix="/vouchers",            tags=["vouchers"])
 include_business_router(chat_router,          prefix="/chat",                tags=["chat"])
 include_business_router(tally_router,         prefix="/tally",               tags=["tally"])
 api_router.include_router(tally_ws_router,      prefix="/tally",               tags=["tally-ws"])   # NEW
 include_business_router(connector_key_router, prefix="/connector",           tags=["connector"])  # NEW
+from app.api.v1.tally_pairing import admin_router as pairing_admin, public_router as pairing_public
+include_business_router(pairing_admin, prefix="/connector", tags=["tally-pairing"])
+api_router.include_router(pairing_public, tags=["tally-pairing"])
 from app.api.v1.tally_queue_api import router as tally_queue_router
 include_business_router(tally_queue_router,     prefix="/tally-queue",         tags=["tally-queue"])
 include_business_router(dashboard_router,     prefix="/dashboard",           tags=["dashboard"])

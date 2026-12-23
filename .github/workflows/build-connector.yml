@@ -60,11 +60,25 @@ jobs:
           $size = (Get-Item "dist\ClearbookConnector.exe").length / 1MB
           Write-Output "ClearbookConnector.exe built successfully ($([math]::Round($size,1)) MB)"
 
+      - name: Build Windows setup wizard
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler JaxforTallySetup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath "dist\JaxforTallySetup.exe")) { exit 1 }
+
       - name: Upload exe as artifact
         uses: actions/upload-artifact@v4
         with:
           name: ClearbookConnector-${{ github.sha }}
-          path: tally_connector/dist/ClearbookConnector.exe
+          path: |
+            tally_connector/dist/ClearbookConnector.exe
+            tally_connector/dist/JaxforTallySetup.exe
           retention-days: 30
 
       - name: Publish release
@@ -73,7 +87,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete connector-latest --yes 2>/dev/null || true
-          gh release create connector-latest dist/ClearbookConnector.exe \
+          gh release create connector-latest dist/ClearbookConnector.exe dist/JaxforTallySetup.exe \
             --title "ClearbookConnector Latest" \
             --notes "Latest build — run on the Tally machine to connect Clearbook." \
             --latest

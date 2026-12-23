@@ -3,6 +3,7 @@ import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { CompanyTallySetup } from "@/components/company-tally-setup";
+import { workspacePath, type TallyWorkspace } from "@/components/tally-workspaces";
 
 const trackingWarning = "Enable delivery/receipt tracking in this Tally company";
 function otherIssues(message: string) {
@@ -32,6 +33,8 @@ const primary:React.CSSProperties={...button,background:"var(--color-accent)",co
 
 export default function AccountingReviewPage(){
   const [clients,setClients]=useState<Client[]>([]),[client,setClient]=useState("");
+  const [company,setCompany]=useState(""),[workspaces,setWorkspaces]=useState<TallyWorkspace[]>([]);
+  const workspaceGeneration=useRef(0);
   const [queue,setQueue]=useState<Queue>({items:[],total:0,company:""}),[offset,setOffset]=useState(0);
   const [filter,setFilter]=useState("all"),[active,setActive]=useState<string|null>(null);
   const [selected,setSelected]=useState<Record<string,Item>>({}),[attestedKey,setAttestedKey]=useState("");
@@ -51,8 +54,32 @@ export default function AccountingReviewPage(){
   useEffect(()=>{getClients().then(rows=>{
     setClients(rows);
     const requested=chosenCompany(rows);
-    if(requested&&rows.some(row=>row.id===requested))setClient(requested);
+    if(requested&&rows.some(row=>row.id===requested))setCompany(requested);
   }).catch(e=>setError(String(e)));setCanApprove(["ca_admin","super_admin"].includes(getAuthUser()?.role||""));},[]);
+  useEffect(()=>{
+    let cancelled=false;
+    ++workspaceGeneration.current;
+    setClient("");setWorkspaces([]);setSelected({});setAttested(false);setMasterClient("");
+    if(company) void api.get<TallyWorkspace[]>(workspacePath(company)).then(rows=>{
+      if(cancelled)return;
+      setWorkspaces(rows);
+      if(rows.length===1)setClient(rows[0].id);
+    }).catch(e=>{if(!cancelled)setError(e.message);});
+    return()=>{cancelled=true;};
+  },[company]);
+  async function openWorkspace(id:string){
+    const generation=++workspaceGeneration.current;
+    setClient("");setSelected({});setAttested(false);setMasterClient("");setOffset(0);setError("");setMessage("");
+    if(!id)return;
+    try{
+      const result=await api.post<{id:string;sync:null|{added:number;updated:number;blocked:string[]}}>(
+        `${workspacePath(company)}/${id}/open`,{});
+      if(generation!==workspaceGeneration.current)return;
+      initialPreparation.current.delete(result.id);
+      setClient(result.id);
+      if(result.sync?.blocked.length)setMessage("Some shared sources changed after posting. Their earlier history is retained and needs review.");
+    }catch(e){if(generation===workspaceGeneration.current)setError(e instanceof Error?e.message:"Could not open Tally workspace");}
+  }
   useEffect(()=>{
     setAttested(false);setActive(null);setPreview(null);
     setQueue({items:[],total:0,company:''});setLoading(!!client);
@@ -148,9 +175,13 @@ export default function AccountingReviewPage(){
   return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
     <main className={styles.page}>
       <div className={styles.toolbar}>
-        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setSelected({});setAttested(false);setMasterClient("");setClient(rememberCompany(e.target.value));setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className={styles.companyField}>Company <select aria-label="Company" value={company} disabled={busy} style={button} onChange={e=>{setMasterClient("");setCompany(rememberCompany(e.target.value));setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        {company&&workspaces.length>1&&<label className={styles.companyField}>Posting destination <select aria-label="Posting destination" value={client} disabled={busy} style={button} onChange={e=>void openWorkspace(e.target.value)}>
+          <option value="">Select a Tally PC</option>{workspaces.map(w=><option key={w.id} value={w.id}>{w.pc_name} · {w.tally_company||"Not configured"}</option>)}
+        </select></label>}
+        {client&&client!==company&&<button style={button} disabled={busy} onClick={()=>void openWorkspace(client)}>Refresh shared documents</button>}
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
-        <button style={primary} disabled={!client||busy} onClick={()=>input.current?.click()}>Upload a batch</button>
+        <button style={primary} disabled={!company||busy||client!==company} onClick={()=>input.current?.click()}>Upload a batch</button>
         <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && canApprove && <button style={button} disabled={busy} aria-expanded={masterClient===client}
           onClick={()=>setMasterClient(masterClient===client ? "" : client)}>{masterClient===client ? "Close master review" : "Review Tally masters"}</button>}
         <p className={styles.uploadHint}>PDF, JPEG, PNG or WebP · up to 25 MB per file. You can upload invoices and supporting notes in any order.</p>
@@ -256,6 +287,7 @@ export default function AccountingReviewPage(){
               <button style={button} disabled={busy} onClick={()=>{setSelected({});setAttested(false);}}>Clear selection</button>
             </>}
             {missingReceipts.size>0&&<p role="status">Select the {missingReceipts.size} missing purchase invoice(s) listed on the sales, or refresh checks if already posted.</p>}
+            <p>Posting to {workspaces.find(w=>w.id===client)?.pc_name||"the configured Tally PC"} · {workspaces.find(w=>w.id===client)?.tally_company||"Company not configured"}</p>
             <p><label><input type="checkbox" checked={attested} disabled={!batch.length||busy||missingReceipts.size>0} onChange={e=>setAttested(e.target.checked)}/> I reviewed the source documents and proposed accounting for the selected entries.</label></p>
             <p><button style={primary} disabled={!attested||!batch.length||busy||missingReceipts.size>0} onClick={()=>void approve()}>Approve & queue {batch.length} reviewed entries</button></p>
             <small>Approval authorizes automatic posting after stock verification. Changed proposals require a fresh review.</small>

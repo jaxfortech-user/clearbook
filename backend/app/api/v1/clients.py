@@ -77,7 +77,7 @@ async def list_clients(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    q = select(Client).where(Client.is_active == True)
+    q = select(Client).where(Client.is_active == True, Client.parent_client_id.is_(None))
     tid = tenant_filter(user)
     if tid:
         q = q.where(Client.tenant_id == tid)
@@ -118,6 +118,11 @@ async def update_client(
         raise HTTPException(status_code=403, detail="Access denied")
 
     update_data = payload.model_dump(exclude_unset=True, exclude={"type"})
+    if client.parent_client_id:
+        raise HTTPException(409, "Edit company details on the shared company.")
+    if ("trn" in update_data or "name" in update_data) and (await db.execute(
+        select(Client.id).where(Client.parent_client_id == client.id))).first():
+        raise HTTPException(409, "Company identity is retained while shared Tally workspaces exist.")
     if payload.type and not payload.entity_type:
         update_data["entity_type"] = payload.type
     update_data.pop("type", None)

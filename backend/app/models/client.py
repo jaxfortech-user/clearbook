@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, date
-from sqlalchemy import String, DateTime, Boolean, Text, UniqueConstraint, Date, JSON
+from sqlalchemy import String, DateTime, Boolean, Text, UniqueConstraint, Date, JSON, Index, text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -8,11 +8,14 @@ from app.core.database import Base
 class Client(Base):
     __tablename__ = "clients"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "trn", name="uq_clients_tenant_trn"),
+        Index("uq_clients_tenant_trn_root", "tenant_id", "trn", unique=True,
+              postgresql_where=text("parent_client_id IS NULL"), sqlite_where=text("parent_client_id IS NULL")),
+        UniqueConstraint("parent_client_id", "connector_id", name="uq_client_destination_pc"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    parent_client_id: Mapped[str] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     trade_name: Mapped[str] = mapped_column(String(255), nullable=True)
     trn: Mapped[str] = mapped_column(String(50), nullable=True)

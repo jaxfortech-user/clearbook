@@ -28,6 +28,19 @@ def get_config_dir() -> Path:
 
 
 def _show_setup_wizard(config_path: Path, existing=None) -> dict | None:
+    from pairing_ui import show_pairing
+    result = show_pairing(config_path, DEFAULTS, existing,
+                          manual=lambda: _show_key_wizard(config_path, existing))
+    if result.get('manual'):
+        return _show_key_wizard(config_path, existing)
+    if result.get('config'):
+        return result['config']
+    if existing is not None:
+        return None
+    sys.exit(0)
+
+
+def _show_key_wizard(config_path: Path, existing=None) -> dict | None:
     """GUI wizard — asks only for the API Key, saves config.json."""
     try:
         import tkinter as tk

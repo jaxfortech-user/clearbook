@@ -29,6 +29,7 @@ class TallyTunnelManager:
         self._pending: Dict[str, asyncio.Future] = {}
         # connector_id → whether Tally answers on that PC (from the heartbeat)
         self._companies: dict[str, set[str]] = {}
+        self._company_names: dict[str, list[str]] = {}
         self._tally_alive: Dict[str, bool] = {}
 
     # ── Connection lifecycle ──────────────────────────────────────────────────
@@ -57,6 +58,7 @@ class TallyTunnelManager:
             return False
         self._connections.pop(connector_id, None)
         self._companies.pop(connector_id, None)
+        self._company_names.pop(connector_id, None)
         self._tally_alive.pop(connector_id, None)
         prefix = f"{connector_id}:"
         for fk in [k for k in self._pending if k.startswith(prefix)]:
@@ -92,6 +94,15 @@ class TallyTunnelManager:
             return None
         digest = hashlib.sha256(name.strip().casefold().encode()).hexdigest()
         return digest in self._companies[connector_id]
+
+    def update_company_names(self, connector_id, names):
+        ids = self._companies.get(connector_id, set())
+        self._company_names[connector_id] = sorted({name for name in (names if isinstance(names, list) else [])
+            if isinstance(name, str) and 0 < len(name) <= 255
+            and hashlib.sha256(name.strip().casefold().encode()).hexdigest() in ids})
+
+    def company_names(self, connector_id):
+        return self._company_names.get(connector_id, [])
 
     def set_tally_alive(self, connector_id: str, alive: bool) -> None:
         self._tally_alive[connector_id] = bool(alive)

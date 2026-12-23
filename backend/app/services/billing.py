@@ -38,7 +38,7 @@ def rate(sub):
 
 async def active_clients(db, tid):
     return (await db.execute(select(func.count()).select_from(Client).where(
-        Client.tenant_id == tid, Client.is_active.is_(True)))).scalar_one()
+        Client.tenant_id == tid, Client.is_active.is_(True), Client.parent_client_id.is_(None)))).scalar_one()
 
 
 async def activate(db, sub, plan, quote, now):

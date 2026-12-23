@@ -79,6 +79,7 @@ interface DocumentDetail {
   confidence_score?: number;
   confidence?: number;
   client_id?: string;
+  source_document_id?: string | null;
   created_at?: string;
   retention_until?: string;
   legal_hold?: boolean;
@@ -618,6 +619,7 @@ function DocumentDetailPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: "#f3f5fa" }}>
+      {doc.source_document_id && <p className="p-3">This document uses shared evidence. <a className="underline" href={`/documents/${doc.source_document_id}`}>Open the original to correct it</a>, then refresh the Tally workspace.</p>}
       <Topbar
         title={docName}
         subtitle={docType.replace(/_/g, " ")}

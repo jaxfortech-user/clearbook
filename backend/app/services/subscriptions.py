@@ -34,8 +34,10 @@ async def check_capacity(db, tid, model):
         return
     require_active(sub)
     limit, label = (sub.clients, "client") if model is Client else (sub.seats, "user")
-    count = (await db.execute(select(func.count()).select_from(model).where(
-        model.tenant_id == tid, model.is_active.is_(True)))).scalar_one()
+    query = select(func.count()).select_from(model).where(model.tenant_id == tid, model.is_active.is_(True))
+    if model is Client:
+        query = query.where(Client.parent_client_id.is_(None))
+    count = (await db.execute(query)).scalar_one()
     if limit and count >= limit:
         raise HTTPException(402, f"Your plan allows {limit} active {label}(s). Upgrade for more.")
 

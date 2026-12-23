@@ -67,6 +67,14 @@ async def update_tally_settings(
         raise HTTPException(status_code=404, detail="Client not found")
 
     old_connection = (client.tally_company, client.connector_id, client.tally_host, client.tally_port)
+    if not client.parent_client_id and any(value is not None and value != old for value, old in zip(
+        (payload.tally_company, payload.connector_id, payload.tally_host, payload.tally_port), old_connection)):
+        child = (await db.execute(select(Client.id).where(Client.parent_client_id == client.id))).first()
+        if child:
+            raise HTTPException(409, "The primary connection is retained while shared Tally workspaces exist.")
+    if client.parent_client_id and any(value is not None and value != old for value, old in zip(
+        (payload.tally_company, payload.connector_id, payload.tally_host, payload.tally_port), old_connection)):
+        raise HTTPException(409, "A shared Tally workspace keeps its original PC and company identity.")
     if payload.tally_host is not None:
         client.tally_host = payload.tally_host
     if payload.tally_port is not None:

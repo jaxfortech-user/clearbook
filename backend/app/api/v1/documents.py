@@ -281,6 +281,8 @@ async def upload_document(
         client = (await db.execute(select(Client).where(Client.id == client_id, Client.tenant_id == tid))).scalar_one_or_none()
         if not client:
             raise HTTPException(404, "Client not found")
+        if client.parent_client_id:
+            raise HTTPException(409, "Upload documents to the shared company, then open this Tally workspace to refresh them.")
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"File type not allowed. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
@@ -376,6 +378,8 @@ async def list_documents(
         q = q.filter(Document.tenant_id == tid)
     if client_id:
         q = q.filter(Document.client_id == client_id)
+    else:
+        q = q.filter(Document.source_document_id.is_(None))
     if status:
         q = q.filter(Document.status == status)
     q = q.order_by(Document.created_at.desc()).limit(100)
@@ -433,7 +437,7 @@ async def set_learning(doc_id: str, body: LearningPreference, db: AsyncSession =
 async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     result = await db.execute(select(Document).filter(Document.id == doc_id))
     doc = result.scalar_one_or_none()
-    if not doc:
+    if not doc or (user.role != 'super_admin' and doc.tenant_id != user.tenant_id):
         raise HTTPException(404, "Document not found")
     response = _doc_to_dict(doc)
     if getattr(user,"role",None)=="ca_admin" and doc.client_id:
@@ -471,6 +475,8 @@ async def delete_document(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
+    if doc.source_document_id:
+        raise HTTPException(409, "Archive the shared source from the primary company.")
     if doc.status == "archived":
         return {"message": "Document is already archived", "id": doc_id, "retained": True}
     if doc.status == "processing":
@@ -542,6 +548,8 @@ async def trigger_extraction(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
+    if doc.source_document_id:
+        raise HTTPException(409, "Re-extract the shared source from the primary company.")
     if tenant_filter(user) and doc.tenant_id != user.tenant_id:
         raise HTTPException(404, "Document not found")
     if doc.document_type == "bank_statement":
@@ -571,6 +579,8 @@ async def update_extracted_data(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
+    if doc.source_document_id:
+        raise HTTPException(409, "Correct the shared source from the primary company, then refresh this workspace.")
     if doc.status in ('voucher_created','archived','processing','uploaded'):
         raise HTTPException(409,'This source cannot be edited in its current state')
     if user.role != "super_admin" and (not user.tenant_id or doc.tenant_id != user.tenant_id):
@@ -847,6 +857,8 @@ async def correct_document_fields(
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    if doc.source_document_id:
+        raise HTTPException(409, "Correct the shared source from the primary company, then refresh this workspace.")
     if payload.get("expected_client_id"):
         if payload["expected_client_id"] != doc.client_id or not payload.get("expected_updated_at"):
             raise HTTPException(409, "Refresh this company before editing invoice identity.")
@@ -1013,6 +1025,8 @@ async def set_declared_side(
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    if doc.source_document_id:
+        raise HTTPException(409, "Set the document role on the shared source in the primary company.")
     if doc.status == "voucher_created":
         raise HTTPException(409, "A voucher already exists for this document")
     doc.declared_side = side
@@ -1229,6 +1243,7 @@ def _doc_to_dict_base(doc: Document) -> dict:
     return {
         "id": doc.id,
         "client_id": doc.client_id,
+        "source_document_id": doc.source_document_id,
         "filename": doc.file_name,
         "file_name": doc.file_name,
         "file_type": doc.file_type,
@@ -1261,6 +1276,9 @@ async def assign_client(
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    if doc.source_document_id or (await db.execute(select(Document.id).where(
+        Document.tenant_id == doc.tenant_id, Document.source_document_id == doc.id))).first():
+        raise HTTPException(409, "Shared documents cannot be reassigned to another company.")
     if doc.status == 'voucher_created':
         raise HTTPException(409, 'This document already has a voucher. Its company cannot be changed.')
     new_client_id = payload.get("client_id")
@@ -1272,6 +1290,8 @@ async def assign_client(
         ))).scalar_one_or_none()
         if not client:
             raise HTTPException(404, "Client not found")
+        if client.parent_client_id:
+            raise HTTPException(409, "Assign documents to the shared company.")
     previous_client_id = doc.client_id
     if new_client_id and doc.content_hash:
         duplicate=(await db.execute(select(Document.id).where(Document.id!=doc.id,

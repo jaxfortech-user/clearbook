@@ -124,6 +124,7 @@ RECOVERY_SECONDS = 120
 # Preserve recovery across websocket reconnects. Heartbeats can still tell
 # the server the PC is unavailable without sending anything to Tally.
 _recovering = {}
+_company_names = {}
 
 
 def pause_tally(host, port):
@@ -183,7 +184,10 @@ async def _probe_once(host, port):
         root = ET.fromstring(xml.replace("\x00", "").lstrip("\ufeff"))
         if root.findtext("./HEADER/STATUS") != "1" or root.find(".//COLLECTION") is None:
             return "unresponsive", set()
-        names = {company_id(c.get("NAME")) for c in root.iter("COMPANY") if c.get("NAME")}
+        _company_names.clear()
+        _company_names.update({company_id(c.get("NAME")): c.get("NAME")
+                               for c in root.iter("COMPANY") if c.get("NAME")})
+        names = set(_company_names)
         return ("online" if names else "no_company"), names
     except httpx.ConnectError:
         return "offline", set()
@@ -312,7 +316,8 @@ async def session(ws, stop_event):
         _tally_alive = state == "online"
         _update_tray()
         await ws.send(json.dumps({"tally_alive": _tally_alive, "state": state,
-                                  "company_ids": sorted(names)}))
+                                  "company_ids": sorted(names),
+                                  "company_names": [_company_names[n] for n in sorted(names) if n in _company_names]}))
         due = loop.time() + HEALTH_INTERVAL
 
     while not stop_event.is_set() and not _reload.is_set():
@@ -433,6 +438,8 @@ def _keep_awake() -> None:
 def main():
     _mutex = _acquire_single_instance(notify=True)
     _keep_awake()
+    # Run first-time pairing on the main Windows UI thread.
+    load_config()
 
     stop_event = threading.Event()
 
