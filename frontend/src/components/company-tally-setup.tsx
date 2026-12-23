@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 
 type Item = { name: string; unit: string; parent_group: string; batchwise?: boolean; decimal_places?: number };
 const api = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-export function CompanyTallySetup({ clientId }: { clientId: string }) {
+export function CompanyTallySetup({ clientId, mastersOnly = false }: { clientId: string; mastersOnly?: boolean }) {
   const [data, setData] = useState<any>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [busy, setBusy] = useState(false);
@@ -64,6 +64,12 @@ export function CompanyTallySetup({ clientId }: { clientId: string }) {
     try { await action(); } catch (e) { setError(e instanceof Error ? e.message : "Company setup failed"); }
     finally { setBusy(false); }
   }
+  if (mastersOnly) return <section aria-label="Review company masters" className={styles.panel}>
+    {error && <p role="alert">{error}</p>}
+    {!data && busy && <p role="status">Checking the Tally connection…</p>}
+    {data && !data.configured && <p>Connect this company to Tally before generating masters.</p>}
+    {data?.configured && <AutomaticMasters key={clientId} busy={busy} request={request} perform={perform} load={load} />}
+  </section>;
   const catalog = data?.setup?.catalog;
   const requirements = data?.requirements || [];
   const unmatchedCount = requirements.filter((row: any) => row.status !== "matched").length;
