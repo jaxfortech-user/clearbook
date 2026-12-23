@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { localToday, useReportRequest } from "@/lib/use-tally-report";
 import { useEffect, useState } from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
@@ -44,7 +45,7 @@ export default function OutstandingPage() {
       if (!active) return;
       setClients(rows);
       setAsOf(localToday());
-      setClientId(rows[0]?.id ?? "");
+      setClientId(chosenCompany(rows, rows[0]?.id ?? ""));
       if (!rows.length) setError("Add a client before loading outstanding invoices.");
     }).catch(error => {
       if (active) setError(error instanceof Error ? error.message : "Could not load clients.");
@@ -97,7 +98,7 @@ export default function OutstandingPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="outstanding-client">Client</label>
-            <select id="outstanding-client" value={clientId} disabled={loading} onChange={event => {setReport(null);setClientId(event.target.value);}}>
+            <select id="outstanding-client" value={clientId} disabled={loading} onChange={event => {setReport(null);setClientId(rememberCompany(event.target.value));}}>
               {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
           </div>

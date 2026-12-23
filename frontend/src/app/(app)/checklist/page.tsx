@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { TallyPanel } from "@/components/tally-view";
 
 import { useEffect, useState } from "react";
@@ -55,7 +56,7 @@ export default function ChecklistPage() {
       const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
       return { val, label: d.toLocaleDateString("en-AE", { month: "long", year: "numeric" }) };
     }));
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    getClients().then(c => { setClients(c); if (c.length) setClientId(chosenCompany(c, c[0].id)); }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -107,7 +108,7 @@ export default function ChecklistPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" value={clientId} onChange={e => setClientId(rememberCompany(e.target.value))}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>

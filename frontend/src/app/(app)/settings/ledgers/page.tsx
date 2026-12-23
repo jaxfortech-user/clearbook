@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { Topbar } from "@/components/layout/topbar";
 import { useEffect, useState } from "react";
 import { Plus, Trash2, Pencil, Check, X } from "lucide-react";
@@ -17,14 +18,14 @@ export default function LedgerMasterPage() {
   const [clientId, setClientId] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
-    getClients().then(setClients).catch(() => setError("Could not load clients."));
+    getClients().then(rows => { setClients(rows); setClientId(chosenCompany(rows)); }).catch(() => setError("Could not load clients."));
   }, []);
   return <>
     <Topbar title="Ledger Master" subtitle="Review the accounts for one client at a time." />
     <div className="mx-6 my-4 rounded-xl bg-[#19294a] p-5 text-white">
       <label className="block border-l-4 border-amber-400 pl-3 font-semibold" htmlFor="ledger-client">Client</label>
       <select id="ledger-client" className="mt-3 max-w-full rounded-lg bg-white p-3 text-slate-900"
-        value={clientId} onChange={e => setClientId(e.target.value)}>
+        value={clientId} onChange={e => setClientId(rememberCompany(e.target.value))}>
         <option value="">Select a client</option>
         {clients.map(c => <option key={c.id} value={c.id}>{c.name} · {c.trn}</option>)}
       </select>

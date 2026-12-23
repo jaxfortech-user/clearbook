@@ -1,3 +1,4 @@
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { useEffect, useRef, useState } from "react";
 import { api, getClients, type Client } from "@/lib/api";
 
@@ -22,7 +23,7 @@ export function useTallyReport<T extends TallyReportSource>(path: "ageing" | "ba
     getClients().then(rows => {
       if (cancelled) return;
       setClients(rows);
-      selectClient(rows[0]?.id ?? "");
+      selectClient(chosenCompany(rows, rows[0]?.id ?? ""));
       selectDate(localToday());
       if (!rows.length) setError("Add a client before reading this report.");
     }).catch(err => {
@@ -63,7 +64,7 @@ export function useTallyReport<T extends TallyReportSource>(path: "ageing" | "ba
 
   return {
     clients, clientId, asOfDate, report, loading, error, load,
-    setClientId(value: string) { reset(); selectClient(value); },
+    setClientId(value: string) { reset(); selectClient(rememberCompany(value)); },
     setAsOfDate(value: string) { reset(); selectDate(value); },
   };
 }

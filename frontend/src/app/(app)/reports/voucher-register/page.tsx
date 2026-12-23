@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { localToday, useReportRequest } from "@/lib/use-tally-report";
 import { api } from "@/lib/api";
 import { useEffect, useState } from "react";
@@ -31,7 +32,7 @@ export default function VoucherRegisterPage() {
       setFromDate(params.get("from_date") || today.slice(0, 8) + "01");
       setToDate(params.get("to_date") || today);
       setClients(rows);
-      setClientId(rows.find(c => c.id === params.get("client_id"))?.id ?? rows[0]?.id ?? "");
+      setClientId(chosenCompany(rows, rows[0]?.id ?? ""));
       if (!rows.length) setError("Add a client before reading Tally.");
     }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
@@ -64,7 +65,7 @@ export default function VoucherRegisterPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(e.target.value);}}>
+            <select id="finance-client" value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(rememberCompany(e.target.value));}}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>

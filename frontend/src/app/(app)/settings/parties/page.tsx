@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
@@ -19,7 +20,7 @@ export default function PartiesPage() {
   const [editing, setEditing] = useState<Party | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ rows: unknown[]; errors: { row: number; error: string }[]; can_import: boolean } | null>(null);
   const [replaceExisting, setReplaceExisting] = useState(false);
-  useEffect(() => { getClients().then(rows => { setClients(rows); const requested = new URLSearchParams(window.location.search).get("client_id"); setClient(rows.find(c => c.id === requested)?.id ?? rows[0]?.id ?? ""); }).catch(e => setError(e.message)); }, []);
+  useEffect(() => { getClients().then(rows => { setClients(rows); setClient(chosenCompany(rows, rows[0]?.id ?? "")); }).catch(e => setError(e.message)); }, []);
   async function reload() { if (client) setParties(await request(client)); }
   useEffect(() => {
     let active = true;
@@ -31,7 +32,7 @@ export default function PartiesPage() {
   function normalized() { return { ...Object.fromEntries(Object.keys(blank).map(k => [k, draft[k as keyof typeof blank]])), trn: draft.trn || null, email: draft.email || null, phone: draft.phone || null }; }
   const fieldStyle = { border: "1px solid #d4d4d4", borderRadius: 6, padding: 9, width: "100%" };
   return <><Topbar title="Customer & Supplier Masters" subtitle="Create, review and synchronize parties for each client" /><main style={{ padding: 24, display: "grid", gap: 20 }}>
-    <label>Client <select disabled={busy} value={client} onChange={e => setClient(e.target.value)}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+    <label>Client <select disabled={busy} value={client} onChange={e => setClient(rememberCompany(e.target.value))}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
     {error && <p role="alert" style={{ color: "#b91c1c", whiteSpace: "pre-wrap" }}>{error}</p>}
     <form onSubmit={e => { e.preventDefault(); action(async () => { if (editing) await request(`${client}/${editing.id}`, { method: "PUT", body: JSON.stringify({ ...normalized(), version: editing.version }) }); else await request(`${client}/import`, { method: "POST", body: JSON.stringify({ rows: [normalized()] }) }); setDraft({ ...blank }); setEditing(null); await reload(); }); }} style={{ background: "white", padding: 20, border: "1px solid #ddd", borderRadius: 10 }}>
       <h2>{editing ? "Edit party" : "Create party"}</h2>

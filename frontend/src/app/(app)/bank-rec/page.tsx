@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { statementHistory } from "@/lib/statement-history";
 import { TallyPanel } from "@/components/tally-view";
 import { Button } from "@/components/ui/button";
@@ -86,7 +87,7 @@ export default function BankRecPage() {
   }, [clientId]);
 
   useEffect(() => {
-    getClients().then(c => { setClients(c); if (c.length) setClientId(c[0].id); }).catch(() => {});
+    getClients().then(c => { setClients(c); if (c.length) setClientId(chosenCompany(c, c[0].id)); }).catch(() => {});
   }, []);
 
   const handleUpload = async (file: File) => {
@@ -152,7 +153,7 @@ export default function BankRecPage() {
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
             <div className={`${finance.field} ${finance.companyField}`}>
               <label htmlFor="bank-reconciliation-client">Client</label>
-              <select id="bank-reconciliation-client" disabled={uploading} value={clientId} onChange={e => { setRec(null); setPeriod(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(e.target.value); }}>
+              <select id="bank-reconciliation-client" disabled={uploading} value={clientId} onChange={e => { setRec(null); setPeriod(null); setHistory([]); setUploadError(null); setBankAccounts([]); setBankLedger(""); setClientId(rememberCompany(e.target.value)); }}>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>

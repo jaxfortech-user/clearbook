@@ -30,6 +30,10 @@ def source_details_match(doc, draft):
         return ' '.join(re.findall(r'\w+', str(value or '').casefold()))
     blocks = [block for block in _labelled_blocks((doc.extracted_data.get('source_text') or '').splitlines())
               if block['trn'] == draft['trn'] and inventory_key(block['name']) == inventory_key(draft['name'])]
+    from app.services.party_resolution import _letterhead
+    head = _letterhead((doc.extracted_data.get("source_text") or "").splitlines())
+    if head and head["trn"] == draft["trn"] and inventory_key(head["name"]) == inventory_key(draft["name"]):
+        blocks.append(head)
     return any(all(words(draft[field]) and words(draft[field]) in words(block['text'])
                    for field in ('address', 'city', 'country')) for block in blocks)
 

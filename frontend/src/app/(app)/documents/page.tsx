@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
@@ -69,7 +70,7 @@ export default function DocumentsPage() {
   };
 
   useEffect(() => {
-    getClients().then(setClients).catch(() => {});
+    getClients().then(rows => { setClients(rows); setSelectedClientId(chosenCompany(rows)); }).catch(() => {});
     fetchDocuments();
   }, []);
 
@@ -191,7 +192,7 @@ export default function DocumentsPage() {
               {clientDropdownOpen && (
                 <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, width: "min(300px, calc(100vw - 32px))", maxHeight: "min(320px, calc(100vh - 120px))", background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "10px", boxShadow: "0 4px 16px rgba(0,0,0,0.08)", zIndex: 50, overflowY: "auto", overflowX: "hidden" }}>
                   <div
-                    onClick={() => { setSelectedClientId(""); setClientDropdownOpen(false); }}
+                    onClick={() => { setSelectedClientId(rememberCompany("")); setClientDropdownOpen(false); }}
                     style={{ padding: "9px 14px", fontSize: "12px", color: "#5a6b89", cursor: "pointer", borderBottom: "1px solid #e3e8f2" }}
                     onMouseEnter={e => (e.currentTarget.style.background = "#f3f5fa")}
                     onMouseLeave={e => (e.currentTarget.style.background = "transparent")}
@@ -201,7 +202,7 @@ export default function DocumentsPage() {
                   {clients.map(c => (
                     <div
                       key={c.id}
-                      onClick={() => { setSelectedClientId(c.id); setClientDropdownOpen(false); }}
+                      onClick={() => { setSelectedClientId(rememberCompany(c.id)); setClientDropdownOpen(false); }}
                       style={{ padding: "9px 14px", fontSize: "12px", color: "#192952", cursor: "pointer", fontWeight: c.id === selectedClientId ? 500 : 400, background: c.id === selectedClientId ? "#eaf0fb" : "transparent" }}
                       onMouseEnter={e => { if (c.id !== selectedClientId) e.currentTarget.style.background = "#f3f5fa"; }}
                       onMouseLeave={e => { if (c.id !== selectedClientId) e.currentTarget.style.background = "transparent"; }}

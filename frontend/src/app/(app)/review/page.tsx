@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { ChevronDown, ChevronRight, FileText, List } from "lucide-react";
@@ -43,7 +44,7 @@ export default function AccountingReviewPage(){
   const [collapsedMonths,setCollapsedMonths]=useState<Record<string,boolean>>({});
   useEffect(()=>{getClients().then(rows=>{
     setClients(rows);
-    const requested=new URLSearchParams(window.location.search).get("client_id");
+    const requested=chosenCompany(rows);
     if(requested&&rows.some(row=>row.id===requested))setClient(requested);
   }).catch(e=>setError(String(e)));setCanApprove(["ca_admin","super_admin"].includes(getAuthUser()?.role||""));},[]);
   useEffect(()=>{
@@ -138,10 +139,10 @@ export default function AccountingReviewPage(){
   return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
     <main className={styles.page}>
       <div className={styles.toolbar}>
-        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setSelected({});setAttested(false);setClient(e.target.value);setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setSelected({});setAttested(false);setClient(rememberCompany(e.target.value));setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
         <button style={primary} disabled={!client||busy} onClick={()=>input.current?.click()}>Upload a batch</button>
-        <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>
+        <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && <Link style={button} href={`/clients/${client}?tab=tally`}>Review Tally masters</Link>}
         <p className={styles.uploadHint}>PDF, JPEG, PNG or WebP · up to 25 MB per file. You can upload invoices and supporting notes in any order.</p>
       </div>
       {message&&<p role="status" style={{padding:12,background:"#ecfdf5",borderRadius:8}}>{message}</p>}

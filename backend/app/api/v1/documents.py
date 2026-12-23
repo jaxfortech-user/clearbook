@@ -25,7 +25,7 @@ from app.models.voucher import Voucher
 from app.models.client import Client
 from app.services.subscriptions import meter
 from app.services.ai_extraction_service import extract_document, suggest_voucher_entries
-from app.services.party_resolution import extract_text, resolve_side, classify_invoice_direction
+from app.services.party_resolution import reviewed_identity, extract_text, resolve_side, classify_invoice_direction
 from app.services.logistics_extraction import normalize_logistics_locations
 from app.services.credit_note_reference import normalize_credit_reference
 from app.services.document_classification import classify_named_supporting_document
@@ -176,6 +176,8 @@ async def _run_extraction(doc_id: str):
                 (_client.tally_company or _client.name) if _client else '')
             result_data = normalize_credit_reference(result_data)
             result_data = classify_named_supporting_document(doc.file_name, result_data)
+            from app.services.party_resolution import reconcile_note
+            result_data = reconcile_note(result_data, _client.trn if _client else None)
 
             confidence = float(result_data.get("overall_confidence") or 0)
             is_handwritten = bool(result_data.get("is_handwritten", False))
@@ -637,7 +639,7 @@ def _apply_declared_side(doc, client_row) -> dict:
     # Invoices and credit notes require TRN validation
     if not client_row or not client_row.trn:
         raise HTTPException(400, "Set the client's TRN before creating a voucher.")
-    resolved = resolve_side(data.get("source_text") or "", client_row.trn)
+    resolved = reviewed_identity(doc, resolve_side(data.get("source_text") or "", client_row.trn))
     if not resolved.get("role"):
         raise HTTPException(422, f"Could not read our side from this document's text ({resolved.get('reason')}). Correct the TRNs below and try again.")
     if resolved["role"] != role:
@@ -683,7 +685,11 @@ def _write_back_resolution(doc, client_row) -> bool:
                     "buyer_name": own_name, "buyer_trn": client_row.trn}
     prefix = 'buyer' if role == 'issuer' else 'vendor'
     for field in ('address', 'city', 'country'):
-        verified[f'{prefix}_{field}'] = resolved.get(f'counterparty_{field}')
+        if resolved.get(f'counterparty_{field}') or not (
+            _digits(doc.extracted_data.get(prefix+'_trn')) == counter_trn and
+            str(doc.extracted_data.get(prefix+'_name') or '').casefold() == counter_name.casefold()
+        ):
+            verified[f'{prefix}_{field}'] = resolved.get(f'counterparty_{field}')
     corrected = set((doc.corrections or {}).keys())
     data = dict(doc.extracted_data)
     model_values = dict(data.get("model_values") or {})
@@ -750,6 +756,17 @@ async def correct_document_fields(
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    if payload.get("expected_client_id"):
+        if payload["expected_client_id"] != doc.client_id or not payload.get("expected_updated_at"):
+            raise HTTPException(409, "Refresh this company before editing invoice identity.")
+        client = await db.get(Client, doc.client_id)
+        source = resolve_side((doc.extracted_data or {}).get("source_text") or "", client.trn)
+        prefix = "vendor" if source.get("role") == "buyer" else "buyer"
+        from app.services.party_resolution import looks_like_address
+        name = str(fields.get(prefix+"_name") or "").strip()
+        if (not name or looks_like_address(name) or len(name)>255 or not source.get("role")
+                or source.get("counterparty_trn") != fields.get(prefix+"_trn")):
+            raise HTTPException(422, "Check legal name and TRN against the printed counterparty block.")
     if payload.get('expected_updated_at') and payload['expected_updated_at']!=doc.updated_at.isoformat():
         raise HTTPException(409,'The source changed in another session. Reload it before correcting fields.')
     if doc.status in ('archived','uploaded','processing','failed'):

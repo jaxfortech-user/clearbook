@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import Link from "next/link";
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
@@ -100,7 +101,7 @@ export function TallyPanel({view, client, month, onPeriod}: {
     if (client === undefined) getClients().then(items => {
       if (!alive) return;
       setClients(items);
-      setSelected(items[0]?.id || "");
+      setSelected(chosenCompany(items, items[0]?.id || ""));
       if (!items.length) setError("Select a configured client before reading Tally.");
     }).catch(e => {if (alive) setError(e.message);});
     return () => { alive = false; pending.current?.abort(); };
@@ -134,7 +135,7 @@ export function TallyPanel({view, client, month, onPeriod}: {
     {client !== undefined && <div className={finance.notice}><strong>{title}</strong> · {subtitle}</div>}
     <form className={finance.filters} onSubmit={e=>{e.preventDefault(); void load();}}>
       {client === undefined && <label className={`${finance.field} ${finance.companyField}`}>Client
-        <select value={selected} disabled={busy} onChange={e=>{clear();setSelected(e.target.value);}}>
+        <select value={selected} disabled={busy} onChange={e=>{clear();setSelected(rememberCompany(e.target.value));}}>
           {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       </label>}

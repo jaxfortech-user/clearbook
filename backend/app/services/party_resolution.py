@@ -43,7 +43,7 @@ def extract_text(path: str) -> str:
 
 
 def _name_from_line(text: str) -> str:
-    text = text.split("TRN", 1)[0].strip().strip(",|:").strip()
+    text = TRN_RE.split(text, 1)[0].strip(" ,|:/")
     return text
 
 
@@ -104,37 +104,83 @@ def _labelled_blocks(lines: list) -> list:
     return blocks
 
 
-def _letterhead(lines: list):
-    """First TRN on the page: the issuer's own header. Name is the line above it."""
-    for idx, line in enumerate(lines):
-        t = TRN_RE.search(line)
-        if t:
-            name = _name_from_line(line)
-            if not name:
-                for prev in reversed(lines[:idx]):
-                    if prev.strip() and not _is_label(prev) and not TRN_RE.search(prev):
-                        name = prev.strip()
-                        break
-            return {"trn": t.group(1), "name": name}
+COUNTRY = re.compile(r"(.+),\s*(United Arab Emirates|UAE|U\.A\.E\.?|India|IN|Saudi Arabia|Qatar|Oman|Bahrain|Kuwait)$", re.I)
+ADDRESS = re.compile(r"^(?:address\s*:|(?:warehouse|shop|unit|office|suite|floor|depot|plot|building|flat|room|studio|villa|p\.?\s*o\.?\s*box)\s*[-#: ]*\d|\d+[\w -]*\s(?:street|road|avenue|lane|st|rd)\b)", re.I)
+
+
+def looks_like_address(name):
+    value = str(name or '').strip(' ,|:/')
+    legal_suffix = re.search(r"\b(?:llc|ltd|limited|inc|llp|fze|fzco|corp|gmbh)\.?$", value, re.I)
+    return bool(not legal_suffix and (ADDRESS.match(value) or COUNTRY.fullmatch(value)
+                                      or re.fullmatch(r"(?:Dubai|Sharjah|Ajman|Abu Dhabi|UAE|United Arab Emirates|India)", value, re.I)))
+
+
+def _letterhead(lines):
+    """Only read the contiguous header ending at the first TRN."""
+    for i, raw in enumerate(lines):
+        match = TRN_RE.search(raw)
+        if not match:
+            continue
+        block = []
+        for line in reversed(lines[max(0, i-6):i+1]):
+            value = _name_from_line(line)
+            if not value:
+                continue
+            if _is_label(value):
+                break
+            block.insert(0, value)
+            if not looks_like_address(value) and not re.match(r'^\d+[, ]', value):
+                break
+        name = block[0] if block and not looks_like_address(block[0]) else ''
+        return {"trn": match[1], "name": name, "text": "\n".join(block)}
     return None
 
 
 def _counterparty_mailing(counter):
-    """Read UAE mailing fields from the same labelled block as its TRN."""
-    lines = [line.strip() for line in (counter.get('text') or '').splitlines() if line.strip()]
-    if lines and _name_from_line(lines[0]) == counter['name']:
-        lines.pop(0)
-    lines = [line for line in lines if not TRN_RE.search(line)]
-    if not lines:
+    lines = [_name_from_line(line) for line in counter.get("text", "").splitlines()]
+    lines = [line for line in lines if line and not _is_label(line)]
+    if not lines or lines.pop(0) != counter["name"] or not lines:
         return {}
-    location = re.fullmatch(r'(.+?),\s*(United Arab Emirates|UAE|U\.A\.E\.?)', lines[-1], re.IGNORECASE)
+    location = COUNTRY.fullmatch(lines.pop())
     if not location:
         return {}
-    address = '\n'.join(lines[:-1]).strip()
-    if not address:
+    street, _, city = location[1].rpartition(",")
+    if street.strip():
+        lines.append(street.strip())
+    if not lines or not city.strip():
         return {}
-    return {'counterparty_address': address, 'counterparty_city': location.group(1).strip(),
-            'counterparty_country': location.group(2).strip()}
+    return {"counterparty_address": "\n".join(lines), "counterparty_city": city.strip(),
+            "counterparty_country": location[2]}
+
+
+def reconcile_note(data, our_trn):
+    """Use only two unambiguous printed identities. Never guess a missing digit."""
+    kind = data.get("document_type")
+    if kind not in ("delivery_note", "receipt_note", "grn"):
+        return data
+    source = data.get("source_text") or ""
+    ours = digits(our_trn)
+    ids = set(TRN_RE.findall(source))
+    if len(ids) != 2 or ours not in ids or len(re.findall(r'\bTRN\b', source, re.I)) != len(TRN_RE.findall(source)):
+        return data
+    resolved = resolve_side(source, ours)
+    if not resolved.get("role") or (kind == "delivery_note" and resolved["role"] != "issuer"):
+        return data
+    other = resolved["counterparty_trn"]
+    vendor, buyer = (ours, other) if kind == "delivery_note" else (other, ours)
+    expected = {"vendor_trn": vendor, "buyer_trn": buyer}
+    original = dict(data.get("model_values") or {})
+    for field, target in expected.items():
+        value = digits(data.get(field))
+        if value == target:
+            continue
+        if field in (data.get("corrected_fields") or []) or len(value) != 16 or not any(
+                value[:i]+value[i+1:] == target for i in range(16)):
+            return data
+        original.setdefault(field, data[field])
+    if any(not isinstance(flag, dict) or flag.get("field") not in expected for flag in data.get("trn_review") or []):
+        return data
+    return {**data, **expected, "model_values": original, "trn_review": []}
 
 
 def resolve_side(text: str, our_trn) -> dict:
@@ -146,21 +192,37 @@ def resolve_side(text: str, our_trn) -> dict:
     bill_to = [b for b in blocks if b["kind"] == "buyer"]
     party = [b for b in blocks if b["kind"] == "party" and b["trn"] != ours]
 
+    if (len(ours) != 15 or len(set(TRN_RE.findall(text or ""))) > 2
+            or len({b["trn"] for b in bill_to}) > 1):
+        return {"role": None, "reason": "Ambiguous company or counterparty TRNs"}
     if bill_to and bill_to[0]["trn"] == ours:
         counter = party[0] if party else (head if head and head["trn"] != ours else None)
-        if counter:
+        if counter and counter["name"] and not looks_like_address(counter["name"]):
             return {"role": "buyer", "counterparty_trn": counter["trn"], "counterparty_name": counter["name"],
                     "evidence": "our TRN in the Bill to block", **_counterparty_mailing(counter)}
         return {"role": None, "reason": "we are the buyer but no counterparty block was found"}
 
     if head and head["trn"] == ours:
         counter = party[0] if party else (bill_to[0] if bill_to and bill_to[0]["trn"] != ours else None)
-        if counter:
+        if counter and counter["name"] and not looks_like_address(counter["name"]):
             return {"role": "issuer", "counterparty_trn": counter["trn"], "counterparty_name": counter["name"],
                     "evidence": "our TRN in the letterhead", **_counterparty_mailing(counter)}
         return {"role": None, "reason": "we are the issuer but no counterparty block was found"}
 
     return {"role": None, "reason": "our TRN is not on this document's letterhead or Bill to block"}
+
+
+def reviewed_identity(doc, resolved):
+    """Keep the source role and TRN binding even when a reviewer corrects spelling."""
+    changes = getattr(doc, "corrections", None) or {}
+    prefix = "vendor" if resolved.get("role") == "buyer" else "buyer"
+    if not resolved.get("role"):
+        return resolved
+    trn = changes.get(prefix + "_trn", resolved["counterparty_trn"])
+    name = str(changes.get(prefix + "_name", resolved["counterparty_name"]) or "").strip()
+    if trn != resolved["counterparty_trn"] or not name or looks_like_address(name):
+        return {"role": None, "reason": "Verify corrected party name and TRN against the invoice"}
+    return {**resolved, "counterparty_name": name}
 
 
 def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
@@ -215,5 +277,8 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
     for field in ('address', 'city', 'country'):
         key = f'{prefix}_{field}'
         originals.setdefault(key, result.get(key))
-        result[key] = resolved.get(f'counterparty_{field}')
+        value = resolved.get(f'counterparty_{field}')
+        if not value and digits(data.get(prefix+'_trn')) == counter_trn and str(data.get(prefix+'_name') or '').casefold() == counter.casefold():
+            value = data.get(key)
+        result[key] = value
     return result

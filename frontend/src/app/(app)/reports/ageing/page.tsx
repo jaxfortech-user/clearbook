@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany } from "@/lib/company-selection";
 import { usePathname, useRouter } from "next/navigation";
 
 
@@ -105,7 +106,7 @@ export default function AgeingPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="ageing-client">Client</label>
-            <select id="ageing-client" disabled={loading} value={clientId} onChange={event => setClientId(event.target.value)}>
+            <select id="ageing-client" disabled={loading} value={clientId} onChange={event => setClientId(rememberCompany(event.target.value))}>
               {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
           </div>

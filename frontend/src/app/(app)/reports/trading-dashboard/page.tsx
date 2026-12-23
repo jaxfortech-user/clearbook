@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { usePathname, useRouter } from "next/navigation";
 
 import { useEffect, useRef, useState } from "react";
@@ -143,7 +144,7 @@ export default function TradingDashboardPage() {
       if (!active) return;
       setClients(rows);
       const connected = rows.filter(row => row.tally_company);
-      setDraft({ client: connected.length === 1 ? connected[0].id : "", ...defaultPeriod() });
+      setDraft({ client: chosenCompany(connected, connected.length === 1 ? connected[0].id : ""), ...defaultPeriod() });
     }).catch(error => { if (active) setClientsError(errorMessage(error)); })
       .finally(() => { if (active) setClientsLoading(false); });
     return () => { active = false; activeRead.current?.abort(); };
@@ -233,7 +234,7 @@ export default function TradingDashboardPage() {
           void readActivity();
         }}>
           <div className={styles.companyFilter}><label htmlFor="trading-company">Company</label>
-            <select id="trading-company" required disabled={refreshing} value={draft.client} onChange={event => updateFilters({ ...draft, client: event.target.value })}>
+            <select id="trading-company" required disabled={refreshing} value={draft.client} onChange={event => updateFilters({ ...draft, client: rememberCompany(event.target.value) })}>
             <option value="" disabled>{clientsLoading ? "Loading companies…" : "Select a company"}</option>
             {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>

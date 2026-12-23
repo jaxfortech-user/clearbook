@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany } from "@/lib/company-selection";
 import { useTallyReport, type TallyReportSource } from "@/lib/use-tally-report";
 import { Topbar } from "@/components/layout/topbar";
 import finance from "@/components/finance-report.module.css";
@@ -62,7 +63,7 @@ export default function BalanceSheetPage() {
         <div className={finance.filters}>
           <div className={`${finance.field} ${finance.companyField}`}>
             <label htmlFor="finance-client">Client</label>
-            <select id="finance-client" disabled={loading} value={clientId} onChange={e => setClientId(e.target.value)}>
+            <select id="finance-client" disabled={loading} value={clientId} onChange={e => setClientId(rememberCompany(e.target.value))}>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>

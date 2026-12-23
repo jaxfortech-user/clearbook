@@ -1,4 +1,5 @@
 "use client";
+import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { localToday, useReportRequest } from "@/lib/use-tally-report";
 import { api } from "@/lib/api";
 
@@ -84,7 +85,7 @@ export default function VatWorkingsPage() {
       setFromDate(params.get("from_date") || today.slice(0, 8) + "01");
       setToDate(params.get("to_date") || today);
       setClients(rows);
-      setClientId(rows.find(c => c.id === params.get("client_id"))?.id ?? rows[0]?.id ?? "");
+      setClientId(chosenCompany(rows, rows[0]?.id ?? ""));
       if (!rows.length) setError("Add a client before reading Tally.");
     }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
@@ -125,7 +126,7 @@ export default function VatWorkingsPage() {
         {/* Filters */}
         <div className={finance.filters}>
           {[
-            { label: "Client", node: <select value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(e.target.value);}}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> },
+            { label: "Client", node: <select value={clientId} disabled={loading} onChange={e => {setReport(null); setClientId(rememberCompany(e.target.value));}}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select> },
             { label: "From", node: <input type="date" value={fromDate} disabled={loading} onChange={e => {setReport(null); setFromDate(e.target.value);}} /> },
             { label: "To", node: <input type="date" value={toDate} disabled={loading} onChange={e => {setReport(null); setToDate(e.target.value);}} /> },
           ].map(({ label, node }) => (

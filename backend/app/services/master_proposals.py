@@ -17,12 +17,12 @@ from app.services.company_setup import requirements
 from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
-UNITS = ("Pcs", "kg", "L", "m", "Roll", "Pack", "Bag", "Box", "Set")
+UNITS = ("Pcs", "kg", "L", "m", "Roll", "Pack", "Bag", "Box", "Set", "Ream")
 AUTO_SCORE = 85
 GROUP_HINTS = {
-    "Packaging": r"\b(cartons?|mailers?|envelopes?|stretch film|sealing tape|void fill|gift box|fragile labels?|packaging)\b",
+    "Packaging": r"packing tape|\b(cartons?|mailers?|envelopes?|stretch film|sealing tape|void fill|gift box|fragile labels?|packaging)\b",
     "Plumbing": r"\b(pipes?|elbows?|valves?|couplings?|faucets?|plumbing)\b",
-    "Stationery": r"\b(notebooks?|staplers?|pens?|pencils?|stationery)\b",
+    "Stationery": r"\b(copier paper|copy paper|arch files?|document trays?|notebooks?|staplers?|pens?|pencils?|stationery)\b",
     "Electrical": r"\b(circuit breakers?|switches|sockets?|electrical)\b",
 }
 
@@ -32,6 +32,8 @@ def group_hint(name, catalog):
     matches = {g for g, pattern in GROUP_HINTS.items() if re.search(pattern, name, re.I)}
     if len(matches) == 1:
         label = matches.pop()
+        if label == "Stationery" and key(label) not in groups and "office supplies" in groups:
+            label = groups["office supplies"]
         return groups.get(key(label), label), "Product description"
     return "Primary", "Confirm stock group"
 
@@ -208,6 +210,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         people[key(party.name)] = dict(data={f: getattr(party, f) for f in PartyInput.model_fields},
                                       source="Saved party", saved=True, sources=[], confidence=90)
     conflicts = set()
+    invoices = defaultdict(list)
     for doc in documents:
         data = doc.extracted_data
         if not isinstance(data, dict):
@@ -235,6 +238,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                     ledger(bank, "Bank Accounts", doc.file_name, False)
                 else:
                     warnings.append(f"{doc.file_name} · Confirm the bank ledger for {bank}.")
+            if statement and bank and data.get("bank_name") and data.get("account_number") and re.search(r"\bbank\b", bank, re.I):
+                ledger(bank, "Bank Accounts", doc.file_name, score=score)
             if doc.declared_side == "bank_charges_voucher":
                 ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
             if doc.declared_side == "bank_interest_received_voucher":
@@ -246,7 +251,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 name = str(line.get("ledger_name") or "").strip()
                 group = JOURNAL_GROUPS.get(key(name))
                 if group:
-                    ledger(name, group, doc.file_name, False)
+                    ledger(name, group, doc.file_name, score=score)
                 elif name and key(name) not in ledgers:
                     warnings.append(f"{doc.file_name} · Confirm the ledger group for {name}.")
         if doc.declared_side not in SIDES:
@@ -266,6 +271,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             draft[field] = draft[field] or None
         if doc.declared_side in {"our_sales_invoice", "supplier_invoice"}:
             terms[k].update(invoice_terms(data))
+        invoices[k].append({"id": doc.id, "file": doc.file_name})
         previous = people.get(k)
         if previous:
             old = previous["data"]
@@ -322,6 +328,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             item(row["name"], row["unit"], "Pending voucher")
     identity_conflicts(people, nodes, conflicts, warnings)
     for k, person in people.items():
+        person["invoices"] = invoices[k]
         person["existing"] = k in nodes
         person["conflict"] = k in conflicts
         if k in nodes:

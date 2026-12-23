@@ -19,7 +19,7 @@ from app.models.client import Client
 from app.models.party import Party
 from app.models.document import Document
 from app.services.audit_service import log
-from app.services.party_resolution import resolve_side
+from app.services.party_resolution import resolve_side, reviewed_identity
 from app.services.linked_tally import xml_root, num, TallyGateway
 from app.services.opening_plan import bill_signature
 
@@ -41,6 +41,9 @@ class PartyInput(BaseModel):
 
     @model_validator(mode="after")
     def valid_email(self):
+        from app.services.party_resolution import looks_like_address
+        if looks_like_address(self.name):
+            raise ValueError("Enter the legal party name separately from the address")
         if self.email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", self.email):
             raise ValueError("Email address is invalid")
         if any(ord(c) < 32 and c not in "\n\r\t" for value in self.model_dump().values() if isinstance(value, str) for c in value):
@@ -115,7 +118,7 @@ def document_party_draft(doc, client):
         our_trn = getattr(client, "trn", None)
         if not our_trn:
             raise HTTPException(422, "Set this client's TRN before reviewing a party from an invoice")
-        resolved = resolve_side(data.get("source_text") or "", our_trn)
+        resolved = reviewed_identity(doc, resolve_side(data.get("source_text") or "", our_trn))
         expected_role = invoice_sides[doc.declared_side]
         if resolved.get("role") != expected_role:
             raise HTTPException(422, "Invoice party roles could not be verified against this client's TRN. Check the document type, source text and client TRN before creating a party")

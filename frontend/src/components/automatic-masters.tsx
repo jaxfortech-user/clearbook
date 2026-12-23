@@ -2,10 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
 import { MasterImport } from "./master-import";
 
 type Props = Pick<ComponentProps<typeof MasterImport>, "busy" | "request" | "perform" | "load">;
 type Party = {
+  invoices?: { id: string; file: string }[];
   confidence: number; sources: string[]; missing: string[];
   data: { name: string; kind: string; address: string; city: string; country: string; trn?: string | null;
     phone?: string | null; email?: string | null; credit_days: number; maintain_billwise: boolean };
@@ -27,6 +29,7 @@ type Preview = {
 };
 const active = (job?: Work) => !!job && ["queued", "retry", "running"].includes(job.state);
 type Proposal = {
+  source_versions: Record<string,string>; client_id: string;
   generation_key: string; company: string; company_guid: string; documents: number;
   parties: Party[]; items: Item[]; ledgers: Ledger[]; warnings: string[];
 };
@@ -175,6 +178,28 @@ export function AutomaticMasters(props: Props) {
               onChange={e => change({ selected: e.target.checked })} />
               {p.data.name} · {p.data.kind} · {p.conflict ? "Conflict" : p.existing ? "In Tally" : "New"} · {p.confidence}/100 · {p.data.trn || "No TRN"}</label>
             <div className="ml-6 text-xs">{p.sources.join(", ") || p.source}{p.missing.length > 0 && " · Check " + p.missing.join(", ")}</div>
+            {!p.saved && p.invoices?.map(invoice => <details key={invoice.id} className="ml-6 my-2 text-sm">
+              <summary>Correct identity on {invoice.file}</summary>
+              <form className="mt-2 grid gap-3" onSubmit={event => {
+                event.preventDefault();
+                const fields = new FormData(event.currentTarget);
+                const prefix = p.data.kind === "supplier" ? "vendor" : "buyer";
+                void run(async () => {
+                  await api.put(`/api/v1/documents/${invoice.id}/corrections`, {
+                    expected_updated_at: plan.source_versions[invoice.id], expected_client_id: plan.client_id,
+                    fields: { [prefix+"_name"]: fields.get("party"), [prefix+"_trn"]: fields.get("trn") }
+                  });
+                  setPreview(undefined); setPlan(undefined); seen.current = "";
+                  setMessage("Source saved. Refresh master suggestions after preparation finishes.");
+                });
+              }}>
+                <a className="underline" href={`/documents/${invoice.id}`} target="_blank" rel="noreferrer">Check original invoice</a>
+                <label>Legal name <input className="border p-2" name="party" required maxLength={255} defaultValue={p.data.name}/></label>
+                <label>TRN <input className="border p-2" name="trn" required pattern="[0-9]{15}" defaultValue={p.data.trn || ""}/></label>
+                <p>Save only after checking the invoice. This replaces its unposted draft and refreshes suggestions. Unsaved selections will reset.</p>
+                <Button type="submit" disabled={busy || running || discovering}>Save source correction</Button>
+              </form>
+            </details>)}
             {p.selected && !p.saved && <details open={p.missing.length > 0}><summary>Edit party details</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
               {(["address", "city", "country", "email", "phone"] as const).map(field => <label key={field}>{field}
                 <input value={p.data[field] ?? ""} onChange={e => change({ data: { ...p.data, [field]: e.target.value || (field === "email" || field === "phone" ? null : "") } })} />

@@ -1,4 +1,5 @@
 "use client"
+import { rememberCompany } from "@/lib/company-selection";
 import { OpeningCutoverSetup } from "@/components/opening-cutover-setup";
 import { PeriodReadiness } from "@/components/period-readiness";
 import { VatWorkpaper } from "@/components/vat-workpaper";
@@ -137,6 +138,7 @@ function ClientDetailInner() {
     getClientById(id)
       .then(c => {
         setClient(c);
+        rememberCompany(c.id);
         if (c.tally_host) setTallyHost(c.tally_host);
         if (c.tally_port) setTallyPort(String(c.tally_port));
         if (c.tally_company) setTallyCompany(c.tally_company);

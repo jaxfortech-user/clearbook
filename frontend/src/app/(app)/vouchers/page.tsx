@@ -1,5 +1,6 @@
 "use client";
 
+import { chosenCompany } from "@/lib/company-selection";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -87,7 +88,7 @@ export default function VouchersPage() {
 
   function openModal() {
     const today = new Date().toISOString().split("T")[0];
-    setForm({ clientId: "", description: "", amount: "", type: "Expense", date: today, reference: "", narration: "" });
+    setForm({ clientId: chosenCompany(clients), description: "", amount: "", type: "Expense", date: today, reference: "", narration: "" });
     setSaveError("");
     setShowModal(true);
   }
@@ -278,7 +279,7 @@ export default function VouchersPage() {
             <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px", flex: 1 }}>
 
               <Field label="Client" required>
-                <select value={form.clientId} onChange={e => set("clientId", e.target.value)}
+                <select value={form.clientId} onChange={e => set("clientId", rememberCompany(e.target.value))}
                   style={{ ...inputStyle, cursor: "pointer", color: form.clientId ? "#192952" : "#5a6b89" }}
                   onFocus={e => (e.target.style.borderColor = "#2f52c4")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")}
                 >
