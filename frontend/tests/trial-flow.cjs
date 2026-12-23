@@ -136,7 +136,34 @@ const path=require('node:path');
   await page.evaluate(()=>window.challenge.callback("admin-test"));
   await page.getByRole("button",{name:"Verify challenge"}).click();
   await page.getByText("Signup challenge verified for 127.0.0.1.").waitFor();
-  await page.goto("http://127.0.0.1:3116/pricing");
+  await page.goto("http://127.0.0.1:3116/");
+  const compact=page.locator("#pricing");
+  assert.equal(await compact.locator("article").count(),4);
+  assert(!/per extra document|Cost calculator/.test(await compact.innerText()));
+  assert.equal(await compact.getByRole("link",{name:"Compare all plans"}).getAttribute("href"),"/pricing");
+  for(const width of [320,390,768,1366]){
+    await page.setViewportSize({width,height:860});
+    assert(await compact.evaluate(el=>el.scrollWidth<=el.clientWidth),"Compact overflow "+width);
+    if(width===1366||width===390)await compact.screenshot({path:"test-results/plans-"+width+".png"});
+  }
+  await compact.getByRole("link",{name:"Compare all plans"}).click();
+  await page.waitForURL("**/pricing");
+  assert.equal(await page.locator("#compare tbody tr").count(),11);
+  await page.getByText("How do you count multipage invoices and retries?").click();
+  assert(await page.getByText(/A 12-page invoice/).isVisible());
+  await page.getByText("How do you count multipage invoices and retries?").click();
+  await page.getByLabel("Documents per year").fill("5001");
+  await page.getByText("$2,000.15",{exact:true}).waitFor();
+  await page.getByLabel("Documents per year").fill("15001");
+  await page.getByText("$4,500.09",{exact:true}).waitFor();
+  await page.getByLabel("Active clients").fill("6");
+  await page.getByText(/Pro covers 6/).waitFor();
+  assert.equal(await page.locator("#calculator h3").count(),1);
+  await page.getByLabel("Active clients").fill("5");
+  await page.getByLabel("Documents per year").fill("50000");
+  await page.getByText(/Pro saves/).waitFor();
+  await page.getByLabel("Documents per year").fill("-1");
+  await page.getByText(/Enter whole numbers/).waitFor();
   await page.getByLabel("Documents per year").fill("20000");
   await page.getByText("$4,250",{exact:true}).waitFor();
   await page.getByText("$4,950",{exact:true}).waitFor();
@@ -144,7 +171,16 @@ const path=require('node:path');
   await page.getByText(/Request an Enterprise quote/).waitFor();
   for(const width of [320,390,768,1366]){
     await page.setViewportSize({width,height:860});
+    if(width===320){
+      const region=page.getByRole("region",{name:"Plan comparison"});
+      assert(await region.evaluate(el=>{el.scrollLeft=el.scrollWidth;return el.scrollLeft>0}));
+      await region.evaluate(el=>{el.scrollLeft=0});
+    }
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Pricing overflow "+width);
+    if(width===390){
+      await page.evaluate(()=>{document.activeElement.blur();window.scrollTo({top:0,behavior:"instant"})});
+      await page.screenshot({path:"test-results/pricing-mobile.png",fullPage:true});
+    }
   }
   await page.getByLabel("Active clients").fill("5");
   await page.evaluate(()=>{document.activeElement.blur();window.scrollTo({top:0,behavior:"instant"})});
