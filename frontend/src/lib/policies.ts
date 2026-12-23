@@ -1,4 +1,4 @@
-export const policyVersion = "1";
+export const policyVersion = "2";
 export const operator = "Jaxfor Finance";
 export const contact = "jaxfortech@gmail.com";
 export const policies = {

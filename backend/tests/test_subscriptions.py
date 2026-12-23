@@ -12,7 +12,7 @@ from app.models.user import User
 from app.models.client import Client
 from app.models.tenant import Tenant
 from app.models.audit_log import AuditLog
-from app.models.subscription import Subscription, Challenge, Notice, Usage
+from app.models.subscription import Subscription, Challenge, Notice, Usage, Bill
 from app.services import signup
 from app.services.subscriptions import meter, summary, guard_request, check_capacity, count_pages
 from app.services.trial_notices import milestones
@@ -22,7 +22,7 @@ class SignupMobileTests(unittest.TestCase):
     def test_required_mobile_format(self):
         from pydantic import ValidationError
         fields = dict(email="test@example.org", firm="Test Firm", name="Test Owner",
-                      country="India", accepted=True, terms_version="1")
+                      country="India", accepted=True, terms_version="2")
         with self.assertRaises(ValidationError):
             signup.Finish(**fields)
         for number in [f"+91{prefix}123456789" for prefix in "6789"] + [
@@ -132,14 +132,14 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         engine=create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        for model in (Tenant, Subscription, Challenge, Notice, Usage, User, Client, AuditLog):
+        for model in (Tenant, Subscription, Challenge, Notice, Usage, Bill, User, Client, AuditLog):
             model.__table__.create(engine)
         self.s=self.enterContext(Session(engine,expire_on_commit=False))
         self.db=DB(self.s)
         self.now=datetime.utcnow()
         self.email="owner@example.org"
         self.payload=signup.Finish(firm="Sample LLP",email=self.email,code="123456",
-            name="A Smith",country="UAE",mobile="+971500000000",password="long test passphrase",accepted=True,terms_version="1")
+            name="A Smith",country="UAE",mobile="+971500000000",password="long test passphrase",accepted=True,terms_version="2")
         self.s.add(Challenge(email=self.email,digest=signup.digest(self.email+":123456"),issued=self.now))
         self.s.commit()
         self.enterContext(patch.object(signup,"enabled"))
@@ -156,7 +156,7 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sub.owner_id,self.user.id)
         self.assertEqual(self.user.role,"ca_admin")
         self.assertEqual(self.sub.end-self.sub.start,timedelta(days=7))
-        self.assertEqual((self.sub.documents,self.sub.pages,self.sub.clients,self.sub.seats),(20,50,1,2))
+        self.assertEqual((self.sub.documents,self.sub.pages,self.sub.clients,self.sub.seats),(25,0,1,2))
         with self.assertRaises(HTTPException):
             await signup.finish(self.db,self.payload)
         self.s.add(Tenant(id="legacy",slug="old",name="Existing",plan="trial"))
@@ -258,7 +258,7 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, status)
         self.assertEqual(self.s.query(Tenant).count(), 0)
         await self.enroll()
-        self.assertEqual(self.sub.terms_version, "1")
+        self.assertEqual(self.sub.terms_version, "2")
         self.assertIsNotNone(self.sub.accepted_at)
 
     async def test_wrong_codes_lock(self):
@@ -327,7 +327,7 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_and_notices(self):
         await self.enroll()
-        self.assertEqual(milestones(self.sub,16,self.now),["50%","80%"])
+        self.assertEqual(milestones(self.sub,20,self.now),["80%"])
         self.assertIn("final day",milestones(self.sub,20,self.sub.end-timedelta(hours=12)))
         self.assertEqual(milestones(self.sub,0,self.sub.end),["expired"])
         admin=SimpleNamespace(email="admin@example.org")
@@ -335,7 +335,75 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
             await change(self.tid,Change(action=action,days=2,reason="Verified request"),self.db,admin)
         self.assertEqual(self.sub.end-self.sub.start,timedelta(days=9))
         await change(self.tid,Change(action="activate",plan="starter",reason="Payment confirmed",
-            days=30,clients=5,seats=3,documents=300,pages=700,monthly_fils=19900),self.db,admin)
+            seats=3),self.db,admin)
         metrics=(await firms(0,self.db,admin))["metrics"]
-        self.assertEqual((metrics["monthly_fils"],metrics["paid"]),(19900,1))
+        self.assertEqual((metrics["annual_cents"],metrics["paid"]),(200000,1))
         self.assertEqual(self.s.query(AuditLog).filter_by(action="subscription_changed").count(),4)
+
+    async def test_usd_annual_and_monthly_overages(self):
+        from app.services.billing import statements, anniversary
+        self.assertEqual(anniversary(datetime(2024,2,29)),datetime(2025,2,28))
+        await self.enroll()
+        admin=SimpleNamespace(email="admin@example.org")
+        for plan, docs, clients, rate, price in (("starter",5000,5,15,200000),("pro",15000,12,9,450000)):
+            await change(self.tid,Change(action="activate",plan=plan,reason="Approved contract"),self.db,admin)
+            self.assertEqual((self.sub.documents,self.sub.clients,self.sub.annual_cents),(docs,clients,price))
+            self.assertEqual(self.sub.end,anniversary(self.sub.start))
+            self.assertEqual(milestones(self.sub,docs,self.now),["80%","90%","100%"])
+            with self.assertRaises(HTTPException):
+                await change(self.tid,Change(action="activate",plan=plan,reason="Duplicate submit"),self.db,admin)
+            self.sub.documents=1
+            for key in ("pending","included","extra","another"):
+                await meter(self.db,self.tid,plan+key,data=b"x",ext="jpg")
+            for key in ("included","extra","extra","another"):
+                await meter(self.db,self.tid,plan+key,event="used")
+            await meter(self.db,self.tid,plan+"pending",event="failed")
+            bills=[b for b in await statements(self.db,self.tid) if b["plan"]==plan]
+            self.assertEqual([(b["quantity"],b["total_cents"]) for b in bills],[(1,price),(2,2*rate)])
+            self.assertEqual(await statements(self.db,"other"),[])
+            self.sub.end=self.now
+        await change(self.tid,Change(action="activate",plan="enterprise",enterprise_usd=9800,
+                                    reason="Signed custom agreement"),self.db,admin)
+        self.assertEqual((self.sub.clients,self.sub.documents,self.sub.annual_cents),(0,0,980000))
+        await check_capacity(self.db,self.tid,Client)
+        await meter(self.db,self.tid,"unlimited",data=b"x",ext="jpg")
+        await meter(self.db,self.tid,"unlimited",event="used")
+        self.assertEqual(len(await statements(self.db,self.tid)),5)
+        self.assertEqual(milestones(self.sub,1000000,self.now),[])
+
+    async def test_month_boundary_and_paid_client_cap(self):
+        from app.services.billing import statements
+        await self.enroll()
+        admin=SimpleNamespace(email="admin@example.org")
+        await change(self.tid,Change(action="activate",plan="starter",reason="Signed order"),self.db,admin)
+        for i in range(5):
+            await check_capacity(self.db,self.tid,Client)
+            self.s.add(Client(tenant_id=self.tid,name=f"Client {i}"))
+        with self.assertRaises(HTTPException):
+            await check_capacity(self.db,self.tid,Client)
+        self.sub.documents=1
+        self.sub.start=datetime(2025,12,1)
+        for i,day in enumerate([datetime(2025,12,20),datetime(2025,12,31,23,59),datetime(2026,1,1)]):
+            await meter(self.db,self.tid,str(i),data=b"x",ext="jpg")
+            with patch("app.services.subscriptions.datetime") as clock:
+                clock.utcnow.return_value=day
+                await meter(self.db,self.tid,str(i),event="used")
+        with patch("app.services.billing.datetime") as clock:
+            clock.utcnow.return_value=datetime(2026,1,2)
+            charges=[(b["month"],b["status"],b["total_cents"]) for b in await statements(self.db,self.tid)
+                     if b["kind"]=="overage"]
+        self.assertEqual(charges,[("2026-01","accruing",15),("2025-12","issued",15)])
+
+    async def test_trial_multi_page_and_capacity(self):
+        import fitz
+        await self.enroll()
+        with fitz.open() as pdf:
+            for _ in range(51):
+                pdf.new_page()
+            await meter(self.db,self.tid,"multi",data=pdf.tobytes(),ext="pdf")
+        await meter(self.db,self.tid,"multi",event="used")
+        self.assertEqual((await summary(self.db,self.sub))["used"],1)
+        for i in range(24):
+            await meter(self.db,self.tid,str(i),data=b"x",ext="jpg")
+        with self.assertRaises(HTTPException):
+            await meter(self.db,self.tid,"26",data=b"x",ext="jpg")

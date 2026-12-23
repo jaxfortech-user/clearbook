@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.models.subscription import Subscription, Usage
 from app.models.client import Client
 from app.models.user import User
+from app.services.billing import active_clients, record_completion, rate
 
 
 async def subscription(db, tid, lock=False):
@@ -35,7 +36,7 @@ async def check_capacity(db, tid, model):
     limit, label = (sub.clients, "client") if model is Client else (sub.seats, "user")
     count = (await db.execute(select(func.count()).select_from(model).where(
         model.tenant_id == tid, model.is_active.is_(True)))).scalar_one()
-    if count >= limit:
+    if limit and count >= limit:
         raise HTTPException(402, f"Your plan allows {limit} active {label}(s). Upgrade for more.")
 
 
@@ -51,11 +52,13 @@ async def summary(db, sub):
     pending = (await db.execute(select(func.count()).select_from(Usage).where(
         Usage.tenant_id == sub.tenant_id, Usage.period == sub.start,
         Usage.state == "reserved"))).scalar_one()
-    return dict(tenant_id=sub.tenant_id, plan=sub.plan, end=sub.end.isoformat()+"Z",
+    return dict(active_clients=await active_clients(db, sub.tenant_id),
+                start=sub.start.isoformat()+"Z", annual_cents=sub.annual_cents, extra_cents=rate(sub),
+                tenant_id=sub.tenant_id, plan=sub.plan, end=sub.end.isoformat()+"Z",
                 expired=datetime.utcnow() >= sub.end, suspended=bool(sub.suspended),
                 requested=bool(sub.upgrade_requested), documents=sub.documents, pages=sub.pages,
                 used=count-pending, pending=pending, pages_allocated=pages,
-                seats=sub.seats, clients=sub.clients, monthly_fils=sub.monthly_fils)
+                seats=sub.seats, clients=sub.clients)
 
 
 def count_pages(data, ext):
@@ -82,8 +85,11 @@ async def meter(db, tid, doc_id, *, data=None, ext=None, event="reserve", tokens
         sub.output_tokens += tokens[1]
     if event in ("used", "failed"):
         if row and row.state == "reserved":
+            now = datetime.utcnow()
+            if event == "used":
+                await record_completion(db, sub, row, now)
             row.state = event
-            row.updated = datetime.utcnow()
+            row.updated = now
         return
     require_active(sub)
     if sub.plan == "trial" and sub.input_tokens + sub.output_tokens >= settings.TRIAL_EXTRACTION_TOKEN_LIMIT:
@@ -96,17 +102,19 @@ async def meter(db, tid, doc_id, *, data=None, ext=None, event="reserve", tokens
     if row.attempts >= 3:
         raise HTTPException(429, "Processing attempt limit reached. Contact support.")
     if row.state != "used" and (row.state != "reserved" or row.period != sub.start):
-        count, pages, _ = await totals(db, sub)
-        if count >= sub.documents or pages + row.pages > sub.pages:
-            raise HTTPException(402, "Document or page limit reached. Check pending files or upgrade.")
+        if sub.annual_cents is None:
+            count, pages, _ = await totals(db, sub)
+            if count >= sub.documents or (sub.pages and pages + row.pages > sub.pages):
+                raise HTTPException(402, "Document limit reached. Check pending files or upgrade.")
         row.state = "reserved"
         row.period = sub.start
         db.add(row)
-    if event == "attempt":
+    if event == "attempt" and sub.annual_cents is None:
         attempts = (await db.execute(select(func.coalesce(func.sum(Usage.attempts), 0)).where(
             Usage.tenant_id == tid, Usage.period == sub.start))).scalar_one()
         if attempts >= 3 * sub.documents:
             raise HTTPException(429, "Firm processing attempt limit reached.")
+    if event == "attempt":
         row.attempts += 1
     row.updated = datetime.utcnow()
     await db.flush()

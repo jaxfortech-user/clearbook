@@ -30,8 +30,8 @@ export default function FinanceProduct() {
         ))}
       </section>
       <section id="pricing" className={styles.pricing}>
-        <div><h2>Pricing for your firm</h2><p>Tell us how many clients you manage and how your team uses Tally.</p></div>
-        <a className={styles.cta} href="mailto:jaxfortech@gmail.com?subject=Jaxfor%20Finance%20quote%20request">Request a quote <ArrowUpRight size={17} /></a>
+        <div><h2>Pricing for your firm</h2><p>Start with a free seven-day trial. Annual plans start at USD $2,000.</p></div>
+        <Link className={styles.cta} href="/pricing">Compare plans <ArrowUpRight size={17}/></Link>
       </section>
     </main>
     <PolicyLinks />

@@ -25,7 +25,7 @@ export function PublicHeader({ marketing = false }: { marketing?: boolean }) {
       {marketing ? <>
         <nav id="navigation" className={s.links} data-open={open} onClick={() => setOpen(false)}>
           {product}
-          <Link href={productUrl + "#pricing"}>Pricing</Link>
+          <Link href="/pricing">Pricing</Link>
           <Link href="/#features">Features</Link>
           <Link href="/#demo">Demo</Link>
           <Link href="/#faq">FAQ</Link>

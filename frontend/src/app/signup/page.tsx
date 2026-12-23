@@ -67,7 +67,7 @@ export default function Signup(){
         <h1 className="mt-9 md:mt-20 text-3xl sm:text-4xl tracking-tight font-semibold leading-tight">Try your first client workflow.</h1>
         <p className="mt-5 text-blue-100">Go from a source invoice to a reviewed Tally entry with your team.</p>
         <ul className="mt-7 space-y-4">
-          {["7 days from email verification","20 documents or 50 pages","1 client and 2 team members","No credit card required"].map(t=><li key={t} className="flex gap-3"><CheckCircle2 size={20} className="text-amber-400"/>{t}</li>)}
+          {["7 days from email verification","25 documents, including multipage invoices","1 client and 2 team members","No credit card required"].map(t=><li key={t} className="flex gap-3"><CheckCircle2 size={20} className="text-amber-400"/>{t}</li>)}
         </ul>
         <Link href="/workspace-demo" className="block mt-9 text-amber-300 underline">Explore a sample company</Link>
       </aside>

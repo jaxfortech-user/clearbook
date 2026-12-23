@@ -16,15 +16,28 @@ class Subscription(Base):
     plan = Column(String(20), nullable=False, default="trial")
     start = Column(DateTime, nullable=False)
     end = Column(DateTime, nullable=False, index=True)
-    documents = Column(Integer, nullable=False, default=20)
-    pages = Column(Integer, nullable=False, default=50)
+    documents = Column(Integer, nullable=False, default=25)
+    pages = Column(Integer, nullable=False, default=0)
     clients = Column(Integer, nullable=False, default=1)
     seats = Column(Integer, nullable=False, default=2)
     suspended = Column(DateTime)
     upgrade_requested = Column(DateTime)
     input_tokens = Column(Integer, nullable=False, default=0)
     output_tokens = Column(Integer, nullable=False, default=0)
-    monthly_fils = Column(Integer)
+    monthly_fils = Column(Integer)  # historical agreements only
+    annual_cents = Column(Integer)
+
+
+class Bill(Base):
+    """One annual fee and at most one overage line per UTC month per term."""
+    __tablename__ = "firm_bills"
+    tenant_id = Column(String(36), ForeignKey("firm_subscriptions.tenant_id"), primary_key=True)
+    period = Column(DateTime, primary_key=True)
+    month = Column(String(7), primary_key=True)
+    kind = Column(String(12), primary_key=True)
+    plan = Column(String(20), nullable=False)
+    unit_cents = Column(Integer, nullable=False)
+    quantity = Column(Integer, nullable=False)
 
 
 class Usage(Base):

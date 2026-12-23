@@ -17,7 +17,8 @@ from app.models.tally_connector import TallyConnector
 from app.models.audit_log import AuditLog
 from app.services import signup
 from app.services.audit_service import log
-from app.services.subscriptions import subscription, summary, totals
+from app.services.subscriptions import subscription, summary
+from app.services.billing import PLANS, activate, statements
 
 router = APIRouter(tags=["Firm subscriptions"])
 
@@ -53,7 +54,9 @@ async def current(db=Depends(get_db), user=Depends(get_current_user)):
     sub = await subscription(db, user.tenant_id)
     if not sub:
         return None
-    return {**await summary(db, sub), "owner": user.id == sub.owner_id}
+    owner = user.id == sub.owner_id
+    return {**await summary(db, sub), "owner": owner,
+            "bills": await statements(db, sub.tenant_id) if owner else []}
 
 
 @router.post("/subscription/upgrade")
@@ -76,16 +79,16 @@ async def firms(offset: int = 0, db=Depends(get_db), admin=Depends(require_super
     now = datetime.utcnow()
     expired_at_read = Subscription.end <= now
     counts = (await db.execute(select(Subscription.plan, Subscription.suspended.is_not(None),
-        expired_at_read, func.count(), func.sum(Subscription.monthly_fils)).group_by(
+        expired_at_read, func.count(), func.sum(Subscription.annual_cents)).group_by(
         Subscription.plan, Subscription.suspended.is_not(None), expired_at_read))).all()
-    metrics = dict(total=0, active=0, expired=0, paid=0, suspended=0, converted=0, monthly_fils=0)
-    for plan, suspended, expired, count, fils in counts:
+    metrics = dict(total=0, active=0, expired=0, paid=0, suspended=0, converted=0, annual_cents=0)
+    for plan, suspended, expired, count, cents in counts:
         metrics["total"] += count
         metrics["converted"] += count if plan != "trial" else 0
         state = "suspended" if suspended else "expired" if expired else "active" if plan == "trial" else "paid"
         metrics[state] += count
         if state == "paid":
-            metrics["monthly_fils"] += fils or 0
+            metrics["annual_cents"] += cents or 0
     rows = (await db.execute(select(Subscription, Tenant.name, Tenant.contact_email)
         .join(Tenant, Tenant.id == Subscription.tenant_id)
         .order_by(Subscription.upgrade_requested.desc().nullslast(), Subscription.accepted_at.desc(),
@@ -111,7 +114,7 @@ async def history(tid: str, db=Depends(get_db), admin=Depends(require_super_admi
     if settings.EXTRACTION_INPUT_USD_PER_MILLION is not None and settings.EXTRACTION_OUTPUT_USD_PER_MILLION is not None:
         cost = round((sub.input_tokens * settings.EXTRACTION_INPUT_USD_PER_MILLION +
                       sub.output_tokens * settings.EXTRACTION_OUTPUT_USD_PER_MILLION) / 1000000, 4)
-    return {"tokens": sub.input_tokens+sub.output_tokens, "estimated_usd": cost, "events": [dict(action=e.action, actor=e.actor, when=e.created_at,
+    return {"bills": await statements(db, tid), "tokens": sub.input_tokens+sub.output_tokens, "estimated_usd": cost, "events": [dict(action=e.action, actor=e.actor, when=e.created_at,
                         reason=(e.details or {}).get("reason") if e.action=="subscription_changed" else None)
                        for e in records],
             "connectors": connectors, "usage": [dict(state=s, files=n, attempts=a) for s,n,a in usage]}
@@ -122,12 +125,9 @@ class Change(BaseModel):
     action: Literal["extend", "activate", "suspend", "resume", "limits"]
     reason: str = Field(min_length=5, max_length=400)
     days: int | None = Field(None, ge=1, le=366)
-    plan: Literal["starter", "professional", "enterprise"] | None = None
-    monthly_fils: int | None = Field(None, ge=0, le=100000000)
-    clients: int | None = Field(None, ge=1, le=100000)
+    plan: Literal["starter", "pro", "enterprise"] | None = None
+    enterprise_usd: int | None = Field(None, ge=1, le=10000000)
     seats: int | None = Field(None, ge=1, le=100000)
-    pages: int | None = Field(None, ge=1, le=10000000)
-    documents: int | None = Field(None, ge=1, le=1000000)
 
 
 @router.post("/admin/subscriptions/{tid}")
@@ -138,36 +138,27 @@ async def change(tid: str, payload: Change, db=Depends(get_db), admin=Depends(re
     before = await summary(db, sub)
     now = datetime.utcnow()
     action = payload.action
-    if action in ("activate", "extend") and not payload.days:
-        raise HTTPException(422, "Enter the number of days")
     if action == "activate":
-        if not payload.plan or payload.monthly_fils is None or sub.suspended:
-            raise HTTPException(422, "Choose an active firm, plan and agreed monthly fee")
+        if payload.plan not in PLANS or sub.suspended:
+            raise HTTPException(422, "Select a paid plan for an unsuspended firm.")
         if before["pending"]:
-            raise HTTPException(409, "Wait for pending processing to finish before starting a new period")
-        sub.plan = payload.plan
-        tenant = (await db.execute(select(Tenant).where(Tenant.id == tid))).scalar_one()
-        tenant.plan = payload.plan
-        sub.start, sub.end = now, now+timedelta(days=payload.days)
-        sub.monthly_fils = payload.monthly_fils
-        sub.upgrade_requested = None
+            raise HTTPException(409, "Wait for pending documents to finish.")
+        if sub.plan != "trial" and now < sub.end:
+            raise HTTPException(409, "The current paid term has not ended.")
+        await activate(db, sub, payload.plan, payload.enterprise_usd, now)
     elif action == "extend":
-        sub.end = max(now, sub.end)+timedelta(days=payload.days)
+        if not payload.days or sub.plan != "trial":
+            raise HTTPException(422, "Only trials can be extended. Enter the number of days.")
+        sub.end = max(now, sub.end) + timedelta(days=payload.days)
     elif action in ("suspend", "resume"):
         sub.suspended = now if action == "suspend" else None
     if action in ("limits", "activate"):
-        if not all((payload.documents, payload.pages, payload.clients, payload.seats)):
-            raise HTTPException(422, "Supply all four limits")
-        docs, pages, _ = await totals(db, sub)
-        if docs > payload.documents or pages > payload.pages:
-            raise HTTPException(409, "Limits cannot be lower than allocated usage")
-        for model, limit in ((User,payload.seats), (Client,payload.clients)):
-            count = (await db.execute(select(func.count()).select_from(model).where(
-                model.tenant_id == tid, model.is_active.is_(True)))).scalar_one()
-            if count > limit:
-                raise HTTPException(409, "Limits cannot be lower than active users or clients")
-        sub.documents, sub.pages = payload.documents, payload.pages
-        sub.clients, sub.seats = payload.clients, payload.seats
+        seats = payload.seats or sub.seats
+        count = (await db.execute(select(func.count()).select_from(User).where(
+            User.tenant_id == tid, User.is_active.is_(True)))).scalar_one()
+        if count > seats:
+            raise HTTPException(409, "Seats cannot be lower than active users.")
+        sub.seats = seats
     after = await summary(db, sub)
     await log(db, "tenant", tid, "subscription_changed", tenant_id=tid, actor=admin.email,
               details=dict(reason=payload.reason, operation=action, before=before, after=after))

@@ -1,4 +1,5 @@
 "use client";
+import { Statements, money } from "@/components/usage-statement";
 import Link from "next/link";
 import {useState,type FormEvent} from "react";
 import {usePlan} from "@/components/trial-meter";
@@ -35,19 +36,32 @@ export default function Workspace(){
     finally{setBusy(false)}
   }
   if(!plan)return <p className="p-8">{error || (plan===null?"Your firm has an existing access agreement.":"Loading workspace...")}</p>;
-  const full=plan.pending+plan.used>=plan.documents||plan.pages_allocated>=plan.pages;
+  const remaining=Math.max(0,plan.documents-plan.used-plan.pending);
+  const threshold=[100,90,80].find(n=>plan.documents && plan.used*100>=plan.documents*n);
+  const full=plan.plan==="trial" && !remaining;
+  const active=plan.active_clients??0;
   return <main className="p-6 lg:p-10 text-[#18284c] max-w-6xl mx-auto space-y-6">
     <section className="bg-[#18284c] text-white p-7 rounded-2xl">
-      <p className="text-amber-300 font-bold uppercase tracking-widest text-xs">{plan.plan} · {plan.seats} team members · {plan.clients} client limit</p>
+      <p className="text-amber-300 font-bold uppercase tracking-widest text-xs">{plan.plan} · {plan.seats} team members · {plan.clients?plan.clients+" client limit":"Unlimited clients"}</p>
       <h1 className="text-3xl font-semibold my-4">{plan.expired?"Your workspace is read-only":full?"Processing allowance reached":"Your firm workspace"}</h1>
       <p>{plan.expired?"Ended":"Ends"} {new Date(plan.end).toLocaleString()}. {plan.expired?"You can still view and download existing records.":"Only approved entries are posted."}</p>
       <div className="mt-6 grid sm:grid-cols-2 gap-6">
-        <div>{plan.used} processed · {plan.pending} pending of {plan.documents} documents<progress className="block w-full accent-amber-400 mt-2" value={plan.used+plan.pending} max={plan.documents}/></div>
-        <div>{plan.pages_allocated} of {plan.pages} pages allocated<progress className="block w-full accent-amber-400 mt-2" value={plan.pages_allocated} max={plan.pages}/></div>
+        <div><strong>{plan.documents?remaining.toLocaleString()+" included documents left":"Unlimited documents"}</strong>
+          <p>{plan.used} processed · {plan.pending} pending {plan.documents>0 && "of "+plan.documents.toLocaleString()+" documents"}</p>
+          {plan.documents>0&&<progress className="block w-full accent-amber-400 mt-2" value={plan.used+plan.pending} max={plan.documents}/>}</div>
+        <div><strong>{plan.clients?Math.max(0,plan.clients-active)+" client slots left":"Unlimited client slots"}</strong>
+          <p>{active} active {plan.clients>0&&"of "+plan.clients+" clients"}</p>
+          {plan.clients>0&&<progress className="block w-full accent-amber-400 mt-2" value={active} max={plan.clients}/>}</div>
       </div>
-      <p className="mt-4 text-sm">Each PDF page counts. Other files count as one page. Archived files keep their usage.</p>
+      <p className="mt-4 text-sm">One multipage invoice in a single file counts once. Pending files reserve capacity. Archiving keeps the usage.</p>
+      {plan.annual_cents!=null&&<p className="mt-2">{money(plan.annual_cents)} USD per year
+        {plan.extra_cents>0 && " · "+money(plan.extra_cents)+" per extra document, billed monthly"}</p>}
+      {threshold&&!plan.expired&&<p role="status" className="mt-4 font-semibold text-amber-300">{threshold}% of included documents used.
+        {threshold===100 && plan.extra_cents>0 ? " Additional usage is now billable." : " Review your plan before your next upload."}</p>}
+      <Link className="mr-5 mt-4 inline-block underline" href="/pricing">Compare plans</Link>
       {plan.owner && <button disabled={busy||plan.requested} onClick={requestUpgrade} className="mt-5 font-semibold bg-amber-300 text-blue-950 px-4 py-2 rounded-lg">{plan.requested?"Upgrade requested · awaiting review":"Request a plan upgrade"}</button>}
     </section>
+    {plan.owner&&<Statements bills={plan.bills} tenant={plan.tenant_id}/>}
     <p role="status">{message||error}</p>
     <div className="grid md:grid-cols-2 gap-5">
       <section className="rounded-2xl bg-white p-6 border border-slate-200">

@@ -1,3 +1,4 @@
+import { Pricing } from "./pricing/pricing";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, CirclePlay, Files, BookOpenCheck, ChartColumn, Plus, Check } from "lucide-react";
 import { PolicyLinks } from "@/app/policy-links";
@@ -16,7 +17,7 @@ const questions = [
   ["Can I use my existing account?", "Yes. Choose Sign in and use the email and password your firm has set up for you."],
   ["Does uploading an invoice post it to Tally?", "No. Your team can review the extracted details and ledger allocations before approving and posting the voucher."],
   ["Where do the reports get their data?", "The trading dashboard reads from the selected Tally company through the connector. The example above uses sample figures."],
-  ["What does Jaxfor Finance cost?", "We quote for each firm. Include your client count and how your team uses Tally when you request a quote."],
+  ["What does Jaxfor Finance cost?", "Start with 25 documents over seven days. Starter costs $2,000 a year and Pro costs $4,500 a year. Additional documents are billed monthly in USD."],
 ];
 
 function Signup() {
@@ -57,19 +58,20 @@ export default function Home() {
           <Signup />
         </div>
       </section>
+      <Pricing />
       <section className={s.section} id="faq">
         <p className={s.kicker}>FAQ</p><h2>Before you get started</h2>
         {questions.map(([q,a]) => <details key={q}><summary>{q}<Plus size={18} /></summary><p>{a}</p></details>)}
       </section>
       <section className={s.end}>
         <h2>Bring your team to Jaxfor Finance.</h2>
-        <div className={s.buttons}><Signup /><Link href="/products/jaxfor-finance#pricing">Request a quote <ArrowUpRight size={17} /></Link></div>
+        <div className={s.buttons}><Signup /><Link href="/pricing">Compare plans <ArrowUpRight size={17} /></Link></div>
       </section>
     </main>
     <footer className={s.footer}>
       <b>Jaxfor Finance</b>
       <Link href="/products/jaxfor-finance" target="_blank" rel="noopener noreferrer">Product ↗</Link>
-      <Link href="/products/jaxfor-finance#pricing">Pricing</Link>
+      <Link href="/pricing">Pricing</Link>
       <a href="#faq">FAQ</a><Link href="/login">Sign in</Link>
     </footer>
     <PolicyLinks />

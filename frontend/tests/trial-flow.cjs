@@ -27,7 +27,7 @@ const path=require('node:path');
   page.setDefaultTimeout(8000);
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
-  const stub={plan:"trial",owner:true,used:1,documents:20,pages:50,pages_allocated:2,pending:0,
+  const stub={plan:"trial",owner:true,used:1,documents:25,pages:0,active_clients:0,pages_allocated:2,pending:0,
     clients:1,seats:2,end:"2035-01-01T00:00:00Z",tenant_id:"demo"};
   let googleSignup,emailSignup;
   await page.route("**/*",async route=>{
@@ -45,7 +45,9 @@ const path=require('node:path');
       const data=endpoint==="auth/trial/verify"?{access_token:"test",user_id:"owner",role:"ca_admin",tenant_id:"demo",email:"test@example.org"}:
         endpoint==="tally-queue"?{clients:[],count:0}:endpoint==="auth/trial"?{sent:true}:endpoint==="subscription"?stub:
         endpoint==="admin/turnstile"?{verified:true,hostname:"127.0.0.1"}:
-        endpoint==="admin/subscriptions"?{metrics:{total:1,monthly_fils:0,converted:0},items:[{...stub,name:"Example Firm"}]}:[];
+        endpoint==="admin/subscriptions/demo"?{usage:[],events:[],tokens:0,connectors:0,estimated_usd:null,
+          bills:[{period:"2026-01-01T00:00:00Z",month:"2026-02",plan:"pro",kind:"overage",quantity:20,unit_cents:9,total_cents:180,status:"issued"}]}:
+        endpoint==="admin/subscriptions"?{metrics:{total:1,annual_cents:0,converted:0},items:[{...stub,name:"Example Firm"}]}:[];
       return route.fulfill({json:data,headers:{"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"*","Access-Control-Allow-Methods":"*"}});
     }
     if(address.hostname==="127.0.0.1")return route.continue();
@@ -73,7 +75,7 @@ const path=require('node:path');
     await page.getByRole("button",{name:"Start 7-day free trial"}).click();
     await page.waitForURL("**/workspace");
     assert.equal(googleSignup.google_proof,"x".repeat(43));
-    assert.equal(googleSignup.terms_version,"1");
+    assert.equal(googleSignup.terms_version,"2");
     assert.equal(googleSignup.mobile,"+919876543210");
     assert.equal(googleSignup.accepted,true);
     assert(!googleSignup.password && !googleSignup.code);
@@ -119,7 +121,14 @@ const path=require('node:path');
   await page.getByText("Simulate approval").click();
   await page.getByText("Simulated posting complete").waitFor();
   await page.goto("http://127.0.0.1:3116/admin/subscriptions");
-  await page.getByText("Example Firm").waitFor();
+  await page.getByText("Example Firm").click();
+  const csv=await page.getByText("Download CSV").getAttribute("href");
+  assert(decodeURIComponent(csv).includes("2026-02,pro,overage,20,0.09,1.80,issued"));
+  await page.locator('select[name="action"]').selectOption("activate");
+  await page.locator('select[name="plan"]').selectOption("pro");
+  await page.getByText(/15,000 documents/).waitFor();
+  await page.locator('select[name="plan"]').selectOption("enterprise");
+  assert(await page.locator('input[name="enterprise_usd"]').isVisible());
   await page.evaluate(()=>localStorage.setItem("clearbook_user",JSON.stringify({role:"super_admin"})));
   await page.goto("http://127.0.0.1:3116/admin/turnstile");
   await page.getByRole("button",{name:"Test Turnstile"}).click();
@@ -127,6 +136,19 @@ const path=require('node:path');
   await page.evaluate(()=>window.challenge.callback("admin-test"));
   await page.getByRole("button",{name:"Verify challenge"}).click();
   await page.getByText("Signup challenge verified for 127.0.0.1.").waitFor();
+  await page.goto("http://127.0.0.1:3116/pricing");
+  await page.getByLabel("Documents per year").fill("20000");
+  await page.getByText("$4,250",{exact:true}).waitFor();
+  await page.getByText("$4,950",{exact:true}).waitFor();
+  await page.getByLabel("Active clients").fill("13");
+  await page.getByText(/Request an Enterprise quote/).waitFor();
+  for(const width of [320,390,768,1366]){
+    await page.setViewportSize({width,height:860});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Pricing overflow "+width);
+  }
+  await page.getByLabel("Active clients").fill("5");
+  await page.evaluate(()=>{document.activeElement.blur();window.scrollTo({top:0,behavior:"instant"})});
+  await page.screenshot({path:"test-results/pricing.png",fullPage:true});
   assert.deepEqual(errors,[]);
   console.log("Trial, upgrade request, sample and dashboard passed");
  } finally {

@@ -47,7 +47,7 @@ Configure the production origin in CORS. Pass client IP addresses only through t
 
 ## Release and verification
 
-1. Deploy backend via the existing release script with signup disabled. Verify readiness at migration 036_google_signup. Keep the backup and test restore independently. Downgrading through 035_firm_subscriptions deletes subscription records and must never be used to pause a trial.
+1. Deploy backend via the existing release script with signup disabled. Verify readiness at migration 037_annual_usd. Keep the backup and test restore independently. Downgrading through 035_firm_subscriptions deletes subscription records and must never be used to pause a trial.
 2. Confirm a legacy firm can work as before. Use an isolated staging origin and test credentials for first enrollment. Enable the backend, then the frontend flag. Check /signup, /login, /workspace, /workspace-demo and /admin/subscriptions.
 3. Check CAPTCHA failures, email retry after 60 seconds, a wrong code, correct code and replay. The owner must be a tenant-scoped CA administrator. Google is optional and linked only at signup.
 4. Test one owner plus one staff account, two distinct firms, inaccessible cross-firm file URLs and connectors, file duplicates, concurrent imports, statement uploads, failed extraction retries, and an expired trial. Verify there are no new report reads or accounting postings from expired accounts.
@@ -63,12 +63,16 @@ Use a separate widget and exact hostname for staging. With signup still disabled
 
 ## Billing and counting
 
-The trial runs for 168 hours from verification. Limits apply per firm across staff. PDFs count by page and other files as one page. An active duplicate in the same client is reused. File reservations count while pending. Processing failures release capacity, review-required extractions count, and archiving does not restore spent credits. Automatic extraction has three attempts per document and a firm-level attempt check. Statements have an additional hourly throttle. New upload integrations must go through the same metered endpoints. The sample company is a browser simulation with no external posting.
+The trial runs for 168 hours from verification. Limits apply per firm across staff. The trial includes 25 files and one active client. A single multipage invoice PDF counts once. Upload each invoice separately. An active duplicate in the same client is reused. File reservations count while pending. Processing failures release capacity, review-required extractions count, and archiving does not restore spent credits. Automatic extraction has three attempts per document and a firm-level attempt check. Statements have an additional hourly throttle. New upload integrations must go through the same metered endpoints. The sample company is a browser simulation with no external posting.
 
-Paid activation is manual. Verify payment externally, choose the period in days, monthly fee in fils and all four limits. Starting a paid period resets the allowance. Renew with a new paid period after checking for pending work. Extension keeps current usage. For credit grants enter the new total, including existing usage. Monthly fees are entered contract values. Extraction cost estimates use configured rates and recorded tokens, and exclude chat, OCR, provider retries without a response and rolled-back statement transactions.
+Super-admins activate the agreed annual plan after a signed order, renew expired terms and adjust seats. Trials may be extended without resetting usage. Annual Starter costs USD 2,000 for 5 active clients and 5,000 documents. Pro costs USD 4,500 for 12 clients and 15,000 documents. Enterprise has a negotiated annual USD fee and unlimited documents and clients. Activation requires pending files to finish. It resets usage for the next year, including a February 28 anniversary for leap-day starts. Existing paid agreements keep their previous caps until renewal.
+
+The firm owner and super-admin can download the statement CSV. An annual charge is recorded once per term. Extra Starter and Pro completions accrue at USD 0.15 and 0.09 respectively by UTC calendar month. A month closes automatically at the start of the next month. If renewal occurs mid-month, the statement distinguishes charges by term. No payment processing, collections, tax calculation or automatic renewal is enabled. Review the agreed order before issuing an external invoice. Usage notices at 80%, 90% and 100% use the existing email worker.
+
+Extraction cost estimates use configured rates and recorded tokens, and exclude chat, OCR, provider retries without a response and rolled-back statement transactions.
 
 An expired workspace retains read access to local records. No deletion or Tally reversal runs automatically. Review expired firms at 30 days under the approved retention policy and any applicable holds. Suspending a firm blocks business access. Already dispatched external requests may still finish. Reconcile uncertain writes before resuming.
 
 ## Tests
 
-Use a disposable PostgreSQL database for CLEARBOOK_TEST_POSTGRES_URL when running the backend unittest suite. For the isolated browser flow build the frontend with the trial flag set, NEXT_PUBLIC_LEGAL_APPROVED_VERSION=1 and a test site key, then run node tests/trial-flow.cjs. The test intercepts CAPTCHA and API requests and does not send email or contact Tally.
+Use a disposable PostgreSQL database for CLEARBOOK_TEST_POSTGRES_URL when running the backend unittest suite. For the isolated browser flow build the frontend with the trial flag set, NEXT_PUBLIC_LEGAL_APPROVED_VERSION=2 and a test site key, then run node tests/trial-flow.cjs. The test intercepts CAPTCHA and API requests and does not send email or contact Tally.

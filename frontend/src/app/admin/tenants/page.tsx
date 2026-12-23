@@ -8,9 +8,9 @@ import { createTenant, getTenants, updateTenant, type CreateTenantPayload, type 
 import { clearToken, getAuthUser } from "@/lib/auth";
 import styles from "./tenants.module.css";
 
-const PLANS = ["trial", "professional", "enterprise"];
+
 const emptyForm: CreateTenantPayload = {
-  name: "", contact_email: "", contact_phone: "", plan: "trial",
+  name: "", contact_email: "", contact_phone: "", plan: "internal",
   admin_email: "", admin_password: "", admin_full_name: "",
 };
 
@@ -190,9 +190,7 @@ export default function TenantsPage() {
             <div className={styles.formRow}>
               <label>Contact email <input type="email" value={form.contact_email}
                 onChange={event => setForm({ ...form, contact_email: event.target.value })} /></label>
-              <label>Plan <select value={form.plan} onChange={event => setForm({ ...form, plan: event.target.value })}>
-                {PLANS.map(plan => <option key={plan} value={plan}>{plan[0].toUpperCase() + plan.slice(1)}</option>)}
-              </select></label>
+              <p>Internal access only. This firm will have no usage limits or billing. For a customer subscription, use public signup and then manage the plan under Subscriptions.</p>
             </div>
           </fieldset>
           <fieldset disabled={saving}>

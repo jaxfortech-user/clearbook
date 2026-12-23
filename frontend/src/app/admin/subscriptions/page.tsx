@@ -1,4 +1,5 @@
 "use client";
+import { Statements, money, type Bill } from "@/components/usage-statement";
 import Link from "next/link";
 import {useEffect,useState,type FormEvent} from "react";
 import {api} from "@/lib/api";
@@ -6,11 +7,12 @@ import type {Plan} from "@/components/trial-meter";
 
 type Firm=Plan & {name:string;email:string;country:string};
 type Listing={items:Firm[];metrics:Record<string,number>};
-type History={tokens:number;estimated_usd:number|null;connectors:number;usage:{state:string;files:number;attempts:number}[];events:{action:string;when:string;actor:string;reason?:string}[]};
+type History={bills:Bill[];tokens:number;estimated_usd:number|null;connectors:number;usage:{state:string;files:number;attempts:number}[];events:{action:string;when:string;actor:string;reason?:string}[]};
 const url="/api/v1/admin/subscriptions";
 const field="block mt-1 rounded-lg border border-slate-300 text-base px-3 py-2 w-full";
 
 function Editor({firm,done}:{firm:Firm;done:()=>void}){
+  const [tier,setTier]=useState("starter");
   const [action,setAction]=useState("limits");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -31,25 +33,27 @@ function Editor({firm,done}:{firm:Firm;done:()=>void}){
   return <div className="mt-5 grid lg:grid-cols-2 gap-7">
     <form onSubmit={submit} className="space-y-4">
       <label className="block">Change<select className={field} name="action" value={action} onChange={e=>setAction(e.target.value)}>
-        <option value="limits">Adjust limits or add credits</option>
-        <option value="extend">Extend current allowance</option>
-        {!firm.suspended&&<option value="activate">Start a paid period</option>}
+        <option value="limits">Adjust team seats</option>
+        {firm.plan==="trial"&&<option value="extend">Extend trial</option>}
+        {!firm.suspended&&(firm.plan==="trial"||firm.expired)&&<option value="activate">Start or renew annual plan</option>}
         {firm.suspended?<option value="resume">Resume</option>:<option value="suspend">Suspend</option>}
       </select></label>
       {action==="activate"&&<>
-        <p className="text-amber-800">Starts immediately and resets usage. Verify payment separately. No automatic billing.</p>
-        <label className="block">Plan<select name="plan" className={field}><option>starter</option><option>professional</option><option>enterprise</option></select></label>
-        <label className="block">Agreed monthly fee in fils (100 fils = AED 1)<input required type="number" name="monthly_fils" min={0} className={field}/></label>
+        <p className="text-amber-800">Starts a new 12-month term immediately and resets document usage. Confirm the signed order first. No payment is collected.</p>
+        <label className="block">Annual plan<select name="plan" className={field} value={tier} onChange={e=>setTier(e.target.value)}>
+          <option value="starter">Starter · $2,000</option><option value="pro">Pro · $4,500</option><option value="enterprise">Enterprise Solution</option>
+        </select></label>
+        {tier==="enterprise"?<label className="block">Agreed annual USD fee · unlimited clients and documents<input required type="number" name="enterprise_usd" min={1} max={10000000} className={field}/></label>:
+          <p>{tier==="starter"?"5 clients · 5,000 documents · $0.15 per extra":"12 clients · 15,000 documents · $0.09 per extra"}</p>}
       </>}
-      {["extend","activate"].includes(action)&&<label className="block">Days<input className={field} required type="number" min={1} max={366} name="days"/></label>}
-      {["activate","limits"].includes(action)&&<div className="grid grid-cols-2 gap-3">
-        {(["documents","pages","clients","seats"] as const).map(key=><label key={key} className="capitalize">Total {key}<input name={key} type="number" required min={1} className={field} defaultValue={firm[key]}/></label>)}
-      </div>}
+      {action==="extend"&&<label className="block">Days<input className={field} required type="number" min={1} max={366} name="days"/></label>}
+      {["activate","limits"].includes(action)&&<label className="block">Active user seats<input className={field} name="seats" type="number" min={1} required defaultValue={firm.seats}/></label>}
       <label className="block">Reason for change<input name="reason" required minLength={5} maxLength={400} className={field}/></label>
       {error&&<p role="alert" className="text-red-700">{error}</p>}
       <button disabled={busy} className="rounded-lg px-4 py-2 bg-blue-700 text-white">Apply to {firm.name}</button>
     </form>
-    {history&&<section className="space-y-2">
+    {history&&<section className="space-y-2 min-w-0">
+      <Statements bills={history.bills} tenant={firm.tenant_id}/>
       <h3 className="font-semibold">Lifetime processing · {history.connectors} connected PCs</h3>
       <p>{history.tokens} extraction tokens · {history.estimated_usd===null?"Cost rates unconfigured":"Estimated USD "+history.estimated_usd}</p>
       {history.usage.map(u=><p key={u.state}>{u.state} · {u.files} files · {u.attempts} attempts</p>)}
@@ -79,13 +83,13 @@ export default function Subscriptions(){
       {result && <Link className="underline" href="/admin/turnstile">Test signup security</Link>}
       {error&&<p role="alert" className="text-red-700">{error}</p>}
       {m&&<div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        {Object.entries({"Firms":m.total,"Active trials":m.active,"Expired periods":m.expired,"Suspended":m.suspended,"Active paid":m.paid,"Converted":m.total?(100*m.converted/m.total).toFixed(1)+"%":"—","Monthly fees (AED)":(m.monthly_fils/100).toFixed(2)}).map(([key,value])=><div key={key} className="p-4 rounded-xl bg-white text-sm">{key}<strong className="block text-2xl">{value}</strong></div>)}
+        {Object.entries({"Firms":m.total,"Active trials":m.active,"Expired periods":m.expired,"Suspended":m.suspended,"Active paid":m.paid,"Converted":m.total?(100*m.converted/m.total).toFixed(1)+"%":"—","Annual fees (USD)":money(m.annual_cents??0)}).map(([key,value])=><div key={key} className="p-4 rounded-xl bg-white text-sm">{key}<strong className="block text-2xl">{value}</strong></div>)}
       </div>}
       {result?.items.map(f=><section key={f.tenant_id} className="bg-white rounded-2xl p-5 text-sm">
         <button className="grid gap-3 w-full sm:grid-cols-[2fr_1fr_1fr_auto] text-left items-center" onClick={()=>setOpen(open===f.tenant_id?"":f.tenant_id)}>
           <span className="break-all"><strong className="block text-base">{f.name}</strong>{f.email} · {f.country}</span>
           <span>{f.plan} · {f.suspended?"Suspended":f.expired?"Expired":f.end.slice(0,10)}{f.requested&&<strong className="block text-amber-700">Upgrade requested</strong>}</span>
-          <span>{f.used}+{f.pending} pending / {f.documents} files<br/>{f.pages_allocated}/{f.pages} pages</span>
+          <span>{f.used} used · {f.pending} pending / {f.documents||"Unlimited"} files<br/>{f.active_clients} / {f.clients||"Unlimited"} clients</span>
           <span className="text-blue-700 font-bold">{open===f.tenant_id?"Close":"Manage"}</span>
         </button>
         {open===f.tenant_id&&<Editor firm={f} done={()=>{setOpen("");refresh(n=>n+1)}}/>}

@@ -8,6 +8,7 @@ from app.services.email_delivery import email_ready, send_email
 from app.core.database import AsyncSessionLocal
 from app.models.subscription import Challenge, Notice, Subscription, Usage
 from app.models.user import User
+from app.services.billing import rate
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,7 @@ def milestones(sub, used, now):
     remaining = sub.end - now
     if remaining <= timedelta():
         return ["expired"]
-    kinds = [f"{mark}%" for mark in (50, 80, 100) if used*100 >= mark*sub.documents]
+    kinds = [f"{mark}%" for mark in (80, 90, 100) if sub.documents and used*100 >= mark*sub.documents]
     if remaining <= timedelta(days=1):
         kinds.append("final day")
     elif remaining <= timedelta(days=2):
@@ -30,7 +31,7 @@ async def schedule(db, now):
          .join(User, Subscription.owner_id == User.id)
          .outerjoin(Usage, (Subscription.tenant_id == Usage.tenant_id) &
                     (Subscription.start == Usage.period) & (Usage.state == "used"))
-         .where(Subscription.plan == "trial", Subscription.suspended.is_(None),
+         .where(Subscription.suspended.is_(None),
                 Subscription.end > now-timedelta(days=2))
          .group_by(Subscription.tenant_id, User.email))
     for sub, email, count in (await db.execute(q)).all():
@@ -51,17 +52,20 @@ async def deliver():
         notice, sub = row
         if notice.kind == "upgrade":
             body = f"Firm {sub.tenant_id} requested an upgrade. Review it in the administration dashboard."
-        elif sub.start != notice.period or sub.suspended or sub.plan != "trial" or (
+        elif sub.start != notice.period or sub.suspended or (
                 (notice.kind == "expired") != (now >= sub.end)):
             await db.delete(notice)
             await db.commit()
             return True
         elif notice.kind.endswith("%"):
-            body = f"Your firm has processed at least {notice.kind} of its trial document allowance."
+            body = f"Your firm has used at least {notice.kind} of its {sub.plan} document allowance. "
+            if rate(sub):
+                body += f"Additional documents cost USD {rate(sub)/100:.2f} each, billed monthly. "
+            body += "Review usage or request an upgrade at https://www.jaxforfin.com/workspace"
         else:
-            body = f"Your trial ends on {sub.end:%d %b %Y at %H:%M} UTC. After expiry your workspace is read-only."
+            body = f"Your {sub.plan} period ends on {sub.end:%d %b %Y at %H:%M} UTC. After expiry your workspace is read-only."
         try:
-            await send_email(notice.recipient, f"Jaxfor Finance trial - {notice.kind}", body,
+            await send_email(notice.recipient, f"Jaxfor Finance {sub.plan} - {notice.kind}", body,
                 idempotency_key=f"trial/{sub.tenant_id}/{notice.period.isoformat()}/{notice.kind}")
             notice.sent = now
         except Exception:

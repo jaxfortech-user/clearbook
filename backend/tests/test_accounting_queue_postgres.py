@@ -75,13 +75,13 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             start=await http.post("auth/trial",json=dict(email=email,captcha="fake"))
             self.assertEqual(start.status_code,200,start.text)
             profile=dict(email=email,code="012345",firm="Test Company",country="India",name="Test Owner",
-                         mobile="+919876543210",accepted=True,terms_version="1",password="Example password 123")
+                         mobile="+919876543210",accepted=True,terms_version="2",password="Example password 123")
             response=await http.post("auth/trial/verify",json=profile)
             self.assertEqual(response.status_code,201)
             token=response.json()
             self.assertEqual(token["role"],"ca_admin")
             http.headers["Authorization"]="Bearer "+token["access_token"]
-            self.assertEqual((await http.get("subscription")).json()["documents"],20)
+            self.assertEqual((await http.get("subscription")).json()["documents"],25)
             self.assertEqual((await http.get("admin/subscriptions")).status_code,403)
             self.assertEqual((await http.post("clients/",json={"name":"Company"})).status_code,201)
             self.assertEqual((await http.post("clients/",json={"name":"Another"})).status_code,402)
@@ -110,7 +110,7 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
             with patch.object(signup, "enabled"):
                 owner = await signup.finish(db, signup.Finish(email=email, code="012345", firm="Example",
-                    name="Tenant Owner", mobile="+971500000000", country="UAE", password="valid PASSWORD123", accepted=True,terms_version="1"))
+                    name="Tenant Owner", mobile="+971500000000", country="UAE", password="valid PASSWORD123", accepted=True,terms_version="2"))
             sub = await db.get(Subscription, owner.tenant_id)
             sub.end = datetime.utcnow()+timedelta(hours=12)
             await db.commit()
@@ -120,7 +120,7 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await firms(0,db,SimpleNamespace()))["metrics"]["active"],1)
             req=SimpleNamespace(method="GET",url=SimpleNamespace(path="/api/v1/subscription"))
             await guard_request(req,owner,db)
-            self.assertEqual((await current(db,owner))["documents"],20)
+            self.assertEqual((await current(db,owner))["documents"],25)
             self.assertEqual((await db.execute(select(User.id))).scalar_one(),owner.id)
 
     async def test_simultaneous_trial_capacity(self):
@@ -133,7 +133,7 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             db.add(Subscription(tenant_id="firm", owner_id="owner", country="UAE",
                 start=datetime.utcnow(), end=datetime.utcnow()+timedelta(days=7),
-                firm_key="test", terms_version="1", documents=2, pages=2))
+                firm_key="test", terms_version="2", documents=2, pages=2))
             await db.commit()
         async def reserve(i):
             async with self.sessions() as db:
@@ -149,6 +149,32 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as db:
             sub=await db.get(Subscription,"firm")
             self.assertEqual((await summary(db, sub))["pending"],2)
+
+    async def test_parallel_overage_completions(self):
+        from app.models.subscription import Subscription, Bill
+        from app.models.tenant import Tenant
+        from app.services.subscriptions import meter
+        now = datetime.utcnow()
+        async with self.sessions() as db:
+            db.add(Tenant(id="paid", name="Paid", slug="paid"))
+            await db.flush()
+            db.add(Subscription(tenant_id="paid", owner_id="owner", country="India", plan="pro",
+                start=now, end=now+timedelta(days=365), annual_cents=450000,
+                firm_key="paid", terms_version="2", documents=2, clients=12))
+            await db.flush()
+            for i in range(6):
+                await meter(db, "paid", str(i), data=b"x", ext="csv")
+            await db.commit()
+
+        async def complete(i):
+            async with self.sessions() as db:
+                await meter(db, "paid", str(i), event="used")
+                await db.commit()
+
+        await asyncio.gather(*(complete(i) for i in [0, 1, 2, 3, 4, 5, 5]))
+        async with self.sessions() as db:
+            line = (await db.execute(select(Bill))).scalar_one()
+            self.assertEqual((line.quantity, line.unit_cents), (4, 9))
 
     async def enqueue(self,key,action='prepare',client_id='company'):
         async with self.sessions() as db:

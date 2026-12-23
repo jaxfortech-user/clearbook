@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     SIGNUP_HOSTNAME: str = ""
     SIGNUP_GOOGLE_CLIENT_ID: str = ""
     SIGNUP_BLOCKED_DOMAINS: str = "mailinator.com,guerrillamail.com,10minutemail.com,yopmail.com,temp-mail.org"
-    SIGNUP_TERMS_VERSION: str = "1"
+    SIGNUP_TERMS_VERSION: str = "2"
     EXTRACTION_INPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
     EXTRACTION_OUTPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
     TRIAL_EXTRACTION_TOKEN_LIMIT: int = Field(1000000, ge=1)
