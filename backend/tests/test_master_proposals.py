@@ -73,11 +73,27 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["parties"] or result["items"])
         self.assertTrue(result["warnings"])
 
+    def test_new_industry_and_conflicting_classification(self):
+        doc = self.invoice("pieces")
+        doc.confidence_score = .96
+        line = doc.extracted_data["line_items"][0]
+        line["description"] = "Optical prism"
+        hints = [dict(description="Optical prism", group="Laboratory optics", confidence="high")]
+        doc.extracted_data["inventory_categories"] = hints
+        row = self.propose(documents=[doc])["items"][0]
+        self.assertEqual(row["parent_group"], "Laboratory optics")
+        self.assertTrue(row["selected"])
+        hints.append(dict(description="Optical prism", group="Art supplies", confidence="high"))
+        self.assertFalse(self.propose(documents=[doc])["items"][0]["selected"])
+        hints.clear()
+        self.assertFalse(self.propose(documents=[doc])["items"][0]["selected"])
+
     def test_automatic_side_grouping_and_precision(self):
         doc = self.invoice("pieces")
         doc.declared_side = None
         doc.confidence_score = .96
-        doc.extracted_data.update(verified_declared_side="our_sales_invoice", line_items=[
+        doc.extracted_data.update(verified_declared_side="our_sales_invoice",
+            inventory_categories=[dict(description="Kraft mailer", group="Packaging", confidence="high")], line_items=[
             dict(description="Kraft mailer", per="pieces", quantity=2),
             dict(description="Cable", per="kilograms", quantity="1.25"),
             dict(description="Bolts", per="kg", quantity=1)])
@@ -120,6 +136,7 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
                     vat_amount=5, vat_rate=5)
         data["source_text"] += "\nTerms: 30 days."
         data["line_items"][0]["description"] = "Corrugated carton small"
+        data["inventory_categories"] = [dict(description="Corrugated carton small", group="Packaging", confidence="high")]
         pending = [dict(name="Corrugated carton small", unit="Pcs", status="missing")]
         result = self.propose(documents=[doc], pending=pending)
         self.assertTrue(result["parties"][0]["selected"])

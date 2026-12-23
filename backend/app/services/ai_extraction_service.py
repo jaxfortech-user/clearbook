@@ -97,6 +97,7 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "vat_rate": numeric percentage (e.g. 5 for 5%) or null,
     "total_amount": numeric or null,
     "currency": "AED|USD|EUR etc",
+    "inventory_categories": [{"description":"exact line description", "group":"concise stock category", "confidence":"high or uncertain"}],
     "line_items": [
         {
             "description": "item or service name",
@@ -156,6 +157,8 @@ RULES:
 - is_handwritten: true if any part of the document is handwritten
 - overall_confidence: weighted average 0.0-1.0 (be honest - penalise blurry, handwritten, partial docs)
 - For Arabic handwriting, overall_confidence should rarely exceed 0.75
+- inventory_categories is a suggestion only. For resale goods infer a reusable product family from business activity and product semantics in the document language. Prefer a shared category for related merchandise. Never use company, brand, SKU, size, instructions or model as a group. Omit services, assets and uncertain goods. Return [] when unclear.
+- Never duplicate UAE TRNs into GSTIN fields or vice versa. Preserve leading zeros and count digits against the original labels.
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
 - For journal_voucher documents, extract every row from the proposed ledger / debit / credit table into journal_entries. Preserve ledger names and debit and credit columns exactly; do not infer a missing side, amount, or ledger. Keep the unused side null (or 0 only if the document explicitly prints 0). Set total_amount to the debit total only when the debit and credit totals agree; otherwise leave total_amount null and explain the mismatch in extraction_notes.
 - Never treat journal_entries as invoice line_items. If a journal has no explicit ledger table, return journal_entries as [] and flag that manual review is required.

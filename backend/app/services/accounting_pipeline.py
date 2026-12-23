@@ -400,9 +400,9 @@ async def prepare_document(db,doc,user):
         data=normalize_credit_reference(classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name))
         data=normalize_logistics_locations(data)
         data=classify_named_supporting_document(doc.file_name,data)
-        from app.services.party_resolution import reconcile_note
-        data=reconcile_note(data,client.trn)
+        from app.services.party_resolution import recheck_tax_evidence
         data=_with_corrections(data,doc.corrections)
+        data=recheck_tax_evidence(data,client.trn)
         if not data.get('document_date') and data.get('invoice_date'):
             data={**data,'document_date':data['invoice_date']}
         doc.extracted_data=data; doc.document_type=data.get('document_type')

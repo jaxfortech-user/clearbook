@@ -153,8 +153,30 @@ def _counterparty_mailing(counter):
             "counterparty_country": location[2]}
 
 
+def reconcile_tax_fields(data, our_trn):
+    """Retain original readings. Only discard duplicate IDs backed by labelled source text."""
+    source = data.get("source_text") or ""
+    printed = set(TRN_RE.findall(source))
+    if len(digits(our_trn)) != 15 or digits(our_trn) not in printed:
+        return data
+    result = dict(data)
+    originals = dict(data["model_values"]) if isinstance(data.get("model_values"), dict) else {}
+    corrected = set(data.get("corrected_fields") or ())
+    for side in ("vendor", "buyer"):
+        field = side + "_gstin"
+        value = str(data.get(field) or "").strip()
+        if (field not in corrected and value in printed and value == digits(data.get(side + "_trn"))
+                and not re.search(r"\bGST\s*IN\b", source, re.I)):
+            originals.setdefault(field, value)
+            result[field] = None
+    if originals:
+        result["model_values"] = originals
+    return result
+
+
 def reconcile_note(data, our_trn):
     """Use only two unambiguous printed identities. Never guess a missing digit."""
+    data = reconcile_tax_fields(data, our_trn)
     kind = data.get("document_type")
     if kind not in ("delivery_note", "receipt_note", "grn"):
         return data
@@ -169,18 +191,41 @@ def reconcile_note(data, our_trn):
     other = resolved["counterparty_trn"]
     vendor, buyer = (ours, other) if kind == "delivery_note" else (other, ours)
     expected = {"vendor_trn": vendor, "buyer_trn": buyer}
-    original = dict(data.get("model_values") or {})
+    original = dict(data["model_values"]) if isinstance(data.get("model_values"), dict) else {}
     for field, target in expected.items():
         value = digits(data.get(field))
         if value == target:
             continue
-        if field in (data.get("corrected_fields") or []) or len(value) != 16 or not any(
-                value[:i]+value[i+1:] == target for i in range(16)):
+        if field in (data.get("corrected_fields") or []):
             return data
-        original.setdefault(field, data[field])
+        # Repair a missing or repeated character only against the complete printed block.
+        long, short = sorted((value, target), key=len, reverse=True)
+        single_error = len(long) == len(short)+1 and any(
+            long[:i]+long[i+1:] == short for i in range(len(long)))
+        if not single_error and (value or data.get(field) or data.get("source_text_method") != "pdf_text"):
+            return data
+        original.setdefault(field, data.get(field))
     if any(not isinstance(flag, dict) or flag.get("field") not in expected for flag in data.get("trn_review") or []):
         return data
-    return {**data, **expected, "model_values": original, "trn_review": []}
+    return reconcile_tax_fields({**data, **expected, "model_values": original, "trn_review": []}, our_trn)
+
+
+def recheck_tax_evidence(original, trn):
+    """Re-evaluate only source-backed tax corrections on previously assessed records."""
+    from app.services.document_intelligence import assess
+    result = dict(reconcile_note(original, trn))
+    changed = {k for k in ("vendor_trn", "buyer_trn", "vendor_gstin", "buyer_gstin")
+               if result.get(k) != original.get(k)}
+    prior = original.get("intelligence")
+    if changed and prior and "profile" in prior and "fields" in prior and "issues" in prior:
+        # Keep unrelated warnings, manually reviewed data, page locations and holds.
+        fresh = assess(result, prior["profile"], [])
+        fields = [f for f in prior["fields"] if f["field"] not in changed]
+        fields.extend(f for f in fresh["fields"] if f["field"] in changed)
+        issues = [i for i in prior["issues"] if i.partition(":")[0] not in changed]
+        issues.extend(i for i in fresh["issues"] if i.partition(":")[0] in changed)
+        result["intelligence"] = {**prior, "fields": fields, "issues": issues}
+    return result
 
 
 def resolve_side(text: str, our_trn) -> dict:

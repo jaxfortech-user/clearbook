@@ -19,23 +19,76 @@ from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _
 
 UNITS = ("Pcs", "kg", "L", "m", "Roll", "Pack", "Bag", "Box", "Set", "Ream")
 AUTO_SCORE = 85
-GROUP_HINTS = {
-    "Packaging": r"\b(packing tape|cartons?|mailers?|envelopes?|stretch film|sealing tape|void fill|gift box|fragile labels?|packaging)\b",
-    "Plumbing": r"\b(pipes?|elbows?|valves?|couplings?|faucets?|plumbing)\b",
-    "Stationery": r"\b(copier paper|copy paper|arch files?|document trays?|notebooks?|staplers?|pens?|pencils?|stationery)\b",
-    "Electrical": r"\b(circuit breakers?|switches|sockets?|electrical)\b",
-}
+
+def safe_group(value):
+    if not isinstance(value, str):
+        return None
+    label = " ".join(value.split())
+    if (not re.fullmatch(r"[\w][\w &().+/-]{1,63}", label)
+            or key(label) == "primary" or not any(c.isalpha() for c in label)):
+        return None
+    return label
 
 
-def group_hint(name, catalog):
+def product_words(label):
+    return frozenset(re.findall(r"[^\W\d_]{3,}", label.casefold()))
+
+
+def catalog_index(catalog):
     groups = {key(g): g for g in catalog["stock_groups"]}
-    matches = {g for g, pattern in GROUP_HINTS.items() if re.search(pattern, name, re.I)}
-    if len(matches) == 1:
-        label = matches.pop()
-        if label == "Stationery" and key(label) not in groups and "office supplies" in groups:
-            label = groups["office supplies"]
-        return groups.get(key(label), label), "Product description"
-    return "Primary", "Confirm stock group"
+    index = defaultdict(set)
+    for row in catalog.get("stock_items", []):
+        parent = safe_group(row.get("parent"))
+        if parent and key(parent) in groups:
+            tokens = product_words(row["name"])
+            for token in tokens:
+                index[token].add((tokens, key(parent)))
+    return groups, index
+
+
+def group_hint(name, catalog, suggestions=(), indexed=None):
+    """Use only this company's catalog and exact product suggestions."""
+    groups, index = indexed or catalog_index(catalog)
+    tokens = product_words(name)
+    nearby = set()
+    for other, parent in set().union(*(index.get(t, ()) for t in tokens)):
+        if len(tokens & other) >= 2 and len(tokens & other) / len(tokens | other) >= 2/3:
+            nearby.add(parent)
+    labels = {key(g): g for g in suggestions if safe_group(g)}
+    candidates = nearby | labels.keys()
+    if len(candidates) == 1:
+        k = next(iter(candidates))
+        if k in groups:
+            return groups[k], "Company stock group"
+        if k in labels:
+            return labels[k], "Suggested product category"
+    return "Primary", "Conflicting stock groups" if candidates else "Confirm stock group"
+
+
+def category_votes(documents):
+    votes = defaultdict(dict)
+    for doc in documents:
+        data = doc.extracted_data or {}
+        if not isinstance(data, dict) or data.get("invoice_subtype") != "item_invoice" or data.get("expense_type") == "service":
+            continue
+        checks = data.get("intelligence") or {}
+        coverage = data.get("extraction_coverage") or {}
+        if (checks.get("blocked") or checks.get("issues") or quality(doc) < AUTO_SCORE
+                or data.get("source_evidence_review") or data.get("trn_review") or data.get("invoice_direction_review")
+                or (coverage and (not coverage.get("complete") or coverage.get("processed_pages") != coverage.get("total_pages")))):
+            continue
+        products = {key(str(line.get("description") or "")) for line in data.get("line_items") or [] if isinstance(line, dict)}
+        hints = data.get("inventory_categories")
+        if not isinstance(hints, list):
+            continue
+        for hint in hints[:300]:
+            if not isinstance(hint, dict) or hint.get("confidence") != "high":
+                continue
+            product = key(str(hint.get("description") or ""))
+            group = safe_group(hint.get("group"))
+            if product in products and group and key(group) != product:
+                votes[product].setdefault(key(group), group)
+    return votes
 
 
 def quality(doc):
@@ -136,6 +189,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                           confidence=score, selected=selected and score >= AUTO_SCORE and action != "Conflict"
                           and group not in chart.PARTIES)
 
+    votes = category_votes(documents)
+    indexed = catalog_index(catalog)
+
     def item(name, unit, source, batch=False, quantity=None, score=None):
         k = key(name)
         alias = aliases.get(k)
@@ -187,7 +243,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{source} · Check the missing Tally mapping for {name}.")
             return
         unit = units.setdefault(key(unit), unit.strip())
-        group, reason = group_hint(name, catalog)
+        group, reason = group_hint(name, catalog, votes[k].values(), indexed)
         stock[k] = dict(name=name.strip(), unit=unit, parent_group=group, reason=reason,
                         decimal_places=catalog["unit_precision"].get(unit, places), batchwise=batch,
                         existing=False, source=source, sources=[source],

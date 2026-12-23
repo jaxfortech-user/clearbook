@@ -45,6 +45,37 @@ class Adapter:
         with self.session.begin_nested(): yield
 
 class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scoped_refresh_is_dry_by_default_and_idempotent(self):
+        from scripts import refresh_documents as batch
+        @asynccontextmanager
+        async def session():
+            yield self.db
+        @asynccontextmanager
+        async def begin():
+            with self.session.begin_nested():
+                yield
+        self.db.begin = begin
+        self.doc.content_hash = "a" * 64
+        self.doc.extracted_data = {"source_text": "Test document"}
+        self.session.commit()
+        args = SimpleNamespace(client=self.client.id, actor=self.user.email, count=1,
+                               apply=False, status=False, classify=False)
+        with patch.object(batch, "AsyncSessionLocal", session):
+            with self.assertRaises(ValueError):
+                await batch.run(args, ["b"*64])
+            await batch.run(args, [self.doc.content_hash])
+            self.assertEqual(self.session.query(AccountingJob).count(), 0)
+            args.apply = True
+            self.v.status = "approved"
+            with self.assertRaises(ValueError):
+                await batch.run(args, [self.doc.content_hash])
+            self.v.status = "draft"
+            await batch.run(args, [self.doc.content_hash])
+            await batch.run(args, [self.doc.content_hash])
+            self.assertCountEqual([j.action for j in self.session.query(AccountingJob)],
+                                  ["prepare", "master_discovery"])
+            self.assertEqual(self.v.status, "draft")
+
     async def test_discovery_coalesces_uploads_and_follows_running_work(self):
         from app.services.master_workflow import schedule_discovery
         async def schedule():
@@ -255,6 +286,17 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_http(409,self.approve())
         self.assertEqual(self.v.status,'draft')
         self.assertFalse(self.session.execute(select(AccountingJob)).first())
+
+    async def test_correction_preserves_metadata_and_checks_discounts(self):
+        row = dict(description="Product", discount_amount=None, model_extra="original")
+        self.doc.extracted_data = {**self.doc.extracted_data, "line_items":[row]}
+        self.session.commit()
+        for change in [dict(discount_amount=-1), dict(discount_amount="NaN"), dict(model_extra="bad"), dict(injected=True)]:
+            await self.assert_http(422, correct_document_fields(self.doc.id,
+                {"fields":{"line_items":[{**row, **change}]}}, self.db, self.user))
+        await correct_document_fields(self.doc.id, {"fields":{"line_items":[{**row, "discount_amount":"2.5"}]}},
+                                      self.db,self.user)
+        self.assertEqual(self.doc.extracted_data["line_items"], [{**row,"discount_amount":2.5}])
 
     async def test_source_correction_retires_draft_and_fixes_number_and_date_aliases(self):
         await correct_document_fields(self.doc.id,{'expected_updated_at':self.doc.updated_at.isoformat(),

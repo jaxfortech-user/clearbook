@@ -61,7 +61,23 @@ class SourceIdentityTests(unittest.TestCase):
                            dict(vendor_trn="111111111111111"),dict(buyer_trn="1122334455667788")]:
                 self.assertTrue(reconcile_note(dict(data,**change), company)["trn_review"])
 
+    def test_duplicate_tax_id_and_short_reading(self):
+        from scripts.refresh_documents import refresh
+        data = dict(document_type="delivery_note", source_text=TEXT, vendor_trn=OTHER,
+                    buyer_trn=OUR[:-1], buyer_gstin=OUR, trn_review=[dict(field="buyer_trn")],
+                    intelligence=dict(profile={}, fields=[], issues=["buyer_gstin: Check GSTIN","Other"]))
+        fixed = refresh(data, OTHER, {}, {})
+        self.assertEqual(fixed["buyer_trn"], OUR)
+        self.assertIsNone(fixed["buyer_gstin"])
+        self.assertEqual(fixed["model_values"]["buyer_gstin"], OUR)
+        self.assertIn("Other", fixed["intelligence"]["issues"])
+        self.assertNotIn("buyer_gstin: Check GSTIN", fixed["intelligence"]["issues"])
+        self.assertEqual(refresh(fixed, OTHER, {}, {}), fixed)
+        for gst in ("27ABCDE1234F1Z5", "invalid"):
+            self.assertEqual(reconcile_note(dict(data,buyer_gstin=gst), OTHER)["buyer_gstin"], gst)
+        self.assertEqual(refresh(data, OTHER, {"buyer_trn":OUR[:-1]}, {})["buyer_trn"], OUR[:-1])
+
     def test_existing_groups_and_unknown_items(self):
-        catalog={"stock_groups":["Office Supplies"]}
+        catalog={"stock_groups":["Office Supplies"], "stock_items":[{"name":"Document tray A4","parent":"Office Supplies"}]}
         self.assertEqual(group_hint("Document tray",catalog)[0],"Office Supplies")
         self.assertEqual(group_hint("Unknown goods",catalog)[0],"Primary")

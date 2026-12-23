@@ -856,7 +856,7 @@ function DocumentDetailPage() {
                   </label>)}</div>
                   <p>Source lines — check descriptions, quantities, rates and VAT against the document.</p>
                   {draftLines.map((line,index)=><div key={index} style={{display:'flex',gap:6,marginBottom:8,minWidth:900}}>
-                    {['description','quantity','unit','unit_price','per','amount','vat_rate','godown','batch','cost_centre'].map(key=><label key={key} style={{flex:key==='description'?3:1,minWidth:70}}>
+                    {['description','quantity','unit','unit_price','per','discount_amount','amount','vat_rate','godown','batch','cost_centre'].map(key=><label key={key} style={{flex:key==='description'?3:1,minWidth:70}}>
                       <span style={{fontSize:11}}>{key.replaceAll('_',' ')}</span>
                       <input aria-label={`Line ${index+1} ${key.replaceAll('_',' ')}`} style={{width:'100%',padding:6,border:'1px solid #ddd',borderRadius:6}} value={String(line[key]??'')}
                         onChange={e=>setDraftLines(old=>old.map((item,i)=>i===index?{...item,[key]:e.target.value}:item))}/>

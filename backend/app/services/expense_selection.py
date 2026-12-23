@@ -70,8 +70,21 @@ async def select_service_expense(db, client, data):
     accounts = {nonstock_account(line) for line in data.get("line_items") or []}
     exact = next(iter(accounts)) if len(accounts) == 1 else None
     category = service_category(data)
+    lines = data.get("line_items") or []
+    # Service-only invoices may have no unit. Only an exact, unique live expense
+    # ledger is eligible. Do not infer an account from party names or free text.
+    description = None
     if not category and not exact:
-        return data
+        if not lines or data.get("expense_type") != "service" or any(
+                not isinstance(line, dict) or line.get("batch") or
+                inventory_key(line.get("unit")) not in {"", "job", "jobs", "service", "services"} or
+                inventory_key(line.get("per")) not in {"", "job", "jobs", "service", "services"}
+                for line in lines):
+            return data
+        names = {inventory_key(line.get("description")) for line in lines}
+        if len(names) != 1 or not next(iter(names)):
+            return data
+        description = next(iter(names))
     result = {**data, "expense_type": "service"}
     if not client or not client.tally_company or not (client.tally_setup or {}).get("company_guid"):
         raise HTTPException(409, "Verify the connected Tally company before automatic expense selection")
@@ -82,6 +95,11 @@ async def select_service_expense(db, client, data):
     nodes = await gateway.collection("ServiceExpenseAccounts", "Ledger", ["Name", "Parent"])
     candidates = [(txt(node, "NAME") or node.get("NAME", ""), txt(node, "PARENT"))
                   for node in nodes]
+    if description:
+        matches = [(name, group) for name, group in candidates if inventory_key(name) == description]
+        if len(matches) != 1 or inventory_key(matches[0][1]) not in {"direct expenses", "indirect expenses"}:
+            return data
+        return {**result, "invoice_subtype": "accounting_invoice", "default_expense_ledger": matches[0][0]}
     if exact:
         matches = [pair for pair in candidates if inventory_key(pair[0]) == inventory_key(exact[0])]
         if matches != [exact]:

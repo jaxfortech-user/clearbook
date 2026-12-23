@@ -14,6 +14,18 @@ def ledger(name, group="Indirect Expenses"):
 
 
 class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_service_without_unit_requires_unique_live_expense(self):
+        nodes = [ledger("Facility Rental")]
+        data, client, gateway, db = self.fixtures(nodes)
+        data.update(expense_type="service", line_items=[dict(description="Facility Rental")])
+        with patch("app.services.expense_selection.TallyGateway", return_value=gateway):
+            chosen = await select_service_expense(db, client, data)
+            self.assertEqual(chosen["default_expense_ledger"], "Facility Rental")
+            nodes.append(ledger("Facility Rental", "Fixed Assets"))
+            self.assertIs(await select_service_expense(db, client, data), data)
+            nodes.pop(0)
+            self.assertIs(await select_service_expense(db, client, data), data)
+
     async def test_nonstock_job_needs_exact_live_account_and_group(self):
         for name, group in (("Office Equipment", "Fixed Assets"), ("Warehouse Rent", "Indirect Expenses"),
                             ("Advertising Expense", "Indirect Expenses")):

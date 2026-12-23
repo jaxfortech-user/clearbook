@@ -889,17 +889,29 @@ async def correct_document_fields(
         if field=='line_items':
             import math
             if not isinstance(raw,list) or len(raw)>500: raise HTTPException(422,'Review at most 500 source lines')
-            allowed={'description','date','sku','item_code','quantity','unit','unit_price','per','amount','vat_rate',
+            allowed={'description','date','sku','item_code','quantity','unit','unit_price','per','amount','discount_amount','vat_rate',
                 'godown','batch','cost_centre','reference','notes','ledger_name','debit','credit','balance'}
             rows=[]
-            for row in raw:
-                if not isinstance(row,dict) or set(row)-allowed: raise HTTPException(422,'A source line contains unsupported fields')
-                normalized={}
+            original_lines = doc.extracted_data.get('line_items') or []
+            for index, row in enumerate(raw):
+                if not isinstance(row, dict):
+                    raise HTTPException(422,'A source line contains unsupported fields')
+                original = original_lines[index] if index < len(original_lines) else {}
+                # Preserve read-only extraction metadata on round trips. Never accept a
+                # new or modified extension from a correction request.
+                extra = set(row) - allowed
+                if extra and (not isinstance(original, dict) or any(
+                        k not in original or type(row[k]) is not type(original[k]) or original[k] != row[k]
+                        for k in extra)):
+                    raise HTTPException(422,'A source line contains unsupported fields')
+                normalized = {k: original[k] for k in extra}
                 for key,value in row.items():
-                    if key in {'quantity','unit_price','amount','vat_rate','debit','credit','balance'}:
+                    if key in extra:
+                        continue
+                    if key in {'quantity','unit_price','amount','discount_amount','vat_rate','debit','credit','balance'}:
                         try: value=None if value in ('',None) else float(str(value).replace(',',''))
                         except (ValueError,TypeError): raise HTTPException(422,'Source quantities, rates and amounts must be numbers')
-                        if value is not None and (not math.isfinite(value) or key=='vat_rate' and not 0<=value<=100):
+                        if value is not None and (not math.isfinite(value) or key=='discount_amount' and value<0 or key=='vat_rate' and not 0<=value<=100):
                             raise HTTPException(422,'Review an invalid source quantity, rate or amount')
                     elif value is not None:
                         value=str(value).strip()

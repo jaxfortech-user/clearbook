@@ -213,6 +213,7 @@ export function AutomaticMasters(props: Props) {
       </fieldset>
       <fieldset disabled={busy}>
         <legend>Inventory · {items.length} of {plan.items.length} selected</legend>
+        {plan.items.some(item => !item.existing) && <p className="mb-2 text-sm">Review suggested groups and units before approval. Unchecked items stay out of Tally. You can edit their settings before selecting them.</p>}
         {!plan.items.length && <p>Extract item invoices with quantities and units or prepare stock vouchers to suggest items.</p>}
         <div className="max-h-72 divide-y overflow-auto">{plan.items.map((item, index) => {
           const change = (values: Partial<Item>) => edit({ items: plan.items.map((v, i) => i === index ? { ...item, ...values } : v) });
@@ -221,7 +222,7 @@ export function AutomaticMasters(props: Props) {
               onChange={e => change({ selected: e.target.checked })} />
               {item.name} · {item.unit} · {item.parent_group} · {item.confidence}/100 · {item.reason}</label>
             <div className="ml-6 text-xs">{item.sources?.join(", ") || item.source}</div>
-            {item.selected && !item.existing && <details><summary>Edit inventory settings</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
+            {!item.existing && <details><summary>Edit inventory settings</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
               <label>Stock group<input value={item.parent_group} onChange={e => change({ parent_group: e.target.value })} /></label>
               <label>Unit decimals<input type="number" min={0} max={6} value={item.decimal_places}
                 onChange={e => change({ decimal_places: Number(e.target.value) })} /></label>
