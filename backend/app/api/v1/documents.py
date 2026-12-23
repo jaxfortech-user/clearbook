@@ -21,6 +21,9 @@ from app.core.config import settings
 from app.core.deps import get_current_user, tenant_filter
 from app.models.user import User
 from app.models.document import Document
+from app.services.document_intelligence import assess, inspect_source
+from app.services.document_memory import history, derive, text_route, enabled
+from app.services.intelligence_metrics import price
 from app.models.voucher import Voucher
 from app.models.client import Client
 from app.services.subscriptions import meter
@@ -117,6 +120,7 @@ async def _run_extraction(doc_id: str):
     """Background task: download from S3, extract with Vision API, update DB."""
     tmp_path = None
     tokens = [0, 0]
+    usage = dict(route="vision", ocr_pages=0, ocr_type="analysis", calls=0)
     async with AsyncSessionLocal() as db:
         try:
             result = await db.execute(select(Document).filter(Document.id == doc_id))
@@ -144,19 +148,39 @@ async def _run_extraction(doc_id: str):
             suffix = f".{doc.file_type}" if doc.file_type else ".jpg"
             tmp_path = await asyncio.to_thread(_download_from_s3_to_temp, doc.s3_key, suffix)
 
-            from app.services.ai_extraction_service import measure_extraction
-            result_data = await asyncio.to_thread(measure_extraction, extract_document, tmp_path, tokens)
-            result_data["source_text"] = await asyncio.to_thread(extract_text, tmp_path)
+            from app.services.ai_extraction_service import measure_extraction, extract_structured_data, finish_extraction
+            profile, rows = await asyncio.to_thread(inspect_source, tmp_path)
+            source = await asyncio.to_thread(extract_text, tmp_path)
+            original_client = doc.client_id
+            records = await history(db, doc)
+            await db.commit()
+            memory = derive(records, source, profile)
+            usage["calls"] = 1
+            if text_route(profile, memory, source):
+                usage["route"] = "verified_layout_text"
+                result_data = await asyncio.to_thread(measure_extraction, lambda _: finish_extraction(
+                    extract_structured_data(source, {})), tmp_path, tokens)
+                result_data["extraction_coverage"] = dict(total_pages=1, processed_pages=1, complete=True)
+            else:
+                result_data = await asyncio.to_thread(measure_extraction, extract_document, tmp_path, tokens)
+            if doc.file_type != "pdf":
+                profile.update(result_data.pop("_scan_quality", {}))
+            profile["route"] = usage["route"]
+            if usage["route"] == "vision":
+                profile["vision_tokens"] = sum(tokens)
+            result_data["source_text"] = source
             result_data['source_text_method']='pdf_text'
-            if not result_data['source_text'].strip():
+            if not source.strip() or profile['format'] in ('mixed', 'scan'):
                 try:
                     from app.services.textract_service import extract_text_from_s3
+                    usage.update(ocr_pages=profile["pages"], ocr_type="detect" if doc.file_type=="webp" else "analysis")
                     ocr=await asyncio.to_thread(extract_text_from_s3,doc.s3_key,*([tmp_path] if doc.file_type=='webp' else []))
                     if not ocr.get('raw_text','').strip(): raise ValueError('No readable source text')
                     coverage=ocr.get('coverage') or {}
                     expected_pages=(result_data.get('extraction_coverage') or {}).get('total_pages') if doc.file_type=='pdf' else 1
                     if not coverage.get('complete') or expected_pages and coverage.get('total_pages')!=expected_pages:
                         raise ValueError('Source OCR did not verify the complete document page count')
+                    rows = ocr.get("locations") or []
                     result_data['source_text']=ocr['raw_text']
                     result_data['source_text_method']='textract'
                     result_data['source_text_coverage']=ocr.get('coverage')
@@ -188,17 +212,28 @@ async def _run_extraction(doc_id: str):
             if doc.declared_side:
                 _write_back_resolution(doc, _client)
                 result_data = doc.extracted_data
+            memory = derive(records, result_data["source_text"], profile, result_data) if original_client == doc.client_id else {}
+            report = await asyncio.to_thread(assess, result_data, profile, rows, memory)
+            if usage["route"] == "verified_layout_text":
+                report["issues"].append("Compare the text extraction with the original layout.")
+                if memory.get("baseline_tokens") and sum(tokens):
+                    usage["token_delta"] = memory["baseline_tokens"] - sum(tokens)
+            # Keep provider metrics out of customer-facing document responses.
+            doc.extracted_data = {**result_data, "intelligence": report}
+            usage.update(input_tokens=tokens[0], output_tokens=tokens[1], flagged=bool(report["issues"]),
+                         field_count=len(report["fields"]), unmatched=sum(not f["evidence"] for f in report["fields"]))
+            usage.update(price(usage))
             doc.confidence_score = confidence
             doc.is_handwritten = is_handwritten
             doc.document_type = result_data.get("document_type")
             trn_flags = result_data.get("trn_review") or []
-            doc.status = "extracted" if (confidence >= threshold and not trn_flags and not result_data.get('invoice_direction_review') and not result_data.get('source_evidence_review')) else "needs_review"
+            doc.status = "extracted" if (confidence >= threshold and not report["issues"] and not trn_flags and not result_data.get('invoice_direction_review') and not result_data.get('source_evidence_review')) else "needs_review"
             doc.updated_at = datetime.utcnow()
 
             await meter(db, doc.tenant_id, doc.id, event="used", tokens=tokens)
             await audit_log(db, "document", doc.id, "extraction_complete",
                             client_id=doc.client_id,tenant_id=doc.tenant_id,actor=doc.uploaded_by,
-                            details={"document_type": doc.document_type,
+                            details={"usage": usage, "document_type": doc.document_type,
                                      "confidence": confidence,
                                      "status": doc.status,
                                      "is_handwritten": is_handwritten})
@@ -212,6 +247,10 @@ async def _run_extraction(doc_id: str):
                 doc = result.scalar_one_or_none()
                 if doc and doc.status not in ('archived','voucher_created'):
                     await meter(db, doc.tenant_id, doc.id, event="failed", tokens=tokens)
+                    usage.update(input_tokens=tokens[0], output_tokens=tokens[1], failed=True)
+                    usage.update(price(usage))
+                    await audit_log(db,"document",doc.id,"extraction_failed",tenant_id=doc.tenant_id,
+                                    client_id=doc.client_id,actor=doc.uploaded_by,details={"usage":usage})
                     doc.status = "failed"
                     doc.extracted_data = {'error':'Extraction could not complete. Retry from the review queue.',
                         'error_type':type(e).__name__}
@@ -321,7 +360,7 @@ async def list_documents_by_client(
     q = q.order_by(Document.created_at.desc()).limit(100)
     result = await db.execute(q)
     docs = result.scalars().all()
-    return [_doc_to_dict(d) for d in docs]
+    return [_doc_to_dict(d, compact=True) for d in docs]
 
 
 @router.get("/")
@@ -342,7 +381,7 @@ async def list_documents(
     q = q.order_by(Document.created_at.desc()).limit(100)
     result = await db.execute(q)
     docs = result.scalars().all()
-    return [_doc_to_dict(d) for d in docs]
+    return [_doc_to_dict(d, compact=True) for d in docs]
 
 
 @router.get("/review-queue")
@@ -357,7 +396,7 @@ async def review_queue(db: AsyncSession = Depends(get_db), user: User = Depends(
         q = q.filter(Document.tenant_id == tid)
     result = await db.execute(q)
     docs = result.scalars().all()
-    return [_doc_to_dict(d) for d in docs]
+    return [_doc_to_dict(d, compact=True) for d in docs]
 
 
 @router.get("/{doc_id}/file-url")
@@ -371,6 +410,25 @@ async def get_document_file_url(doc_id: str, db: AsyncSession = Depends(get_db),
     return {"url": url, "expires_in": 3600}
 
 
+class LearningPreference(BaseModel):
+    allowed: bool
+
+
+@router.put("/{doc_id}/learning")
+async def set_learning(doc_id: str, body: LearningPreference, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(get_current_user)):
+    if user.role != "ca_admin" or not user.tenant_id:
+        raise HTTPException(403, "Firm administrator required")
+    doc = (await db.execute(select(Document).where(Document.id==doc_id,
+        Document.tenant_id==user.tenant_id).with_for_update())).scalar_one_or_none()
+    if not doc or not doc.client_id:
+        raise HTTPException(404,"Company document not found")
+    await audit_log(db, "document", doc.id, "learning_enabled" if body.allowed else "learning_disabled",
+                    client_id=doc.client_id, tenant_id=doc.tenant_id, actor=user.email)
+    await db.commit()
+    return {"allowed":body.allowed}
+
+
 @router.get("/{doc_id}")
 async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     result = await db.execute(select(Document).filter(Document.id == doc_id))
@@ -378,6 +436,13 @@ async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: Us
     if not doc:
         raise HTTPException(404, "Document not found")
     response = _doc_to_dict(doc)
+    if getattr(user,"role",None)=="ca_admin" and doc.client_id:
+        response["learning_allowed"] = (await db.execute(select(enabled(doc)))).scalar_one()
+    data = response.get("extracted_data") or {}
+    if data.get("source_text") and not data.get("intelligence"):
+        # Display-only checks on historical records must never invalidate approvals.
+        report = await asyncio.to_thread(assess, data, {"format":"saved text"}, [])
+        response["extracted_data"] = {**data, "intelligence": report}
     if doc.status=='voucher_created':
         linked=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,
             Voucher.tenant_id==doc.tenant_id))).scalars().all()
@@ -508,7 +573,16 @@ async def update_extracted_data(
         raise HTTPException(404, "Document not found")
     if doc.status in ('voucher_created','archived','processing','uploaded'):
         raise HTTPException(409,'This source cannot be edited in its current state')
-    doc.extracted_data = payload.get("extracted_data", doc.extracted_data)
+    if user.role != "super_admin" and (not user.tenant_id or doc.tenant_id != user.tenant_id):
+        raise HTTPException(404, "Document not found")
+    previous = doc.extracted_data or {}
+    updated = dict(payload.get("extracted_data") or previous)
+    for k in ("source_text","source_text_method","source_text_coverage","source_evidence_review",
+              "extraction_coverage","intelligence","multiple_invoices","corrected_fields","uncertain_fields"):
+        updated.pop(k, None)
+        if k in previous:
+            updated[k] = previous[k]
+    doc.extracted_data = recheck(updated)
     doc.status = "reviewed"
     if doc.client_id and getattr(user, 'id', None):
         from app.services.master_workflow import schedule_discovery
@@ -722,6 +796,23 @@ def _trn_problems(data: dict) -> list:
     return problems
 
 
+def recheck(data):
+    prior = data.get("intelligence") or {}
+    if not prior:
+        return data
+    report = assess(data, prior["profile"], [])
+    if prior.get("blocked"):
+        report["blocked"] = True
+    report["issues"].append("Confirm edited fields against the original source.")
+    known = {f["field"]:f["evidence"] for f in prior["fields"] if f.get("evidence")}
+    for field in report["fields"]:
+        old = known.get(field["field"])
+        if old and field["evidence"] and field["evidence"]["text"] == old["text"]:
+            field["evidence"] = old
+            field["strength"] = min(field["strength"], int(old.get("confidence",100)))
+    return {**data, "intelligence": report}
+
+
 def _with_corrections(extracted: dict, corrections: dict | None) -> dict:
     """Layer reviewer corrections over the model's output, so a re-extraction never undoes them."""
     if not corrections:
@@ -884,7 +975,7 @@ async def correct_document_fields(
     corrections = dict(doc.corrections or {})
     corrections.update(changed)
     doc.corrections = corrections
-    doc.extracted_data = _with_corrections(current, corrections)
+    doc.extracted_data = recheck(_with_corrections(current, corrections))
     doc.updated_at = datetime.utcnow()
     if doc.client_id and getattr(user,'id',None):
         from app.services.accounting_jobs import enqueue_company_preparation
@@ -972,6 +1063,9 @@ async def prepare_document_voucher(doc_id, db, user):
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     _write_back_resolution(doc, client_row)
     doc.extracted_data = normalize_credit_reference(_with_corrections(doc.extracted_data, doc.corrections))
+    if doc.extracted_data.get("intelligence"):
+        from app.services.accounting_pipeline import verify_source_quality
+        await verify_source_quality(db, doc)
     # Receipts, payments, bank transactions and journal vouchers don't carry TRNs
     if doc.declared_side not in ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher",
                                  "bank_charges_voucher", "bank_interest_received_voucher", "journal_voucher", "contra_voucher"):
@@ -1176,7 +1270,7 @@ async def assign_client(
     if doc.extracted_data:
         data = classify_invoice_direction(doc.extracted_data, client.trn if client else None,
             (client.tally_company or client.name) if client else '')
-        doc.extracted_data = _with_corrections(data, doc.corrections)
+        doc.extracted_data = recheck(_with_corrections(data, doc.corrections))
         doc.document_type = data.get('document_type')
         if previous_client_id != new_client_id and (data.get('verified_declared_side') or data.get('invoice_direction_review')):
             doc.declared_side = None
@@ -1366,8 +1460,17 @@ async def save_vendor_default(client_id: str, body: VendorDefaultIn, db: AsyncSe
     return {"vendor_key": key, "expense_ledger": row.expense_ledger, "cost_centre": row.cost_centre}
 
 
-def _doc_to_dict(doc: Document) -> dict:
+def _doc_to_dict(doc: Document, *, compact=False) -> dict:
     """Document response, including the side the user declared (used by the Type column)."""
     out = _doc_to_dict_base(doc)
+    data = out.get("extracted_data") or {}
+    if data.get("intelligence"):
+        data = dict(data)
+        report = data.pop("intelligence")
+        if not compact:
+            data["intelligence"] = {
+                **report, "profile":{k:v for k,v in report["profile"].items() if k not in ("vision_tokens","layout")},
+                "memory":{k:v for k,v in report["memory"].items() if k!="baseline_tokens"}}
+        out["extracted_data"] = data
     out["declared_side"] = doc.declared_side
     return out

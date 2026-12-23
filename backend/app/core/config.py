@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     SIGNUP_TERMS_VERSION: str = "2"
     EXTRACTION_INPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
     EXTRACTION_OUTPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
+    DI_INPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
+    DI_OUTPUT_USD_PER_MILLION: float | None = Field(None, ge=0)
+    DI_ANALYSIS_USD_PER_PAGE: float | None = Field(None, ge=0)
+    DI_DETECT_USD_PER_PAGE: float | None = Field(None, ge=0)
+    DI_MONTHLY_BUDGET_USD: float | None = Field(None, gt=0)
     TRIAL_EXTRACTION_TOKEN_LIMIT: int = Field(1000000, ge=1)
     UPGRADE_EMAIL: str = ""
     ALERT_EMAIL_FROM: str = ""

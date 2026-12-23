@@ -2,6 +2,12 @@
 import { rememberCompany, chosenCompany } from "@/lib/company-selection";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
+import { CompanyTallySetup } from "@/components/company-tally-setup";
+
+const trackingWarning = "Enable delivery/receipt tracking in this Tally company";
+function otherIssues(message: string) {
+  return message.split("; ").filter(text => text !== trackingWarning).join("; ");
+}
 import { ChevronDown, ChevronRight, FileText, List } from "lucide-react";
 import { Topbar } from "@/components/layout/topbar";
 import { api, getClients, uploadDocument, type Client } from "@/lib/api";
@@ -9,7 +15,7 @@ import { getAuthUser } from "@/lib/auth";
 import styles from './review.module.css';
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
-type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;confidence:number|null;
+type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;source_checks?:string[];confidence:number|null;
   prepared_at:string|null;filing_month:string;issues:{message:string;purchase_documents?:string[]}[];latest_job?:{message?:string;state:string;attempts:number};
   voucher:null|{id:string;type:string;status:string;party:string;date:string;amount:string;vat:string;currency:string;
     reference:string;original_invoice?:string;narration:string;entries:Entry[];stock_items:Record<string,unknown>[];
@@ -129,7 +135,10 @@ export default function AccountingReviewPage(){
     await api.post(`/api/v1/accounting-review/${client}/rebuild/${id}`,{});
     setMessage("Preparing a fresh draft from the source. The previous draft is retained for audit.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Could not rebuild the draft");}finally{setBusy(false);}}
+  const [masterClient, setMasterClient] = useState("");
   const visible=queue.items;
+  const trackingCount=visible.filter(row => row.issues.some(i => i.message.includes(trackingWarning))
+    || row.latest_job?.message?.includes(trackingWarning)).length;
   const monthGroups=Object.entries(visible.reduce<Record<string,Item[]>>((groups,row)=>{
     const month=row.state==="supporting_document"&&(!row.filing_month||row.filing_month==="undated")
       ?"supporting-evidence":row.filing_month||row.voucher?.date?.slice(0,7)||"undated";
@@ -139,15 +148,22 @@ export default function AccountingReviewPage(){
   return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
     <main className={styles.page}>
       <div className={styles.toolbar}>
-        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setSelected({});setAttested(false);setClient(rememberCompany(e.target.value));setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className={styles.companyField}>Company <select aria-label="Company" value={client} disabled={busy} style={button} onChange={e=>{setSelected({});setAttested(false);setMasterClient("");setClient(rememberCompany(e.target.value));setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
         <button style={primary} disabled={!client||busy} onClick={()=>input.current?.click()}>Upload a batch</button>
-        <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && <Link style={button} href={`/clients/${client}?tab=tally`}>Review Tally masters</Link>}
+        <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && canApprove && <button style={button} disabled={busy} aria-expanded={masterClient===client}
+          onClick={()=>setMasterClient(masterClient===client ? "" : client)}>{masterClient===client ? "Close master review" : "Review Tally masters"}</button>}
         <p className={styles.uploadHint}>PDF, JPEG, PNG or WebP · up to 25 MB per file. You can upload invoices and supporting notes in any order.</p>
       </div>
       {message&&<p role="status" style={{padding:12,background:"#ecfdf5",borderRadius:8}}>{message}</p>}
       {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#991b1b",whiteSpace:"pre-wrap",borderRadius:8}}>{error}</p>}
       {client&&<>
+      {trackingCount>0 && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
+        <strong>{trackingWarning}</strong>
+        <p>{trackingCount} documents on this page need tracking. Activate Receipt Note and Delivery Note in Tally, then refresh checks.</p>
+        <Link className="underline" href={`/clients/${client}?tab=tally`}>Open company settings</Link>
+      </div>}
+      {canApprove && masterClient===client && <CompanyTallySetup key={client} clientId={client} mastersOnly />}
       <section aria-label="Document queue" className={styles.queue}>
         <header className={styles.queueHeader}><h2><List size={19} aria-hidden /> Review queue</h2></header>
         <div className={styles.queueBody}>
@@ -187,8 +203,8 @@ export default function AccountingReviewPage(){
                 {expanded&&rows.map(row=>{
                   const evidenceOnly=row.state==="supporting_document"&&!row.voucher;
                   const issues=row.issues.filter(issue=>!evidenceOnly||issue.message!==evidenceNotice);
-                  const jobMessage=row.latest_job?.message;
-                  const showJobMessage=jobMessage&&!row.issues.some(issue=>issue.message===jobMessage)&&(!evidenceOnly||jobMessage!==evidenceNotice);
+                  const jobMessage=otherIssues(row.latest_job?.message || "");
+                  const showJobMessage=jobMessage&&!row.issues.some(issue=>otherIssues(issue.message)===jobMessage)&&(!evidenceOnly||jobMessage!==evidenceNotice);
                   return <li key={row.document_id} className={styles.documentRow} data-active={active===row.document_id}>
                     <div className={styles.rowMain}>
                       {canApprove&&row.voucher&&<input aria-label={`Select reviewed ${row.file_name}`} type="checkbox"
@@ -223,7 +239,7 @@ export default function AccountingReviewPage(){
                       </button>
                     </div>
                     {(issues.length>0||showJobMessage)&&<div className={styles.rowNotes}>
-                      {issues.map((issue,index)=><p key={index}>{issue.message}</p>)}
+                      {issues.map((issue,index)=>otherIssues(issue.message) && <p key={index}>{otherIssues(issue.message)}</p>)}
                       {showJobMessage&&<p className={styles.jobMessage}>{jobMessage}</p>}
                     </div>}
                   </li>;
@@ -248,6 +264,11 @@ export default function AccountingReviewPage(){
       </section>
         <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" className={styles.panel}>
           {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 className={styles.detailTitle}>{item.file_name}</h2>
+            {!!item.source_checks?.length&&item.state==="needs_attention"&&<div style={{padding:12,background:"#fff8e9",color:"#814007",borderRadius:8,maxHeight:200,overflow:"auto"}}>
+              <strong>Source checks</strong>
+              {item.source_checks.map((issue,i)=><p key={i}>{issue.replaceAll("_"," ")}</p>)}
+              <p>Open source fields for all checks and page evidence.</p>
+            </div>}
             <div className={styles.detailLinks}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
             {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{reviewable(item)&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}
             <div className={styles.comparison}><div>

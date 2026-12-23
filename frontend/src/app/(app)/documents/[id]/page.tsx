@@ -34,7 +34,10 @@ interface JournalEntry {
   notes?: string | null;
 }
 
+import FieldChecks, {type Report} from "./FieldChecks";
+
 interface ExtractedData {
+  intelligence?: Report;
   verified_declared_side?: string;
   invoice_direction_review?: string;
   document_type?: string;
@@ -83,6 +86,7 @@ interface DocumentDetail {
   uploaded?: string;
   extracted_data?: ExtractedData;
   file_url?: string;
+  learning_allowed?: boolean;
 }
 
 interface VoucherCreated {
@@ -891,6 +895,7 @@ function DocumentDetailPage() {
           <p role="status">The company TRN identifies this as {extracted.verified_declared_side === "supplier_invoice" ? "a supplier invoice" : "our sales invoice"}. Click Save to confirm the suggested selection before creating a voucher.</p>
         )}
         {extracted?.invoice_direction_review && <p role="alert">Invoice direction needs review: {extracted.invoice_direction_review}</p>}
+        {extracted?.intelligence && <FieldChecks key={doc.id} id={doc.id} report={extracted.intelligence} url={doc.file_url} allowed={doc.learning_allowed} />}
         {/* Extracted fields */}
         {extracted && (
           <Section title="Extracted Data">

@@ -385,6 +385,14 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         with patch('app.api.v1.documents._upload_to_s3'):
             uploaded=await upload_document(BackgroundTasks(),self.client.id,
                 UploadFile(filename='service.pdf',file=io.BytesIO(b'%PDF-service-invoice')),None,self.db,self.user)
+        import tempfile
+        import fitz
+        source += "\nSUP-1 2026-05-20 AED\nCourier service 1 100 100\nVAT 5 Total 105"
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as handle:
+            path = handle.name
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((40, 40), source)
+            pdf.save(path)
         async def choose_expense(db,client,data): return {**data,'default_expense_ledger':'Courier Charges'}
         async def discover():
             from xml.etree import ElementTree as ET
@@ -402,9 +410,8 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
                 await jobs.finish(task, result["state"], result)
         with patch.object(jobs,'AsyncSessionLocal',self.factory),patch(
             'app.api.v1.documents.AsyncSessionLocal',self.factory),patch(
-            'app.api.v1.documents._download_from_s3_to_temp',return_value='nonexistent-isolated-source.pdf'),patch(
+            'app.api.v1.documents._download_from_s3_to_temp',return_value=path),patch(
             'app.api.v1.documents.extract_document',return_value=extracted),patch(
-            'app.api.v1.documents.extract_text',return_value=source),patch(
             'app.services.expense_selection.select_service_expense',new=choose_expense),patch(
             'app.services.company_setup.accounting_issues',new=AsyncMock(return_value=[])):
             extract_job=await jobs.claim_job(); self.assertEqual(extract_job.action,'extract')
@@ -427,6 +434,14 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             self.session.expire_all()
             queue=await review_queue(self.client.id,0,50,self.db,self.user)
             row=queue['items'][0]
+            self.assertEqual(row['state'],'needs_attention')
+            self.assertIn('field review', row['issues'][0]['message'])
+            await confirm_source_review(self.client.id,uploaded['id'],
+                SourceReview(reviewed=True,fingerprint=source_fingerprint(fresh_source)),self.db,self.user)
+            check=await jobs.claim_job()
+            outcome=await jobs.execute_job(check); await jobs.finish(check,outcome['state'],outcome)
+            self.session.expire_all()
+            row=(await review_queue(self.client.id,0,50,self.db,self.user))['items'][0]
             self.assertEqual(row['state'],'ready_for_review',row['issues'])
             self.assertNotEqual(row['voucher']['id'],prior_id)
             self.assertEqual(self.session.get(Voucher,prior_id).status,'rejected')
@@ -505,6 +520,26 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first['total'],55); self.assertEqual(len(first['items']),10)
         self.assertEqual(len(last['items']),5); self.assertEqual(first['counts']['all'],56)
         self.assertEqual(ready['total'],1); self.assertEqual(ready['items'][0]['document_id'],'source')
+
+    async def test_memory_requires_scoped_verified_approval_and_respects_exclusion(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        from app.services.document_memory import history
+        from app.api.v1.documents import set_learning, LearningPreference
+        query=SimpleNamespace(id='new',tenant_id=self.doc.tenant_id,client_id=self.doc.client_id)
+        self.assertFalse(await history(self.db,query))
+        self.v.status="posted_to_tally"
+        self.v.approved_at=self.v.tally_verified_at=datetime.utcnow()
+        await self.db.commit()
+        self.assertEqual(len(await history(self.db,query)),1)
+        for allowed in [False,True]:
+            await set_learning(self.doc.id,LearningPreference(allowed=allowed),self.db,self.user)
+            self.assertEqual(bool(await history(self.db,query)),allowed)
+        query.client_id="other"
+        self.assertFalse(await history(self.db,query))
+        query.client_id=self.doc.client_id
+        query.tenant_id="other"
+        self.assertFalse(await history(self.db,query))
 
     async def test_low_confidence_review_is_bound_to_current_source(self):
         self.doc.confidence_score=.7; self.session.commit()

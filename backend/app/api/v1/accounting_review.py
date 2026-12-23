@@ -132,6 +132,7 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         items.append({'document_id':doc.id,'file_name':doc.file_name,'document_type':doc.document_type,
             'filing_month':str(v.voucher_date)[:7] if v else str((doc.extracted_data or {}).get('invoice_date') or (doc.extracted_data or {}).get('document_date') or '')[:7] or 'undated',
             'source_fingerprint':source_fingerprint(doc),'confidence':doc.confidence_score,
+            'source_checks':((doc.extracted_data or {}).get('intelligence') or {}).get('issues',[])[:20],
             'state':state,'issues':issues,'fingerprint':review.fingerprint if review and state in REVIEWABLE else None,
             'reviewed':bool(review and state in REVIEWABLE and review.reviewed_fingerprint==fingerprint),
             'prepared_at':review.updated_at.isoformat() if review else None,

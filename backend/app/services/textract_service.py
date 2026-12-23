@@ -12,6 +12,13 @@ textract_client = boto3.client(
 )
 
 
+def locations(lines):
+    return [dict(page=b.get("Page", 1), text=b.get("Text", "")[:500],
+                 confidence=b.get("Confidence", 0), box=[
+                 round(b.get("Geometry", {}).get("BoundingBox", {}).get(k, 0), 4)
+                 for k in ("Left", "Top", "Width", "Height")]) for b in lines[:12000]]
+
+
 def extract_text_from_s3(s3_key: str, webp_path: str | None = None) -> dict:
     if webp_path:
         from PIL import Image
@@ -24,7 +31,7 @@ def extract_text_from_s3(s3_key: str, webp_path: str | None = None) -> dict:
             raise ValueError('Upload this scan as a searchable PDF or a smaller PNG for source OCR')
         result=textract_client.detect_document_text(Document={'Bytes':content})
         lines=[block for block in result.get('Blocks',[]) if block.get('BlockType')=='LINE']
-        return {'raw_text':'\n'.join(line.get('Text','') for line in lines),'forms':{},
+        return {'raw_text':'\n'.join(line.get('Text','') for line in lines),'forms':{},'locations':locations(lines),
             'avg_confidence':sum(line.get('Confidence',0) for line in lines)/len(lines) if lines else 0,
             'coverage':{'complete':True,'total_pages':1}}
     # Start async job (supports multi-page PDFs)
@@ -102,6 +109,7 @@ def extract_text_from_s3(s3_key: str, webp_path: str | None = None) -> dict:
     return {
         "raw_text": "\n".join(raw_text),
         "forms": forms,
+        "locations": locations([b for b in blocks if b["BlockType"]=="LINE"]),
         "avg_confidence": round(avg_confidence, 2),
         'coverage':{'complete':True,'total_pages':result.get('DocumentMetadata',{}).get('Pages')},
     }

@@ -18,3 +18,4 @@ psycopg2-binary==2.9.9
 pymupdf==1.26.7
 reportlab>=4.0.0
 google-auth[requests]>=2.40,<3
+Pillow==12.3.0

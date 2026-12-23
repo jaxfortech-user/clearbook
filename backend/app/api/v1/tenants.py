@@ -20,6 +20,20 @@ from app.models.client import Client
 router = APIRouter()
 
 
+@router.get("/intelligence")
+async def intelligence_metrics(month: str, offset: int = 0, db: AsyncSession = Depends(get_db),
+                               _: User = Depends(require_super_admin)):
+    from datetime import datetime
+    from app.services.intelligence_metrics import report
+    try:
+        start = datetime.strptime(month, "%Y-%m")
+        if start.year >= 9999 or offset < 0:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Select a valid reporting month and page")
+    return await report(db, start, offset)
+
+
 class TenantCreate(BaseModel):
     name: str
     contact_email: Optional[str] = None

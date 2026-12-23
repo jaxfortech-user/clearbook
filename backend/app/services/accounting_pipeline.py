@@ -49,7 +49,10 @@ async def verify_source_quality(db,doc):
     if data.get('trn_review'): raise HTTPException(422,'Review the supporting document TRN before using its evidence')
     score=float(doc.confidence_score or 0)
     if score>1: score=score/100 if score<=100 else 0
-    if score<.85:
+    intelligence = data.get("intelligence") or {}
+    if intelligence.get("blocked"):
+        raise HTTPException(422, "Check multiple invoice references and split separate invoices before posting.")
+    if score<.85 or intelligence.get("issues"):
         reviewed=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id,
             AccountingReview.tenant_id==doc.tenant_id))).scalar_one_or_none()
         if not reviewed or reviewed.confirmed_source_hash!=source_fingerprint(doc):
@@ -425,7 +428,13 @@ async def prepare_document(db,doc,user):
         if not (data.get('document_date') or data.get('invoice_date')):
             raise HTTPException(422,'Review the missing document date before preparing the entry')
         await db.flush()
-        await create_voucher_from_document(doc.id,db,user)
+        try:
+            await create_voucher_from_document(doc.id,db,user)
+        except HTTPException as exc:
+            # Preserve the exact normalized source and side that the reviewer will sign.
+            if exc.status_code == 422 and str(exc.detail).startswith("The extracted document needs a field review"):
+                return await set_review(db, doc, "needs_attention", [{"message": exc.detail}])
+            raise
         v=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,Voucher.tenant_id==doc.tenant_id,
             Voucher.status.notin_(['rejected','cancelled_in_tally'])))).scalar_one()
     if v.status=='draft' and not v.tally_linked_posting:

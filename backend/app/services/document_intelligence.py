@@ -1,0 +1,265 @@
+"""Source-backed field checks. Scores express evidence strength, not probabilities."""
+import hashlib
+import re
+import unicodedata
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+from pathlib import Path
+from pydantic import BaseModel, Field, ConfigDict
+
+
+class ExtractedDocument(BaseModel):
+    """Stable shared fields alongside document-specific logistics and banking extensions."""
+    model_config = ConfigDict(extra="allow", coerce_numbers_to_str=True)
+    document_type: str | None = None
+    document_number: str | None = None
+    document_date: str | None = None
+    vendor_name: str | None = None
+    buyer_name: str | None = None
+    vendor_trn: str | None = None
+    buyer_trn: str | None = None
+    buyer_gstin: str | None = None
+    vendor_gstin: str | None = None
+    currency: str | None = None
+    line_items: list[dict] | None = None
+    is_handwritten: bool | None = None
+    mixed_writing: bool | None = None
+    multiple_invoices: bool | None = None
+    language: str | None = None
+    uncertain_fields: list[str] | None = None
+
+
+class Evidence(BaseModel):
+    page: int
+    text: str
+    box: list[float] = Field(default_factory=list)
+    confidence: float = 100
+
+
+class FieldCheck(BaseModel):
+    field: str
+    value: str = ""
+    strength: int
+    evidence: Evidence | None = None
+    reason: str = ""
+    corrected: bool = False
+
+
+class Assessment(BaseModel):
+    version: int = 1
+    kind: str
+    profile: dict
+    fields: list[FieldCheck]
+    issues: list[str]
+    blocked: bool
+    memory: dict = Field(default_factory=dict)
+
+
+def normal(value):
+    text = unicodedata.normalize("NFKC", str(value)).casefold()
+    text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
+    return " ".join(text.translate(str.maketrans({"\u066b": ".", "\u066c": ",", "\u200f": "", "\u200e": ""})).split())
+
+
+def enhance(path):
+    from PIL import Image, ImageOps, ImageStat
+    with Image.open(path) as original:
+        if original.width * original.height > 24000000 or getattr(original,"n_frames",1) != 1:
+            raise ValueError("Submit one still image under 24 megapixels or a PDF")
+        original.thumbnail((2800, 2800))
+        image = ImageOps.exif_transpose(original).convert("RGB")
+        if "A" in original.getbands() or "transparency" in original.info:
+            rgba = ImageOps.exif_transpose(original).convert("RGBA")
+            image.paste("white", (0, 0, *image.size), ImageOps.invert(rgba.getchannel("A")))
+        spread = ImageStat.Stat(image.convert("L")).stddev[0]
+        out = BytesIO()
+        image = ImageOps.autocontrast(image, preserve_tone=True)
+        # Estimate slight page skew from horizontal text projections on a thumbnail.
+        # Preserve the entire frame and leave ambiguous or blank images alone.
+        angle = 0
+        if spread >= 12:
+            sample = image.convert("L")
+            sample.thumbnail((500,500))
+            def projection(degrees):
+                strip = sample.rotate(degrees, fillcolor=255).resize((1,sample.height), Image.Resampling.BOX)
+                return ImageStat.Stat(strip).var[0]
+            angles = {a:projection(a) for a in range(-4,5)}
+            best = max(angles, key=angles.get)
+            if best and angles[best] > angles[0]*1.35:
+                angle = best
+                image = image.rotate(angle, Image.Resampling.BICUBIC, expand=True, fillcolor="white")
+        image.save(out, format="PNG")
+        return out.getvalue(), {"size": list(image.size), "deskew_degrees": angle, "low_contrast": spread < 12,
+                                "low_resolution": max(image.size) < 600}
+
+
+def inspect_source(path):
+    if Path(path).suffix.lower() != ".pdf":
+        return {"format": "image", "pages": 1}, []
+    import pymupdf as fitz
+    rows, readable, shape = [], 0, []
+    with fitz.open(path) as pdf:
+        if len(pdf) > 80:
+            raise ValueError("Split documents over 80 pages")
+        images = False
+        for n, page in enumerate(pdf, 1):
+            images |= bool(page.get_images())
+            groups = {}
+            for x, y, r, b, word, block, line, *_ in page.get_text("words"):
+                groups.setdefault((block, line), []).append((x, y, r, b, word))
+            readable += int(sum(len(g) for g in groups.values()) >= 6)
+            for words in groups.values():
+                rect = fitz.Rect(min(w[0] for w in words), min(w[1] for w in words),
+                                 max(w[2] for w in words), max(w[3] for w in words)) * page.rotation_matrix
+                box = [round(v, 4) for v in (rect.x0/page.rect.width, rect.y0/page.rect.height,
+                                           rect.width/page.rect.width, rect.height/page.rect.height)]
+                text = " ".join(w[4] for w in words)
+                shape.append((n, round(box[0], 2), round(box[1], 2), re.sub(r"\d+", "#", normal(text))))
+                rows.append(dict(page=n, box=box, text=text[:500]))
+                if len(rows) > 12000:
+                    raise ValueError("Too many text lines for safe verification")
+        return dict(format="digital" if readable == len(pdf) else "mixed" if readable else "scan",
+                    pages=len(pdf), images=images,
+                    layout=hashlib.sha256(repr(shape).encode()).hexdigest()), rows
+
+
+def number(v):
+    try:
+        d = Decimal(normal(v))
+        if d.is_finite() and abs(d) < Decimal("1e16") and d.as_tuple().exponent >= -10:
+            return d
+    except (InvalidOperation, ValueError):
+        pass
+    return None
+
+
+def assess(data, profile, rows, memory=None):
+    kind = data.get("document_type") or "other"
+    invoice = kind in ("purchase_invoice", "sales_invoice", "credit_note", "debit_note")
+    text = data.get("source_text") or ""
+    profile = {**profile, "scripts": [name for name, pat in (
+        ("Latin", "[a-zA-Z]"), ("Arabic", "[\u0600-\u06ff]"), ("Devanagari", "[\u0900-\u097f]"))
+        if re.search(pat, text)], "language": str(data.get("language") or "unknown")[:60],
+        "writing": "mixed" if data.get("mixed_writing") else "handwriting" if data.get("is_handwritten") else "print"}
+    checks, issues = [], []
+    if not rows:
+        rows = [dict(page=0, text=line[:500]) for line in text.splitlines()[:12000]]
+    indexed = [(normal(row["text"]), row) for row in rows]
+    words = {}
+    for line, row in indexed:
+        for token in set(line.split()):
+            words.setdefault(token, []).append((line,row))
+    amounts = {}
+    for line, row in indexed:
+        for match in re.finditer(r"(?<![\w.,+-])[-+]?\d+(?:,\d{2,3})*(?:\.\d+)?(?!\w|[.,]\d)", line):
+            value = number(match.group().replace(",", ""))
+            if value is not None:
+                amounts.setdefault(value, row)
+    corrected = set(data.get("corrected_fields") or [])
+    uncertain = {str(k) for k in (data.get("uncertain_fields") or [])}
+    scores = data.get("confidence_scores")
+    if isinstance(scores, dict):
+        for field, raw in scores.items():
+            score = number(raw)
+            if data.get(field) is not None and (score is None or (score/100 if score>1 else score) < Decimal(".85")):
+                uncertain.add(field)
+    if profile.get("low_contrast") or profile.get("low_resolution"):
+        issues.append("Poor image quality. Compare the original or request a clearer scan.")
+    if profile["writing"] != "print":
+        issues.append("Check handwritten entries against the original.")
+    if profile.get("format") == "mixed":
+        issues.append("Check both printed and scanned pages.")
+    refs = set(re.findall(r"(?im)^\s*(?:tax\s+)?invoice\s*(?:no\.?|number|#)\s*[:#-]?\s*([\w/-]*\d[\w/-]*)", normal(text) if "\n" not in text else "\n".join(normal(t) for t in text.splitlines())))
+    blocked = bool(data.get("multiple_invoices")) or (invoice and len(refs) > 1)
+    if blocked:
+        issues.append("Multiple invoice references detected. Check and split separate invoices before posting.")
+    def check(field, value, numeric=False, reason=""):
+        found = None
+        if value is not None and str(value).strip():
+            key = normal(value)
+            forms = [key]
+            if field == "document_date":
+                try:
+                    dt = date.fromisoformat(key)
+                    forms += [dt.strftime(f) for f in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d %b %Y", "%d %B %Y")]
+                except ValueError:
+                    reason = "Invalid date"
+            if numeric:
+                found = amounts.get(number(value))
+            elif len(key) <= 256:
+                pattern = re.compile(r"(?<!\w)(?:"+"|".join(re.escape(x.casefold()) for x in forms)+r")(?!\w)")
+                candidates = indexed
+                if len(forms)==1 and len(key.split())>=3:
+                    candidates = words.get(key.split()[1], [])
+                found = next((row for line, row in candidates if pattern.search(line)), None)
+            if field.endswith("_trn") and not re.fullmatch(r"\d{15}", key):
+                reason = "Check tax number"
+            if field.endswith("_gstin") and not re.fullmatch(r"\d{2}[a-z]{5}\d{4}[a-z][a-z0-9]z[a-z0-9]", key):
+                reason = "Check GSTIN"
+            if field == "currency" and not re.fullmatch("[a-z]{3}", key):
+                reason = "Check currency"
+            if not found:
+                reason = reason or "No exact source match"
+        else:
+            reason = "Missing value"
+        if field in uncertain or (found and found.get("confidence", 100) < 85):
+            reason = reason or "Unclear reading"
+        if reason:
+            issues.append(f"{field}: {reason}")
+        checks.append(FieldCheck(field=field, value=str(value if value is not None else "")[:256], evidence=found, strength=0 if not found else
+            min(60 if reason else 100, int(found.get("confidence", 100))),
+            reason=reason, corrected=field in corrected or field.replace("document_", "invoice_") in corrected))
+    for field in ("document_number", "document_date", "vendor_name", "buyer_name", "vendor_trn",
+                  "buyer_trn", "vendor_gstin", "buyer_gstin", "currency", "subtotal", "discount_amount",
+                  "vat_amount", "gst_amount", "cgst_amount", "sgst_amount", "igst_amount", "total_amount"):
+        value = data.get(field)
+        if not value and field.startswith("document_"):
+            value = data.get(field.replace("document_", "invoice_"))
+        if value is not None or (invoice and field in ("document_number", "document_date", "currency", "total_amount", "buyer_name" if kind == "sales_invoice" else "vendor_name")):
+            check(field, value, field.endswith("_amount") or field == "subtotal")
+    lines = data.get("line_items") or []
+    if not isinstance(lines, list) or len(lines) > 300:
+        issues.append("Check the complete item table.")
+        lines = lines[:300] if isinstance(lines, list) else []
+    total, net, tax, gst, discount = [number(data.get(k)) for k in ("total_amount", "subtotal", "vat_amount", "gst_amount", "discount_amount")]
+    parts = [number(data.get(k)) for k in ("cgst_amount", "sgst_amount", "igst_amount")]
+    if any(v is not None for v in parts):
+        components = sum(v or 0 for v in parts)
+        if gst is None:
+            gst = components
+        elif abs(gst-components) > Decimal(".01"):
+            issues.append("GST components do not reconcile to the stated tax.")
+        if parts[2] and (parts[0] or parts[1]):
+            issues.append("Check mixed integrated and local GST amounts.")
+    if invoice and net is not None and total is not None:
+        if abs(net + (tax or 0) + (gst or 0) - (discount or 0) - total) > Decimal(".01"):
+            issues.append("Subtotal, discount and tax do not reconcile to total.")
+        rate = number(data.get("vat_rate"))
+        if tax is not None and rate is not None and abs((net-(discount or 0))*rate/100-tax) > Decimal(".01"):
+            issues.append("Check taxable base and VAT rate.")
+    sums = []
+    for i, item in enumerate(lines):
+        if not isinstance(item, dict):
+            issues.append("Invalid table row")
+            continue
+        q, price, amount, disc = [number(item.get(k)) for k in ("quantity", "unit_price", "amount", "discount_amount")]
+        if amount is not None:
+            sums.append(amount)
+        if None not in (q, price, amount) and abs(q*price-(disc or 0)-amount) > Decimal(".01"):
+            issues.append(f"Line {i+1}: quantity, price and discount do not reconcile.")
+        for k in ("description", "quantity", "unit_price", "discount_amount", "amount"):
+            if item.get(k) is not None:
+                check(f"line_items.{i}.{k}", item[k], k != "description")
+    if invoice and lines and net is not None and (len(sums)!=len(lines) or abs(sum(sums)-net)>Decimal(".01")):
+        issues.append("Check line totals against subtotal.")
+    if invoice and data.get("invoice_subtype")=="item_invoice" and (not lines or any(
+            not isinstance(row,dict) or any(row.get(k) in (None,"") for k in ("quantity","unit_price","description","amount"))
+            for row in lines)):
+        issues.append("Missing inventory lines, descriptions, quantities or prices.")
+    if invoice and data.get("vendor_trn") and normal(data["vendor_trn"])==normal(data.get("buyer_trn")):
+        issues.append("Supplier and buyer have the same tax number.")
+    for k in sorted(uncertain - {c.field for c in checks}):
+        issues.append(f"Check unclear field {k[:100]}")
+    return Assessment(kind=kind, profile=profile, fields=checks, issues=issues,
+                      blocked=blocked, memory=memory or {}).model_dump()

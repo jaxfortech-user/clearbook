@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { BookOpen, Briefcase, Building2, CheckCircle, LogOut, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createTenant, getTenants, updateTenant, type CreateTenantPayload, type TenantSummary } from "@/lib/api";
+import Intelligence from "./Intelligence";
 import { clearToken, getAuthUser } from "@/lib/auth";
 import styles from "./tenants.module.css";
 
@@ -129,6 +130,7 @@ export default function TenantsPage() {
         {success && <p className={styles.success} role="status">{success}</p>}
         {error && <p className={styles.error} role="alert">{error}</p>}
 
+        <Intelligence />
         <dl className={styles.summary} aria-label="Firm overview" aria-busy={loading}>
           {summary.map(({ label, value, icon: Icon }) => (
             <div key={label} className={styles.metric}>

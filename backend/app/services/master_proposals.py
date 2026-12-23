@@ -225,7 +225,14 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 coverage and (not coverage.get("complete") or coverage.get("processed_pages") != coverage.get("total_pages"))):
             warnings.append(f"{doc.file_name} · Resolve extraction exceptions in Accounting Review.")
             continue
+        checks = data.get("intelligence") or {}
+        if checks.get("blocked"):
+            warnings.append(f"{doc.file_name} - Check multiple invoices before generating masters.")
+            continue
         score = quality(doc)
+        if checks.get("issues"):
+            score = min(score, 60)
+            warnings.append(f"{doc.file_name} - Review source field checks before approving masters.")
         if score < AUTO_SCORE:
             warnings.append(f"{doc.file_name} · Low extraction confidence ({score}/100). Check the source.")
         statement = doc.document_type == "bank_statement" or data.get("document_type") == "bank_statement"
