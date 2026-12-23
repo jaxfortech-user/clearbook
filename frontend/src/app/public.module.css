@@ -28,6 +28,12 @@
 .input input {flex:1;min-width:0;color:#192952;outline:none;padding:12px 0}
 .input button {cursor:pointer;padding:8px;margin-right:-8px}
 .card form > button {margin-top:6px;width:100%;height:48px;font-size:15px}
+.googleSignIn {display:flex;justify-content:center;margin-top:4px}
+.trialInvite {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:0 7px;margin-top:12px;padding-top:15px;border-top:1px solid #e3e8f2;font-size:14px;color:#53637d;text-align:center}
+form + .trialInvite {margin-top:24px}
+.trialInvite a {display:inline-flex;align-items:center;gap:5px;min-height:36px;font-weight:650;color:#2f52c4;border-radius:4px}
+.trialInvite a:hover {color:#203eac;text-decoration:underline;text-underline-offset:3px}
+.trialInvite a:focus-visible {outline:3px solid #3154c8;outline-offset:3px}
 .note {margin-top:23px;color:#536989;justify-content:center;font-size:12px;text-align:center}
 .pitch,.features,.pricing {max-width:1260px;margin:auto;padding:clamp(40px,6vw,90px) 5%;display:grid;align-items:center;gap:5%}
 .pitch {grid-template-columns:0.9fr 1.2fr}

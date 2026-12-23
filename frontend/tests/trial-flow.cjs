@@ -32,7 +32,16 @@ const path=require('node:path');
   let googleSignup,emailSignup;
   await page.route("**/*",async route=>{
     const address=new URL(route.request().url());
-    if(address.hostname==="accounts.google.com")return route.fulfill({contentType:"application/javascript",body:"window.google={accounts:{id:{initialize:o=>window.googleCallback=o.callback,renderButton:()=>{}}}}"});
+    if(address.hostname==="accounts.google.com")return route.fulfill({contentType:"application/javascript",body:`
+      window.google={accounts:{id:{
+        initialize:o=>window.googleCallback=o.callback,
+        renderButton:host=>{
+          if(location.pathname!=="/login")return;
+          host.textContent="Continue with Google";
+          host.style.cssText="width:200px;line-height:40px;text-align:center;border:1px solid #dadce0;border-radius:4px";
+        }
+      }}}
+    `});
     if(address.hostname==="challenges.cloudflare.com")return route.fulfill({contentType:"application/javascript",body:"window.turnstile={render:(host,o)=>{window.challenge=o;return 'id'},remove:()=>{}}"});
     if(address.pathname.startsWith("/api/v1/")){
       const endpoint=address.pathname.slice(8);
@@ -53,7 +62,23 @@ const path=require('node:path');
     if(address.hostname==="127.0.0.1")return route.continue();
     return route.abort();
   });
-  await page.goto("http://127.0.0.1:3116/signup");
+  await page.goto("http://127.0.0.1:3116/login");
+  const invite=page.getByRole("link",{name:"Start a 7-day free trial"});
+  await invite.waitFor();
+  assert.equal(await invite.getAttribute("href"),"/signup");
+  if(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID)await page.getByText("Continue with Google").waitFor();
+  for(const width of [320,390,768,1366]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Login overflow "+width);
+    if([390,1366].includes(width))await page.locator('section[aria-labelledby="access-title"]').screenshot({path:"test-results/login-"+width+".png"});
+  }
+  await invite.click();
+  await page.waitForURL("**/signup");
+  await page.goto("http://127.0.0.1:3116/login");
+  await page.getByRole("button",{name:"Request access"}).click();
+  await page.getByText("Open email draft").waitFor();
+  await invite.click();
+  await page.waitForURL("**/signup");
   if(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID){
     await page.waitForFunction(()=>window.googleCallback && window.challenge);
     await page.evaluate(()=>{

@@ -4,9 +4,10 @@ import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Mail, LockKeyhole, ShieldCheck } from "lucide-react";
 import Image from "next/image";
+import Link from "next/link";
 import skyline from "../skyline.png";
 import { PolicyLinks } from "@/app/policy-links";
-import { PublicHeader } from "../public-header";
+import { PublicHeader, trials } from "../public-header";
 import styles from "../public.module.css";
 import { Button } from "@/components/ui/button";
 import { GoogleIdentity } from "@/components/google-identity";
@@ -102,16 +103,19 @@ function LoginForm() {
               {signup ? "Open email draft" : loading ? "Signing in…" : "Sign in"} <ArrowRight size={18} />
             </Button>
           </form>
-          {!signup && <GoogleIdentity onToken={async token=>{
+          {!signup && process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID && <div className={styles.googleSignIn}><GoogleIdentity onToken={async token=>{
             setLoading(true);
             try{
               const {access_token,...profile}=await api.post<LoginResponse>("/api/v1/auth/google",{token});
               setToken(access_token); setAuthUser(profile); router.push("/dashboard");
             }catch(e){setError(e instanceof Error ? e.message : "Sign-in failed")}
             finally{setLoading(false)}
-          }}/>}
-          {process.env.NEXT_PUBLIC_TRIAL_ENABLED==="true" && <a className="block mt-4 text-blue-700 underline" href="/signup">Start a 7-day trial for a new firm</a>}
-          <div className={styles.note}><ShieldCheck size={16} aria-hidden /> {signup ? "Access requires approval from your firm" : "Secure access for accountants and clients"}</div>
+          }}/></div>}
+          {(signup || !trials) && <div className={styles.note}><ShieldCheck size={16} aria-hidden /> {signup ? "Access requires approval from your firm" : "Secure access for accountants and clients"}</div>}
+          {trials && <div className={styles.trialInvite}>
+            <span>Setting up a firm?</span>
+            <Link href="/signup">Start a 7-day free trial <ArrowRight size={15} aria-hidden /></Link>
+          </div>}
         </section>
       </main>
     <PolicyLinks />
