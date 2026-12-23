@@ -1,6 +1,6 @@
 "use client";
 
-import { chosenCompany } from "@/lib/company-selection";
+import { chosenCompany, rememberCompany } from "@/lib/company-selection";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";

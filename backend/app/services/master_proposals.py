@@ -20,7 +20,7 @@ from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _
 UNITS = ("Pcs", "kg", "L", "m", "Roll", "Pack", "Bag", "Box", "Set", "Ream")
 AUTO_SCORE = 85
 GROUP_HINTS = {
-    "Packaging": r"packing tape|\b(cartons?|mailers?|envelopes?|stretch film|sealing tape|void fill|gift box|fragile labels?|packaging)\b",
+    "Packaging": r"\b(packing tape|cartons?|mailers?|envelopes?|stretch film|sealing tape|void fill|gift box|fragile labels?|packaging)\b",
     "Plumbing": r"\b(pipes?|elbows?|valves?|couplings?|faucets?|plumbing)\b",
     "Stationery": r"\b(copier paper|copy paper|arch files?|document trays?|notebooks?|staplers?|pens?|pencils?|stationery)\b",
     "Electrical": r"\b(circuit breakers?|switches|sockets?|electrical)\b",
