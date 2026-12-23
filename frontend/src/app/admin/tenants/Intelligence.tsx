@@ -29,7 +29,7 @@ function Breakdown({rows, documents=false}:{rows:Row[]; documents?:boolean}) {
 
 export default function Intelligence() {
   const [open,setOpen]=useState(false);
-  const [month,setMonth]=useState(()=>new Date().toISOString().slice(0,7));
+  const [month,setMonth]=useState("");
   const [offset,setOffset]=useState(0);
   const [data,setData]=useState<Report>();
   const [error,setError]=useState(false);
@@ -46,7 +46,12 @@ export default function Intelligence() {
     setError(false);
   }
   const total=data?.total;
-  return <details onToggle={event=>{resetReport();setOpen(event.currentTarget.open)}} style={{padding:20,background:"white",color:"#192847",borderRadius:14,marginBottom:18,minWidth:0}}>
+  return <details onToggle={event=>{
+    const expanded = event.currentTarget.open;
+    if (expanded && !month) setMonth(new Date().toISOString().slice(0,7));
+    resetReport();
+    setOpen(expanded);
+  }} style={{padding:20,background:"white",color:"#192847",borderRadius:14,marginBottom:18,minWidth:0}}>
     <summary style={{fontWeight:700,cursor:"pointer"}}>Document intelligence · Quality and extraction costs</summary>
     <p><label>Reporting month (UTC) <input type="month" value={month} onChange={e=>{setMonth(e.target.value);setOffset(0);resetReport()}}/></label></p>
     {error?<p role="alert">Could not load extraction metrics.</p>:data&&total?
