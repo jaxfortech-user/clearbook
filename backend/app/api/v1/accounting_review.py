@@ -138,6 +138,7 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
             'prepared_at':review.updated_at.isoformat() if review else None,
             'voucher':({'id':v.id,'type':v.voucher_type,'status':v.status,'party':v.party_name,
                 'date':str(v.voucher_date),'amount':str(v.amount),'vat':str(v.tax_amount or 0),'currency':v.currency,
+                'accounting_context':getattr(v,'accounting_context',None),
                 'reference':v.bill_ref,'original_invoice':v.reference_invoice,'narration':v.narration,
                 'entries':v.ledger_entries or [],'stock_items':v.stock_items or [],
                 'delivery_notes':v.delivery_notes or [],'receipt_notes':v.receipt_notes or [],

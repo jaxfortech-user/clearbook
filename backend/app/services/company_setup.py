@@ -191,13 +191,28 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
     stock = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
     gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
     try:
-        nodes = await gateway.collection("LedgerReadiness", "Ledger", ["Name", "Parent"])
+        nodes = await gateway.collection("LedgerReadiness", "Ledger", ["Name", "Parent", "TaxType", "RateOfTaxCalculation"])
         from app.services.linked_tally import txt
         names = {inventory_key(txt(node, "NAME") or node.get("NAME", "")) for node in nodes}
         required = {str(row.get("ledger_name") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
         from app.services.voucher_ledger_setup import ledger_proposals
         proposals = await ledger_proposals(db, client, voucher) if any(inventory_key(name) not in names for name in required) else {}
         for name in sorted(required):
+            import re
+            tax = re.fullmatch(r'(Input|Output) VAT (\d+(?:\.\d+)?)%', name, re.I)
+            reviewed_rates={str(row['rate']) for row in (getattr(voucher,'accounting_context',None) or {}).get('tax_accounts',[]) if row['name']==name}
+            if len(reviewed_rates)>1:
+                issues.append({'code':'tax_master_conflict','message':f"Use separate tax ledgers for distinct rates: '{name}'."})
+            if (tax or reviewed_rates) and inventory_key(name) in names:
+                from decimal import Decimal, InvalidOperation
+                node = next(n for n in nodes if inventory_key(txt(n,'NAME') or n.get('NAME','')) == inventory_key(name))
+                try:
+                    rate = Decimal(txt(node,'RATEOFTAXCALCULATION').rstrip('% ').strip())
+                except InvalidOperation:
+                    rate = None
+                if (txt(node,'PARENT') != 'Duties & Taxes' or txt(node,'TAXTYPE').upper() != 'VAT'
+                        or rate != Decimal(next(iter(reviewed_rates)) if reviewed_rates else tax[2])):
+                    issues.append({'code':'tax_master_conflict','message':f"Review VAT duty type, group and rate for '{name}' in company master setup before posting."})
             if inventory_key(name) not in names:
                 if (voucher.voucher_type or '').lower() in ('sales', 'purchase') and inventory_key(name) == inventory_key(voucher.party_name):
                     # The party-specific check above either reported its review

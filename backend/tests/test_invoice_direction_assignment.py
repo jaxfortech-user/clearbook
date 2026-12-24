@@ -8,6 +8,7 @@ from app.api.v1.documents import assign_client
 
 class InvoiceDirectionAssignmentTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch("app.services.inventory_transformations.require_editable_source",new=AsyncMock()))
         self.user = SimpleNamespace(tenant_id='tenant', role='ca_admin', email='ca@example.test')
         self.client = SimpleNamespace(id='buyer', tenant_id='tenant', trn='100000000000001',
                                       name='Buyer LLC', tally_company='Buyer LLC', parent_client_id=None)

@@ -13,6 +13,7 @@ async def log(
     actor: str | None = None,
     details: dict | None = None,
     tenant_id: str | None = None,
+    created_at: datetime | None = None,
 ):
     entry = AuditLog(
         id=str(uuid.uuid4()),
@@ -23,7 +24,7 @@ async def log(
         actor=actor or "system",
         client_id=client_id,
         details=details or {},
-        created_at=datetime.utcnow(),
+        created_at=created_at if created_at is not None else datetime.utcnow(),
     )
     db.add(entry)
     # Caller is responsible for commit — we don't commit here so we don't

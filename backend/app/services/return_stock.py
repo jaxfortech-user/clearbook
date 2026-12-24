@@ -36,6 +36,16 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
     if len(originals) != 1:
         raise HTTPException(422,'A physical return needs one verified original invoice for this company')
     original = originals[0]
+    prior_returns=(await db.execute(select(Voucher).where(Voucher.tenant_id==doc.tenant_id,
+        Voucher.client_id==doc.client_id,Voucher.document_id!=doc.id,Voucher.voucher_type==voucher_type,
+        func.lower(Voucher.reference_invoice)==str(ref or '').casefold(),
+        func.lower(Voucher.party_name)==str(party or '').strip().casefold(),
+        Voucher.status.in_(['approved','queued_for_tally','posting_to_tally','verification_failed','synced_to_tally','posted_to_tally'])
+    ))).scalars().all()
+    already={}
+    for returned in prior_returns:
+        for line in normalize_stock_items(returned.stock_items,voucher_type):
+            k=item_key(line['name']);already[k]=already.get(k,Decimal(0))+Decimal(str(line['quantity']))
     if item_key(original.party_name) != item_key(party):
         raise HTTPException(422,'The original invoice belongs to a different return party')
     references = set(re.findall(r'\bPhysical\s+return\s+reference\s*[:#]?\s*([A-Z0-9][A-Z0-9/_-]*\d[A-Z0-9/_-]*)',
@@ -45,12 +55,15 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
     number = next(iter(references))
     docs = (await db.execute(select(Document).where(
         Document.tenant_id == doc.tenant_id, Document.client_id == doc.client_id,
-        Document.status.in_(['extracted','needs_review','voucher_created']),
+        Document.status.notin_(['uploaded','processing','failed','archived']),
     ))).scalars().all()
     matches = [row for row in docs if str((row.extracted_data or {}).get('document_number') or
                (row.extracted_data or {}).get('invoice_number') or '').casefold() == number.casefold()]
     if len(matches) != 1:
         raise HTTPException(422,f'Upload one supporting return note {number} before preparing the physical return')
+    from app.services.accounting_pipeline import verify_source_quality
+    if (matches[0].extracted_data or {}).get('intelligence'):
+        await verify_source_quality(db,matches[0])
     note = matches[0].extracted_data or {}
     source = note.get('source_text') or ''
     heading = (r'Supplier(?: goods)? return note' if voucher_type == 'Debit Note'
@@ -87,7 +100,7 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
         used.add(key)
         line,old = lines[0],prior[0]
         if (Decimal(str(line.get('quantity') or 0)) != Decimal(str(row['quantity'])) or
-            Decimal(str(row['quantity'])) > Decimal(str(old['quantity'])) or
+            Decimal(str(row['quantity']))+already.get(key,Decimal(0)) > Decimal(str(old['quantity'])) or
             unit_key(line.get('unit') or line.get('per')) != unit_key(row.get('per') or row.get('unit')) or
             unit_key(old.get('per')) != unit_key(row.get('per') or row.get('unit'))):
             raise HTTPException(422,'Return quantity or unit differs from the supporting note or original invoice')

@@ -127,8 +127,10 @@ def proposal_fingerprint(doc,voucher,client,*,for_posting=False):
     values={key:getattr(voucher,key,None) for key in fields}
     for key in ('amount','tax_amount'):
         values[key]=str(Decimal(str(values[key] or 0)).quantize(Decimal('.01')))
+    values['accounting_context']=getattr(voucher,'accounting_context',None)
     payload={'voucher':values,
              'source':doc.extracted_data,'corrections':doc.corrections,'side':doc.declared_side,
+             'accounting_review':getattr(doc,'accounting_review',None),
              'company':client.id,'guid':(client.tally_setup or {}).get('company_guid'),
              'connection':[client.tally_company,client.connector_id,client.tally_host,client.tally_port,client.trn],
              'mappings':client.tally_inventory_mappings,'period':client.period_locked_until}
@@ -149,6 +151,8 @@ def issue_state(message):
 
 def source_kind(data):
     import re
+    from app.services.bookkeeping_policy import nonfinancial_heading
+    if nonfinancial_heading(data): return 'supporting_file'
     source=data.get('source_text') or ''
     for heading,kind in ((r'Supplier(?: goods)? return note','supplier_return_note'),
                          (r'Customer(?: goods)? return note','customer_return_note')):
@@ -188,9 +192,20 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
         raise HTTPException(422,'Every proposed ledger needs a name and positive amount')
     dr=sum(Decimal(str(e['amount'])) for e in entries if e.get('is_debit'))
     cr=sum(Decimal(str(e['amount'])) for e in entries if not e.get('is_debit'))
-    if not dr.is_finite() or not cr.is_finite() or abs(dr-cr)>Decimal('.005') or abs(dr-Decimal(str(v.amount)))>Decimal('.01'):
+    context=getattr(v,'accounting_context',None)
+    expected_debit=Decimal(str(context['debit_total'])) if context else Decimal(str(v.amount))
+    if not dr.is_finite() or not cr.is_finite() or abs(dr-cr)>Decimal('.005') or abs(dr-expected_debit)>Decimal('.01'):
         raise HTTPException(422,'The proposed entries do not reconcile to the document total')
     data=doc.extracted_data or {}
+    if context:
+        from app.services.extended_accounting import reviewed_terms,prepare_source,same_terms
+        terms=reviewed_terms(doc,client)
+        if not terms or not same_terms(context.get('terms'),terms) or entries!=context.get('expected_entries'):
+            raise HTTPException(409,'The extended accounting proposal changed. Review its source terms again.')
+        data,_=prepare_source(data,terms)
+    from app.services.bookkeeping_policy import review_reason, invoice_amounts
+    source_issue = review_reason(data)
+    if source_issue: raise HTTPException(422, source_issue)
     source_date=data.get('document_date') or data.get('invoice_date')
     if not source_date or str(v.voucher_date)!=str(source_date):
         raise HTTPException(422,'The proposed date must match a reviewed source document date')
@@ -217,8 +232,13 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
         if inventory_key(party)!=inventory_key(v.party_name):
             raise HTTPException(422,'The proposed party differs from the source counterparty. Correct and prepare the source again.')
         details=_trading_details(v); validate_note_direction(details,v.voucher_type)
-        lines=[line for line in data.get('line_items') or [] if isinstance(line,dict)]
-        if lines and all(line.get('amount') is not None and line.get('vat_rate') is not None for line in lines):
+        try:
+            prepared_source = invoice_amounts(data)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        lines=[line for line in prepared_source.get('line_items') or [] if isinstance(line,dict)]
+        self_accounted=context and context.get('tax_treatment') in ('reverse_charge_services','import_goods')
+        if not self_accounted and lines and all(line.get('amount') is not None and line.get('vat_rate') is not None for line in lines):
             rates=[amount_value(line['vat_rate']) for line in lines]
             if any(rate<0 or rate>100 for rate in rates): raise HTTPException(422,'Review an invalid source VAT rate')
             expected_vat=sum((amount_value(line['amount'])*rate/100).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
@@ -228,7 +248,7 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
                 raise HTTPException(422,'Source line VAT rates do not reconcile to the VAT total')
         if Decimal(str(v.tax_amount or 0))<0 or Decimal(str(v.tax_amount or 0))>Decimal(str(v.amount)):
             raise HTTPException(422,'VAT must be between zero and the document total')
-        if data.get('subtotal') is not None and abs(Decimal(str(data['subtotal']))+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount)))>Decimal('.01'):
+        if data.get('subtotal') is not None and abs(Decimal(str(data['subtotal']))-Decimal(str(data.get('discount_amount') or 0))+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount)))>Decimal('.01'):
             raise HTTPException(422,'Net amount plus VAT differs from the invoice total')
         if details.stock_items and sum(s.amount for s in details.stock_items)+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount))>Decimal('.01'):
             raise HTTPException(422,'Stock values plus VAT exceed the invoice total')
@@ -265,6 +285,12 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
                         if v.voucher_type in ('Credit Note','Debit Note') and (item.godown not in catalog['godowns'] or
                             item.batch not in catalog['batches'].get(item.name,[])):
                             raise HTTPException(422,'Review the return warehouse and batch')
+                    if v.voucher_type == 'Sales':
+                        from app.services.linked_tally import verify_direct_stock, LinkedPostingError
+                        try:
+                            await verify_direct_stock(client, v, details, catalog)
+                        except LinkedPostingError as exc:
+                            raise HTTPException(422, str(exc)) from exc
     if live:
         company=await verify_company_identity(client,v.voucher_date)
         from app.services.native_duplicates import find_native_duplicates
@@ -277,6 +303,8 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
     for check in (_check_credit_note_reference,_check_bank_statement_match):
         message=await check(db,v)
         if message: raise HTTPException(422,message)
+    from app.services.bill_ledger import validate_settlement
+    await validate_settlement(db,client,v)
     # Reference duplicates are company + party + voucher kind scoped.
     if v.bill_ref and v.voucher_type in ('Sales','Purchase','Credit Note','Debit Note'):
         other=(await db.execute(select(Voucher.id).where(Voucher.tenant_id==v.tenant_id,
@@ -433,12 +461,21 @@ async def prepare_document(db,doc,user):
     if not doc.client_id or doc.status in ('archived','processing','uploaded','failed'): return
     client=(await db.execute(select(Client).where(Client.id==doc.client_id,Client.tenant_id==doc.tenant_id))).scalar_one_or_none()
     if not client: raise HTTPException(404,'Company not found')
+    if (doc.extracted_data or {}).get('document_type')=='manufacturing_work_order':
+        from app.models.tally_setup_job import TallySetupJob
+        operations=(await db.execute(select(TallySetupJob).where(TallySetupJob.tenant_id==doc.tenant_id,
+            TallySetupJob.client_id==doc.client_id).order_by(TallySetupJob.created_at.desc()))).scalars().all()
+        operation=next((r for r in operations if r.payload.get('kind')=='inventory_transformation'
+            and r.payload.get('document_id')==doc.id and r.state!='cancelled'),None)
+        state='posted' if operation and operation.state=='verified' else 'posting' if operation else 'needs_attention'
+        message='Verified inventory movement; no separate financial voucher.' if state=='posted' else 'Review manufacturing consumption, output and valuation on the source document.' if not operation else 'Inventory approval awaits matching native readback.'
+        return await set_review(db,doc,state,[{'message':message}])
     existing=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,
         Voucher.tenant_id==doc.tenant_id,Voucher.client_id==doc.client_id))).scalars().all()
     active=[v for v in existing if v.status not in ('rejected','cancelled_in_tally')]
     if len(active)>1: raise HTTPException(409,'Multiple active vouchers refer to this source; review duplicate records')
     v=active[0] if active else max(existing,key=lambda v:v.created_at) if existing else None
-    if v and v.status=='rejected' and v.rejection_reason=='Superseded by corrected source' and doc.status=='reviewed': v=None
+    if v and v.status=='rejected' and v.rejection_reason in ('Superseded by corrected source','Superseded by reviewed accounting terms') and doc.status=='reviewed': v=None
     if v and v.status=='draft' and not v.tally_linked_posting:
         current_data=normalize_credit_reference(classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name))
         current_kind=source_kind(current_data)
@@ -456,6 +493,12 @@ async def prepare_document(db,doc,user):
             [] if v.status in POSTED and v.tally_verified_at else [{'message':'Posting needs verification' if v.status in POSTED|{'verification_failed'} else v.status}],v,client)
     if not v:
         data=normalize_credit_reference(classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name))
+        from app.services.document_classification import classify_source_heading
+        data=classify_source_heading(data)
+        from app.services.bookkeeping_policy import source_amounts
+        data=source_amounts(data)
+        from app.services.bookkeeping_policy import settlement_reference
+        data=settlement_reference(data)
         data=normalize_logistics_locations(data)
         data=classify_named_supporting_document(doc.file_name,data)
         from app.services.party_resolution import recheck_tax_evidence
@@ -474,7 +517,7 @@ async def prepare_document(db,doc,user):
             return await set_review(db,doc,'supporting_document',[{'message':'Retained as supporting evidence; it does not post a separate financial voucher.'}])
         if kind=='bank_statement':
             return await set_review(db,doc,'needs_attention',[{'message':'Open Bank Reconciliation to review and match this statement.'}])
-        if kind == 'journal_voucher':
+        if kind == 'journal_voucher' and not data.get('journal_entries'):
             raise HTTPException(422,'Review and create this internal voucher with explicit ledger and debit/credit choices before batch approval')
         side=data.get('verified_declared_side')
         if not side:
@@ -508,18 +551,21 @@ async def prepare_document(db,doc,user):
                 .limit(1))).first()
             if edited:
                 return await _prepare_review(db,doc,v,client,user)
-            from app.services.delivery_allocation import allocate_delivery_notes
+            from app.services.delivery_allocation import allocate_delivery_notes, requires_linked_notes
             # Draft proposals must be refreshable when supporting notes or
             # company item mappings arrive later. The immutable snapshot check
             # belongs to the approved posting path, not draft preparation.
-            notes,ready,reason=await allocate_delivery_notes(db,doc,doc.extracted_data or {},v.stock_items or [],
-                purchase=v.voucher_type=='Purchase',item_aliases=company_item_aliases(client))
-            if not ready: raise HTTPException(422,reason)
-            if v.voucher_type=='Purchase':
-                v.receipt_notes=notes; v.delivery_notes=[]
-            else:
-                v.delivery_notes=notes; v.receipt_notes=[]
-            v.logistics_mode='linked_notes'
+            linked = v.logistics_mode == 'linked_notes' or await requires_linked_notes(db, doc,
+                doc.extracted_data or {}, purchase=v.voucher_type=='Purchase', existing_notes=v.receipt_notes or v.delivery_notes)
+            if linked:
+                notes,ready,reason=await allocate_delivery_notes(db,doc,doc.extracted_data or {},v.stock_items or [],
+                    purchase=v.voucher_type=='Purchase',item_aliases=company_item_aliases(client))
+                if not ready: raise HTTPException(422,reason)
+                if v.voucher_type=='Purchase':
+                    v.receipt_notes=notes; v.delivery_notes=[]
+                else:
+                    v.delivery_notes=notes; v.receipt_notes=[]
+                v.logistics_mode='linked_notes'
         if v.voucher_type in ('Credit Note','Debit Note') and v.invoice_subtype=='item_invoice' and not v.stock_items:
             from app.api.v1.vouchers import restore_return_stock
             await restore_return_stock(v.id,db,user)

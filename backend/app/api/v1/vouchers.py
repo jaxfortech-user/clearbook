@@ -72,6 +72,7 @@ class VoucherEntrySchema(BaseModel):
     is_debit: bool
     vat_amount: Optional[float] = 0.0
     bill_ref: Optional[str] = None
+    bill_type: Literal['New Ref','Agst Ref','Advance','On Account'] | None = None
     line_narration: Optional[str] = None
     amount: float
     notes: Optional[str] = None
@@ -300,7 +301,7 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
     client_query = select(Client).filter(Client.id == v.client_id)
     if tid:
         client_query = client_query.filter(Client.tenant_id == tid)
-    _cl_check = (await db.execute(client_query)).scalar_one_or_none()
+    _cl_check = (await db.execute(client_query.with_for_update())).scalar_one_or_none()
     if _cl_check and _cl_check.period_locked_until and v.voucher_date <= _cl_check.period_locked_until:
         raise HTTPException(400, f"The period up to {_cl_check.period_locked_until} is locked. No new approvals are allowed for that period.")
 
@@ -349,9 +350,22 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
             raise HTTPException(400, f"Entries do not balance: difference {signed:.2f}.")
     if (v.voucher_type or "").lower() in ("sales", "purchase", "credit note", "debit note"):
         debit_total = sum(Decimal(str(e["amount"])) for e in approved if e.get("is_debit"))
-        if abs(debit_total - Decimal(str(v.amount))) > Decimal("0.01"):
+        context=getattr(v,'accounting_context',None)
+        expected=Decimal(str(context['debit_total'])) if context else Decimal(str(v.amount))
+        if context and approved!=context.get('expected_entries'):
+            raise HTTPException(409,'Extended accounting entries changed. Rebuild and review the source terms.')
+        if abs(debit_total - expected) > Decimal("0.01"):
             raise HTTPException(422, "Financial ledger totals must equal the invoice header total")
     v.approved_entries = approved
+    if getattr(v,'accounting_context',None):
+        from app.services.extended_accounting import validate_context,validate_available_application
+        source=await db.get(Document,v.document_id)
+        if source is None:raise HTTPException(409,'A retained source is required for extended accounting')
+        validate_context(source,_cl_check,v)
+        await validate_available_application(db,source,_cl_check,v)
+    if _cl_check is not None:
+        from app.services.bill_ledger import validate_settlement
+        await validate_settlement(db,_cl_check,v)
     v.approved_by = approver
     v.approved_at = datetime.utcnow()
     v.status = "approved"
@@ -1240,7 +1254,7 @@ def _normalize_entries(raw_entries) -> list:
     normalized = []
     for entry in raw_entries:
         if isinstance(entry, dict):
-            normalized.append(entry)
+            normalized.append(dict(entry))
         elif isinstance(entry, str):
             try:
                 parsed = json.loads(entry)
@@ -1268,6 +1282,19 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
                               tally_edu_mode=False, client_obj=None, party_data=None, attempt_id=None, recovery=False) -> dict:
     write_started = False
     try:
+        if getattr(v,'accounting_context',None):
+            from app.core.database import AsyncSessionLocal
+            from app.services.extended_accounting import validate_context,validate_available_application
+            async with AsyncSessionLocal() as context_db:
+                source=await context_db.get(Document,v.document_id)
+                if source is None:raise HTTPException(409,'Extended accounting source is unavailable')
+                validate_context(source,client_obj,v)
+                if not recovery:await validate_available_application(context_db,source,client_obj,v)
+        if not recovery and (v.voucher_type or '').lower() in ('receipt','payment') and client_obj is not None:
+            from app.core.database import AsyncSessionLocal
+            from app.services.bill_ledger import validate_settlement
+            async with AsyncSessionLocal() as settlement_db:
+                await validate_settlement(settlement_db,client_obj,v)
         if (v.voucher_type or "").lower() in ("sales", "purchase"):
             from app.models.party import Party
             from app.core.database import AsyncSessionLocal
@@ -1304,6 +1331,15 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
                     "verification": verification}
 
         stock_items = _normalize_entries(v.stock_items) if getattr(v, "stock_items", None) else []
+        if stock_items and v.voucher_type in ('Credit Note','Debit Note') and not recovery:
+            from app.services.return_stock import prepare_return_stock
+            from app.core.database import AsyncSessionLocal
+            async with AsyncSessionLocal() as return_db:
+                source=await return_db.get(Document,v.document_id)
+                if source is None:raise HTTPException(409,'The original return source is unavailable')
+                fresh=await prepare_return_stock(return_db,source,stock_items,v.voucher_type)
+                if fresh!=normalize_stock_items(stock_items,v.voucher_type):
+                    raise HTTPException(409,'The return allocation changed after approval')
         invoice_subtype = getattr(v, "invoice_subtype", None) or "accounting_invoice"
         voucher_date = v.voucher_date
 
@@ -1319,6 +1355,8 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
             details, _, _ = resolve_inventory_mappings(details, catalog,
                 (client_obj.tally_inventory_mappings or {}).get(catalog["company_guid"], {}))
             stock_items = [row.model_dump(mode="json") for row in details.stock_items]
+            from app.services.linked_tally import verify_direct_stock
+            await verify_direct_stock(client_obj, v, details, catalog)
 
         # Party line carries the bill reference: sales/purchase invoices open a New Ref;
         # credit/debit notes settle the invoice they reverse (Agst Ref).
@@ -1492,6 +1530,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
         from app.core.tally_routing import route_tally_xml
         from app.api.v1.tally import _xml_escape
         from app.services.linked_tally import xml_root
+        from decimal import Decimal
         import calendar as _cal
         from datetime import date as _date
 
@@ -1610,13 +1649,30 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
         checks["ledger_amounts"] = actual.keys() == expected.keys() and all(abs(actual.get(name, -1) - amount) <= 0.01 for name, amount in expected.items())
         checks["debit_credit_direction"] = all(abs(actual_signed.get(name, 0) - amount) <= 0.01 for name, amount in expected_signed.items())
         bill_allocation_types = {"sales", "purchase", "credit note", "debit note", "payment", "receipt"}
-        expects_bill_allocations = (voucher_type or "").casefold() in bill_allocation_types
+        journal_allocations=(voucher_type or '').casefold()=='journal' and any(e.get('bill_type') for e in entries or [])
+        expects_bill_allocations = (voucher_type or "").casefold() in bill_allocation_types or journal_allocations
         expected_refs = ({str(entry.get("bill_ref")).strip().casefold() for entry in entries or [] if entry.get("bill_ref")}
                          if expects_bill_allocations else set())
-        expected_bill = (reference_invoice or bill_ref) if expects_bill_allocations else None
+        expected_bill = (reference_invoice or bill_ref) if expects_bill_allocations and not journal_allocations else None
         if expected_bill:
             expected_refs.add(str(expected_bill).strip().casefold())
         checks["bill_references"] = expected_refs.issubset(actual_refs)
+        allocated=[e for e in entries or [] if e.get('bill_ref')]
+        if len(allocated)>1:
+            from collections import defaultdict
+            wanted=defaultdict(Decimal);found=defaultdict(Decimal)
+            for e in allocated:
+                key=(e['ledger_name'].strip().casefold(),e['bill_ref'].strip().casefold())
+                wanted[key]+=Decimal(str(e['amount']))*(-1 if e.get('is_debit') else 1)
+            for row in financial_rows:
+                ledger=child_text(row,'LEDGERNAME').strip().casefold()
+                for bill in row.findall('BILLALLOCATIONS.LIST'):
+                    name=child_text(bill,'NAME').strip().casefold();value=child_text(bill,'AMOUNT')
+                    if not name and not value:continue  # Native empty-list placeholder.
+                    if not name or not value:raise ValueError('Incomplete native bill allocation')
+                    key=(ledger,name)
+                    found[key]+=Decimal(value.replace(',',''))
+            checks['bill_allocation_amounts']=wanted==found
         if invoice_subtype:
             # Match the XML builder: only invoice-capable voucher types use
             # invoice mode. Document extraction also saves accounting_invoice
@@ -1659,6 +1715,7 @@ def _voucher_to_dict(v: Voucher) -> dict:
         "amount": float(v.amount) if v.amount else 0,
         "tax_amount": float(v.tax_amount) if v.tax_amount else 0,
         "currency": getattr(v, "currency", "AED"),
+        "accounting_context": getattr(v,"accounting_context",None),
         "invoice_subtype": getattr(v, "invoice_subtype", None) or "accounting_invoice",
         "stock_items": getattr(v, "stock_items", None) or [],
         "dispatch_details": getattr(v, "dispatch_details", None),

@@ -217,7 +217,10 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     }
     tally_vch_type = vch_type_map.get((voucher_type or "journal").lower(), "Journal")
     bill_types = {"payment", "receipt", "sales", "purchase", "credit note", "debit note"}
-    use_bill = tally_vch_type.lower() in bill_types
+    for entry in entries:
+        if entry.get('bill_type') not in (None,'New Ref','Agst Ref','Advance','On Account'):
+            raise ValueError('Unsupported bill allocation type')
+    use_bill = tally_vch_type.lower() in bill_types or (tally_vch_type=='Journal' and any(e.get('bill_type') for e in entries))
     # Payments/receipts settle open bills; invoices open a New Ref;
     # credit/debit notes settle the invoice they reverse (Agst Ref).
     _vt_low = tally_vch_type.lower()
@@ -242,7 +245,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
             bill_xml = f"""
             <BILLALLOCATIONS.LIST>
               <NAME>{_xml_escape(bill_ref)}</NAME>
-              <BILLTYPE>{_bill_type}</BILLTYPE>
+              <BILLTYPE>{entry.get('bill_type') or _bill_type}</BILLTYPE>
               <AMOUNT>{tally_amount:.2f}</AMOUNT>
             </BILLALLOCATIONS.LIST>"""
         cost_centre_xml = ""
@@ -274,7 +277,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         _consolidated: dict[tuple, float] = _dd(float)
         _entry_meta: dict[tuple, dict] = {}
         for _e in entries:
-            _k = (_e.get("ledger_name", ""), bool(_e.get("is_debit", True)), _e.get("bill_ref") or "", _e.get("cost_centre") or "")
+            _k = (_e.get("ledger_name", ""), bool(_e.get("is_debit", True)), _e.get("bill_ref") or "", _e.get("cost_centre") or "", _e.get("bill_type") or "")
             _amt = float(_e.get("amount", 0))
             _consolidated[_k] += -_amt if _k[1] else _amt
             if _k not in _entry_meta:
@@ -290,15 +293,15 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         # Invoice view imports native LedgerEntries. AllLedgerEntries is an
         # export projection; using it here can leave service invoices empty.
         ledger_tag = "LEDGERENTRIES.LIST" if is_invoice_type else "ALLLEDGERENTRIES.LIST"
-        for (_ln, _is_dr, _ref_key, _cc_key), _ta in _consolidated.items():
+        for (_ln, _is_dr, _ref_key, _cc_key, _bt_key), _ta in _consolidated.items():
             _idp = "Yes" if _is_dr else "No"
-            _e = _entry_meta[(_ln, _is_dr, _ref_key, _cc_key)]
+            _e = _entry_meta[(_ln, _is_dr, _ref_key, _cc_key, _bt_key)]
             _br = _e.get("bill_ref", "")
             _cc = _e.get("cost_centre") or ""
             _bxml = f"""
             <BILLALLOCATIONS.LIST>
               <NAME>{_xml_escape(_br)}</NAME>
-              <BILLTYPE>{_bill_type}</BILLTYPE>
+              <BILLTYPE>{_e.get('bill_type') or _bill_type}</BILLTYPE>
               <AMOUNT>{_ta:.2f}</AMOUNT>
             </BILLALLOCATIONS.LIST>""" if use_bill and _br else ""
             _cxml = f"""
@@ -352,7 +355,7 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
         is_debit = entry.get("is_debit", True)
         amount = float(entry.get("amount", 0))
         tally_amount = amount if not is_debit else -amount
-        key = (ledger_name, is_debit, entry.get("bill_ref") or "", entry.get("cost_centre") or "")
+        key = (ledger_name, is_debit, entry.get("bill_ref") or "", entry.get("cost_centre") or "", entry.get("bill_type") or "")
         consolidated[key] += tally_amount
         if key not in entry_meta:
             entry_meta[key] = entry
@@ -372,17 +375,17 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
     if is_item_invoice:
         consolidated.clear()
         for entry in remainders:
-            key = (entry["ledger_name"], entry.get("is_debit", True), entry.get("bill_ref") or "", entry.get("cost_centre") or "")
+            key = (entry["ledger_name"], entry.get("is_debit", True), entry.get("bill_ref") or "", entry.get("cost_centre") or "", entry.get("bill_type") or "")
             consolidated[key] += float(entry["amount"]) * (-1 if entry.get("is_debit", True) else 1)
             entry_meta[key] = entry
-    for (ledger_name, is_debit, ref_key, cc_key), tally_amount in consolidated.items():
+    for (ledger_name, is_debit, ref_key, cc_key, bt_key), tally_amount in consolidated.items():
         _is_party_line = ledger_name == party_ledger_name
         is_deemed_positive = "Yes" if is_debit else "No"
-        entry = entry_meta[(ledger_name, is_debit, ref_key, cc_key)]
+        entry = entry_meta[(ledger_name, is_debit, ref_key, cc_key, bt_key)]
         bill_ref = entry.get("bill_ref", "")
         cost_centre = entry.get("cost_centre") or ""
         bill_name = bill_ref or reference
-        bill_type = _bill_type
+        bill_type = entry.get('bill_type') or _bill_type
         bill_xml = ""
         if use_bill and (bill_ref or (is_item_invoice and _is_party_line and _vt_low in ("sales", "purchase"))):
             bill_xml = f"""

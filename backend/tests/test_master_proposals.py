@@ -283,3 +283,17 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         result = self.propose(documents=[invoice])
         self.assertNotIn("Rent Expense", {row["name"] for row in result["ledgers"]})
         self.assertTrue(any("Review the expense group" in warning for warning in result["warnings"]))
+
+    def test_bank_and_journal_masters_do_not_wait_for_manual_side_selection(self):
+        bank=NS(id='b',client_id='one',file_name='advice.pdf',declared_side=None,
+            document_type='other',extracted_data=dict(document_type='other',
+            source_text='BANK INTEREST ADVICE\nBank ledger: Example Current Bank',bank_account='Example Current Bank'))
+        journal=NS(id='j',client_id='one',file_name='journal.pdf',declared_side=None,
+            document_type='journal_voucher',extracted_data=dict(document_type='journal_voucher',
+            journal_entries=[dict(ledger_name='Accrued Utilities',debit=0,credit=100)]))
+        result=self.propose(documents=[bank,journal])
+        names={r['name'] for r in result['ledgers']}
+        self.assertIn('Example Current Bank',names)
+        self.assertIn('Bank Interest Received',names)
+        self.assertIn('Accrued Utilities',names)
+        self.assertIsNone(bank.declared_side)

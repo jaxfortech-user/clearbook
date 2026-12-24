@@ -1,0 +1,1668 @@
+{
+  "scope": {
+    "run_id": "CBX-C038E8FE",
+    "company": "Jaxfor Test Trading LLC",
+    "company_guid": "bce7f97b-a37e-46e2-9dd3-6123ef5c659b"
+  },
+  "cases": [
+    {
+      "id": "usd_sale",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-USD_SALE",
+        "document_date": "2026-05-02",
+        "currency": "USD",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.6725
+      }
+    },
+    {
+      "id": "usd_partial_receipt",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "receipt",
+        "document_number": "CBX-C038E8FE-USD_PARTIAL_RECEIPT",
+        "document_date": "2026-05-02",
+        "currency": "USD",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 20,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 20,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.7,
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "settles_invoice_number": "CBX-C038E8FE-USD_SALE"
+      }
+    },
+    {
+      "id": "usd_final_receipt",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "receipt",
+        "document_number": "CBX-C038E8FE-USD_FINAL_RECEIPT",
+        "document_date": "2026-05-02",
+        "currency": "USD",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 85,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 85,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.65,
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "settles_invoice_number": "CBX-C038E8FE-USD_SALE"
+      }
+    },
+    {
+      "id": "supplier_invoice_one",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-SUPPLIER_INVOICE_ONE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books."
+      }
+    },
+    {
+      "id": "supplier_invoice_two",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-SUPPLIER_INVOICE_TWO",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 200,
+        "vat_amount": 10,
+        "vat_rate": 5,
+        "total_amount": 210,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 200,
+            "amount": 200,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books."
+      }
+    },
+    {
+      "id": "combined_payment",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "payment_voucher",
+        "document_number": "CBX-C038E8FE-COMBINED_PAYMENT",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 100,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "settlement_allocations": [
+          {
+            "reference": "CBX-C038E8FE-SUPPLIER_INVOICE_ONE",
+            "amount": 40
+          },
+          {
+            "reference": "CBX-C038E8FE-SUPPLIER_INVOICE_TWO",
+            "amount": 60
+          }
+        ]
+      }
+    },
+    {
+      "id": "reverse_charge",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-REVERSE_CHARGE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 100,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 0
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "tax_treatment": "reverse_charge",
+        "tax_evidence": "Imported service subject to reverse charge; input tax fully recoverable in this synthetic case"
+      }
+    },
+    {
+      "id": "reverse_charge_partial",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-REVERSE_CHARGE_PARTIAL",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 100,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 0
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "tax_treatment": "reverse_charge",
+        "tax_evidence": "Imported service; 50 percent recoverable in this synthetic case"
+      }
+    },
+    {
+      "id": "landed_purchase",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-LANDED_PURCHASE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5.5,
+        "vat_rate": 5,
+        "total_amount": 115.5,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 10,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 3,
+            "amount": 30,
+            "vat_rate": 5
+          },
+          {
+            "description": "CBX-C038E8FE Inventory B",
+            "quantity": 10,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 7,
+            "amount": 70,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "additional_charges": [
+          {
+            "kind": "freight",
+            "amount": 10,
+            "vat_rate": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "inventory_sale",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-INVENTORY_SALE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 20,
+        "vat_amount": 1,
+        "vat_rate": 5,
+        "total_amount": 21,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 2,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 10,
+            "amount": 20,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books."
+      }
+    },
+    {
+      "id": "import_goods",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-IMPORT_GOODS",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 105,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 10,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 3,
+            "amount": 30,
+            "vat_rate": 0
+          },
+          {
+            "description": "CBX-C038E8FE Inventory B",
+            "quantity": 10,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 7,
+            "amount": 70,
+            "vat_rate": 0
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "tax_treatment": "import_vat",
+        "additional_charges": [
+          {
+            "kind": "customs_duty",
+            "amount": 5,
+            "vat_rate": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "retention_invoice",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-RETENTION_INVOICE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "retention_amount": 10,
+        "retention_due_date": "2026-05-02"
+      }
+    },
+    {
+      "id": "retention_release",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "journal_voucher",
+        "document_number": "CBX-C038E8FE-RETENTION_RELEASE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 10,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 10,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "source_title": "JOURNAL VOUCHER",
+        "advance_reference": "CBX-C038E8FE-RETENTION_INVOICE",
+        "journal_entries": [
+          {
+            "ledger_name": "CBX-C038E8FE Customer LLC",
+            "debit": 10,
+            "credit": 0
+          },
+          {
+            "ledger_name": "CBX-C038E8FE Retention Receivable",
+            "debit": 0,
+            "credit": 10
+          }
+        ]
+      }
+    },
+    {
+      "id": "customer_deposit",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "receipt",
+        "document_number": "CBX-C038E8FE-CUSTOMER_DEPOSIT",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 50,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 50,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "advance_reference": "CBX-C038E8FE-DEP1"
+      }
+    },
+    {
+      "id": "deposit_final_invoice",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-DEPOSIT_FINAL_INVOICE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books."
+      }
+    },
+    {
+      "id": "deposit_application",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "journal_voucher",
+        "document_number": "CBX-C038E8FE-DEPOSIT_APPLICATION",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 50,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 50,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "source_title": "JOURNAL VOUCHER",
+        "advance_reference": "CBX-C038E8FE-DEP1",
+        "settlement_allocations": [
+          {
+            "reference": "CBX-C038E8FE-DEPOSIT_FINAL_INVOICE",
+            "amount": 50
+          }
+        ],
+        "journal_entries": [
+          {
+            "ledger_name": "CBX-C038E8FE Customer Advances",
+            "debit": 50,
+            "credit": 0
+          },
+          {
+            "ledger_name": "CBX-C038E8FE Customer LLC",
+            "debit": 0,
+            "credit": 50
+          }
+        ]
+      }
+    },
+    {
+      "id": "tax_advance_invoice",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-TAX_ADVANCE_INVOICE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "advance_reference": "CBX-C038E8FE-TAXADV1"
+      }
+    },
+    {
+      "id": "tax_advance_receipt",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "receipt",
+        "document_number": "CBX-C038E8FE-TAX_ADVANCE_RECEIPT",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 105,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "settles_invoice_number": "CBX-C038E8FE-TAX_ADVANCE_INVOICE"
+      }
+    },
+    {
+      "id": "tax_advance_final_invoice",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-TAX_ADVANCE_FINAL_INVOICE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 200,
+        "vat_amount": 10,
+        "vat_rate": 5,
+        "total_amount": 210,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 200,
+            "amount": 200,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books."
+      }
+    },
+    {
+      "id": "tax_advance_application",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "journal_voucher",
+        "document_number": "CBX-C038E8FE-TAX_ADVANCE_APPLICATION",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 105,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "source_title": "JOURNAL VOUCHER",
+        "advance_reference": "CBX-C038E8FE-TAXADV1",
+        "settlement_allocations": [
+          {
+            "reference": "CBX-C038E8FE-TAX_ADVANCE_FINAL_INVOICE",
+            "amount": 105
+          }
+        ],
+        "journal_entries": [
+          {
+            "ledger_name": "CBX-C038E8FE Customer Advances",
+            "debit": 100,
+            "credit": 0
+          },
+          {
+            "ledger_name": "Output VAT 5.00%",
+            "debit": 5,
+            "credit": 0
+          },
+          {
+            "ledger_name": "CBX-C038E8FE Customer LLC",
+            "debit": 0,
+            "credit": 105
+          }
+        ]
+      }
+    },
+    {
+      "id": "header_discount",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-HEADER_DISCOUNT",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 4.25,
+        "vat_rate": 5,
+        "total_amount": 89.25,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "discount_amount": 15
+      }
+    },
+    {
+      "id": "exempt_service",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-EXEMPT_SERVICE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 100,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 0
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "tax_treatment": "exempt",
+        "tax_evidence": "Synthetic exempt supply; reviewed eligibility evidence"
+      }
+    },
+    {
+      "id": "assemble_kit",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "review",
+      "data": {
+        "document_type": "manufacturing_work_order",
+        "document_number": "CBX-C038E8FE-ASSEMBLE_KIT",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_name": null,
+        "buyer_trn": null,
+        "subtotal": 6.6,
+        "vat_amount": 0,
+        "total_amount": 6.6,
+        "line_items": [],
+        "manufacturing_inputs": [
+          {
+            "name": "CBX-C038E8FE Inventory A",
+            "quantity": 2,
+            "unit": "Nos",
+            "value": 6.6,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "manufacturing_outputs": [
+          {
+            "name": "CBX-C038E8FE Assembly Kit",
+            "quantity": 1,
+            "unit": "Nos",
+            "value": 6.6,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ]
+      }
+    },
+    {
+      "id": "disassemble_kit",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "review",
+      "data": {
+        "document_type": "manufacturing_work_order",
+        "document_number": "CBX-C038E8FE-DISASSEMBLE_KIT",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_name": null,
+        "buyer_trn": null,
+        "subtotal": 6.6,
+        "vat_amount": 0,
+        "total_amount": 6.6,
+        "line_items": [],
+        "manufacturing_inputs": [
+          {
+            "name": "CBX-C038E8FE Assembly Kit",
+            "quantity": 1,
+            "unit": "Nos",
+            "value": 6.6,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "manufacturing_outputs": [
+          {
+            "name": "CBX-C038E8FE Inventory A",
+            "quantity": 2,
+            "unit": "Nos",
+            "value": 6.6,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ]
+      }
+    },
+    {
+      "id": "manufacture_with_scrap",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "review",
+      "data": {
+        "document_type": "manufacturing_work_order",
+        "document_number": "CBX-C038E8FE-MANUFACTURE_WITH_SCRAP",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_name": null,
+        "buyer_trn": null,
+        "subtotal": 6.6,
+        "vat_amount": 0,
+        "total_amount": 6.6,
+        "line_items": [],
+        "manufacturing_inputs": [
+          {
+            "name": "CBX-C038E8FE Inventory A",
+            "quantity": 2,
+            "unit": "Nos",
+            "value": 6.6,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "manufacturing_outputs": [
+          {
+            "name": "CBX-C038E8FE Assembly Kit",
+            "quantity": 1,
+            "unit": "Nos",
+            "value": 5.5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          },
+          {
+            "name": "CBX-C038E8FE Recoverable Scrap",
+            "quantity": 1,
+            "unit": "Nos",
+            "value": 1.1,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ]
+      }
+    },
+    {
+      "id": "large_nine_page_service",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "review",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-LARGE-9",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": null,
+        "buyer_address": null,
+        "subtotal": 360,
+        "vat_amount": 18,
+        "vat_rate": 5,
+        "total_amount": 378,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Maintenance task 01",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 02",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 03",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 04",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 05",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 06",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 07",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 08",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 09",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 10",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 11",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 12",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 13",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 14",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 15",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 16",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 17",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 18",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 19",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 20",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 21",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 22",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 23",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 24",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 25",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 26",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 27",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 28",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 29",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 30",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 31",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 32",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 33",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 34",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 35",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          },
+          {
+            "description": "Maintenance task 36",
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.6725
+      }
+    },
+    {
+      "id": "synthetic_bilingual_arabic",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "review",
+      "data": {
+        "document_type": "sales_invoice",
+        "document_number": "CBX-C038E8FE-ARABIC",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": null,
+        "buyer_address": null,
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": null,
+            "quantity": 1,
+            "unit": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.6725,
+        "vendor_city": null,
+        "buyer_city": null,
+        "vendor_country": null,
+        "buyer_country": null
+      }
+    },
+    {
+      "id": "usd_purchase",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "purchase_invoice",
+        "document_number": "CBX-C038E8FE-USD_PURCHASE",
+        "document_date": "2026-05-02",
+        "currency": "USD",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 100,
+        "vat_amount": 5,
+        "vat_rate": 5,
+        "total_amount": 105,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [
+          {
+            "description": "Consulting services",
+            "quantity": 1,
+            "unit": "Job",
+            "per": "Job",
+            "unit_price": 100,
+            "amount": 100,
+            "vat_rate": 5
+          }
+        ],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.6725
+      }
+    },
+    {
+      "id": "usd_partial_payment",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "payment_voucher",
+        "document_number": "CBX-C038E8FE-USD_PARTIAL_PAYMENT",
+        "document_date": "2026-05-02",
+        "currency": "USD",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 20,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 20,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.7,
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "settles_invoice_number": "CBX-C038E8FE-USD_PURCHASE"
+      }
+    },
+    {
+      "id": "usd_final_payment",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "payment_voucher",
+        "document_number": "CBX-C038E8FE-USD_FINAL_PAYMENT",
+        "document_date": "2026-05-02",
+        "currency": "USD",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 85,
+        "vat_amount": 0,
+        "vat_rate": 0,
+        "total_amount": 85,
+        "invoice_subtype": "accounting_invoice",
+        "expense_type": "service",
+        "line_items": [],
+        "notes": "Synthetic acceptance CBX-C038E8FE only; no customer books.",
+        "exchange_rate": 3.65,
+        "bank_account": "CBX-C038E8FE Operating Bank",
+        "payment_method": "bank_transfer",
+        "settles_invoice_number": "CBX-C038E8FE-USD_PURCHASE"
+      }
+    },
+    {
+      "id": "customer_partial_return_one",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "credit_note",
+        "document_number": "CBX-C038E8FE-CUSTOMER_PARTIAL_RETURN_ONE",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 10,
+        "vat_amount": 0.5,
+        "vat_rate": 5,
+        "total_amount": 10.5,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 1,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "notes": "Physical return reference CBX-C038E8FE-CUSTOMER_PARTIAL_RETURN_ONE-RET1. Original invoice: CBX-C038E8FE-INVENTORY_SALE.",
+        "reference_invoice_number": "CBX-C038E8FE-INVENTORY_SALE"
+      }
+    },
+    {
+      "id": "customer_partial_return_one_note",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "supporting",
+      "data": {
+        "document_type": "customer_return_note",
+        "document_number": "CBX-C038E8FE-CUSTOMER_PARTIAL_RETURN_ONE-RET1",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 10,
+        "vat_amount": 0,
+        "vat_rate": 5,
+        "total_amount": 10,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 1,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "notes": "Original invoice: CBX-C038E8FE-INVENTORY_SALE\nInto Main Location; returned\nBatch: Primary Batch.",
+        "reference_invoice_number": "CBX-C038E8FE-INVENTORY_SALE",
+        "source_title": "Customer goods return note"
+      }
+    },
+    {
+      "id": "customer_partial_return_two",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "credit_note",
+        "document_number": "CBX-C038E8FE-CUSTOMER_PARTIAL_RETURN_TWO",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 10,
+        "vat_amount": 0.5,
+        "vat_rate": 5,
+        "total_amount": 10.5,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 1,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "notes": "Physical return reference CBX-C038E8FE-CUSTOMER_PARTIAL_RETURN_TWO-RET1. Original invoice: CBX-C038E8FE-INVENTORY_SALE.",
+        "reference_invoice_number": "CBX-C038E8FE-INVENTORY_SALE"
+      }
+    },
+    {
+      "id": "customer_partial_return_two_note",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "supporting",
+      "data": {
+        "document_type": "customer_return_note",
+        "document_number": "CBX-C038E8FE-CUSTOMER_PARTIAL_RETURN_TWO-RET1",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "Jaxfor Test Trading LLC",
+        "buyer_name": "CBX-C038E8FE Customer LLC",
+        "vendor_trn": "100000000000001",
+        "buyer_trn": "100000000000013",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 10,
+        "vat_amount": 0,
+        "vat_rate": 5,
+        "total_amount": 10,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 1,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 10,
+            "amount": 10,
+            "vat_rate": 5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "notes": "Original invoice: CBX-C038E8FE-INVENTORY_SALE\nInto Main Location; returned\nBatch: Primary Batch.",
+        "reference_invoice_number": "CBX-C038E8FE-INVENTORY_SALE",
+        "source_title": "Customer goods return note"
+      }
+    },
+    {
+      "id": "supplier_partial_return",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "post",
+      "data": {
+        "document_type": "credit_note",
+        "document_number": "CBX-C038E8FE-SUPPLIER_PARTIAL_RETURN",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 3,
+        "vat_amount": 0.15,
+        "vat_rate": 5,
+        "total_amount": 3.15,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 1,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 3,
+            "amount": 3,
+            "vat_rate": 5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "notes": "Physical return reference CBX-C038E8FE-SUPPLIER_PARTIAL_RETURN-RET1. Original invoice: CBX-C038E8FE-LANDED_PURCHASE.",
+        "reference_invoice_number": "CBX-C038E8FE-LANDED_PURCHASE"
+      }
+    },
+    {
+      "id": "supplier_partial_return_note",
+      "company": "Jaxfor Test Trading LLC",
+      "company_trn": "100000000000001",
+      "expect": "supporting",
+      "data": {
+        "document_type": "supplier_return_note",
+        "document_number": "CBX-C038E8FE-SUPPLIER_PARTIAL_RETURN-RET1",
+        "document_date": "2026-05-02",
+        "currency": "AED",
+        "vendor_name": "CBX-C038E8FE Supplier LLC",
+        "buyer_name": "Jaxfor Test Trading LLC",
+        "vendor_trn": "100000000000012",
+        "buyer_trn": "100000000000001",
+        "vendor_address": "Building 10, Sample Street",
+        "buyer_address": "Building 20, Example Road",
+        "subtotal": 3,
+        "vat_amount": 0,
+        "vat_rate": 5,
+        "total_amount": 3,
+        "invoice_subtype": "item_invoice",
+        "expense_type": "goods",
+        "line_items": [
+          {
+            "description": "CBX-C038E8FE Inventory A",
+            "quantity": 1,
+            "unit": "Nos",
+            "per": "Nos",
+            "unit_price": 3,
+            "amount": 3,
+            "vat_rate": 5,
+            "godown": "Main Location",
+            "batch": "Primary Batch"
+          }
+        ],
+        "notes": "Original invoice: CBX-C038E8FE-LANDED_PURCHASE\nOut of Main Location; returned\nBatch: Primary Batch.",
+        "reference_invoice_number": "CBX-C038E8FE-LANDED_PURCHASE",
+        "source_title": "Supplier goods return note"
+      }
+    }
+  ]
+}

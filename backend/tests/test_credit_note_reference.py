@@ -61,7 +61,8 @@ class ExistingCreditReferenceTests(unittest.IsolatedAsyncioTestCase):
         db=NS(execute=AsyncMock(side_effect=[NS(scalar_one_or_none=lambda:doc),
                                            NS(first=lambda:None),
                                            NS(scalar_one_or_none=lambda:client)]),commit=AsyncMock())
-        with patch('app.api.v1.documents._write_back_resolution',return_value=False), \
+        with patch('app.services.inventory_transformations.require_editable_source',new=AsyncMock()), \
+             patch('app.api.v1.documents._write_back_resolution',return_value=False), \
              patch('app.api.v1.vouchers.check_duplicate_invoice',AsyncMock(return_value='existing')) as duplicate:
             # Stop at duplicate detection, after the reference guard. This
             # exercises the existing upload without creating another voucher.

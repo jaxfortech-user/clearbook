@@ -42,7 +42,9 @@ def extract_text_from_s3(s3_key: str, webp_path: str | None = None) -> dict:
                 "Name": s3_key,
             }
         },
-        FeatureTypes=["FORMS", "TABLES"],
+        # Layout/tables support multilingual text including Arabic. Forms has
+        # narrower language coverage and is unnecessary for source-text proof.
+        FeatureTypes=["TABLES", "LAYOUT"],
     )
     job_id = response["JobId"]
 

@@ -115,6 +115,9 @@ async def execute_job(job):
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
         from app.services.subscriptions import subscription, require_active
         require_active(await subscription(db, job.tenant_id))
+        if job.action=='inventory_transform':
+            from app.services.inventory_transformations import process
+            return await process(db,job,user)
         if job.action in ('master_discovery', 'master_setup'):
             from app.services.master_workflow import process
             return await process(db, job, user)

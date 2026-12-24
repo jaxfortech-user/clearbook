@@ -65,3 +65,5 @@ include_business_router(logistics_router, prefix="/logistics", tags=["logistics"
 
 from app.api.v1.company_setup import router as company_setup_router
 include_business_router(company_setup_router, prefix="/clients", tags=["company-setup"])
+from app.api.v1.inventory_operations import router as inventory_operations_router
+include_business_router(inventory_operations_router,prefix='/clients',tags=['inventory-operations'])

@@ -30,9 +30,17 @@ class ReturnStockTests(unittest.IsolatedAsyncioTestCase):
                         ('Into' if customer else 'Out of')+' Main Warehouse; returned\nBatch: Primary Batch.',
             line_items=copy.deepcopy(data['line_items'])))
         db=NS(execute=AsyncMock(side_effect=[NS(scalars=lambda:NS(all=lambda:[original])),
+                                           NS(scalars=lambda:NS(all=lambda:[])),
                                            NS(scalars=lambda:NS(all=lambda:[note]))]))
         suggestion=suggest_voucher_entries(data,own_company='Own Company')
         return kind,doc,original,note,db,suggestion
+
+    async def test_multiple_returns_cannot_exceed_original_quantity(self):
+        kind,doc,original,note,db,suggestion=self.fixtures()
+        returned=NS(stock_items=[dict(name='Brass ball valve 1/2 inch',quantity=79,per='Pcs',unit_price=18,amount=1422)])
+        db.execute.side_effect=[NS(scalars=lambda:NS(all=lambda:[original])),NS(scalars=lambda:NS(all=lambda:[returned])),NS(scalars=lambda:NS(all=lambda:[note]))]
+        with self.assertRaises(HTTPException):
+            await prepare_return_stock(db,doc,normalize_stock_items(suggestion['stock_items'],kind),kind)
 
     async def test_supplier_and_customer_returns_retain_source_items_and_location(self):
         for customer in (False,True):
@@ -66,7 +74,7 @@ class ReturnStockTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_supporting_notes_are_not_guessed(self):
         kind,doc,original,note,db,suggestion=self.fixtures()
-        db.execute.side_effect=[NS(scalars=lambda:NS(all=lambda:[original])),NS(scalars=lambda:NS(all=lambda:[note,note]))]
+        db.execute.side_effect=[NS(scalars=lambda:NS(all=lambda:[original])),NS(scalars=lambda:NS(all=lambda:[])),NS(scalars=lambda:NS(all=lambda:[note,note]))]
         with self.assertRaises(HTTPException):
             await prepare_return_stock(db,doc,normalize_stock_items(suggestion['stock_items'],kind),kind)
 

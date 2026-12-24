@@ -291,9 +291,17 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         data = doc.extracted_data
         if not isinstance(data, dict):
             continue
-        if not doc.declared_side and data.get("verified_declared_side") in SIDES:
+        from app.services.document_classification import classify_source_heading
+        data = classify_source_heading(data)
+        inferred_side = data.get("verified_declared_side") or {
+            "receipt": "our_receipt_voucher", "payment_voucher": "our_payment_voucher",
+            "contra_voucher": "contra_voucher", "journal_voucher": "journal_voucher",
+            "bank_charges_voucher": "bank_charges_voucher",
+            "bank_interest_received_voucher": "bank_interest_received_voucher",
+        }.get(data.get("document_type"))
+        if not doc.declared_side and inferred_side:
             doc = SimpleNamespace(id=doc.id, client_id=doc.client_id, file_name=doc.file_name,
-                declared_side=data["verified_declared_side"], document_type=doc.document_type,
+                declared_side=inferred_side, document_type=data.get("document_type") or doc.document_type,
                 extracted_data=data, corrections=getattr(doc, "corrections", None),
                 confidence_score=getattr(doc, "confidence_score", None))
         coverage = data.get("extraction_coverage") or {}
@@ -311,6 +319,11 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{doc.file_name} - Review source field checks before approving masters.")
         if score < AUTO_SCORE:
             warnings.append(f"{doc.file_name} · Low extraction confidence ({score}/100). Check the source.")
+        if data.get('document_type')=='manufacturing_work_order':
+            for line in (data.get('manufacturing_inputs') or [])+(data.get('manufacturing_outputs') or []):
+                if isinstance(line,dict) and line.get('name') and line.get('unit'):
+                    item(line['name'],line['unit'],doc.file_name,line.get('batch') not in (None,'','Primary Batch'),line.get('quantity'),score)
+            continue
         statement = doc.document_type == "bank_statement" or data.get("document_type") == "bank_statement"
         if statement or doc.declared_side in BANK_SIDES:
             bank = str(data.get("bank_account") or "").strip()

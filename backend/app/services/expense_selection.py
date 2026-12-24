@@ -14,6 +14,10 @@ SERVICE_ACCOUNTS = {
     "rent": ("Rent Expense", "Indirect Expenses"),
     "utilities": ("Utilities Expense", "Indirect Expenses"),
     "labour": ("Service Charges", "Indirect Expenses"),
+    "telecom": ("Telephone & Internet Expense", "Indirect Expenses"),
+    "insurance": ("Insurance Expense", "Indirect Expenses"),
+    "professional": ("Professional Fees", "Indirect Expenses"),
+    "advertising": ("Advertising Expense", "Indirect Expenses"),
 }
 
 # Only explicit non-stock lines qualify. A seller of office equipment may
@@ -60,6 +64,14 @@ def expense_category(text):
         categories.add("utilities")
     if re.search(r"\b(?:labou?r|service charges?)\b", text):
         categories.add("labour")
+    if re.search(r"\b(?:telephone|internet|telecom|mobile bill|broadband)\b", text):
+        categories.add("telecom")
+    if re.search(r"\b(?:insurance|policy premium)\b", text):
+        categories.add("insurance")
+    if re.search(r"\b(?:consulting|consultation|professional fees?|legal fees?|audit fees?)\b", text):
+        categories.add("professional")
+    if re.search(r"\b(?:advertising|advertisement|marketing campaign)\b", text):
+        categories.add("advertising")
     return next(iter(categories)) if len(categories) == 1 else None
 
 
@@ -67,7 +79,8 @@ def service_category(data):
     # Party names, notes and the full document contain unrelated accounting
     # terms. Only use what was actually supplied, and require all lines to agree.
     lines = data.get("line_items") or []
-    if data.get("invoice_subtype") == "item_invoice" and data.get("expense_type") != "service":
+    if (data.get("invoice_subtype") == "item_invoice" and data.get("expense_type") != "service"
+            and (not lines or any(line_kind(line) != "service" for line in lines))):
         return None
     descriptions = [line.get("description") for line in lines if isinstance(line, dict)]
     if not descriptions:

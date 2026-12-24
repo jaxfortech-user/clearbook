@@ -1,0 +1,250 @@
+{
+  "usd_sale": {
+    "source_currency": "USD",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "aed_per_unit": "3.6725",
+    "rate_date": "2026-05-02",
+    "rate_evidence": "Printed synthetic test rate, verified against this source",
+    "forex_gain_ledger": "CBX-C038E8FE FX Gain",
+    "forex_loss_ledger": "CBX-C038E8FE FX Loss"
+  },
+  "usd_partial_receipt": {
+    "source_currency": "USD",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "aed_per_unit": "3.7",
+    "rate_date": "2026-05-02",
+    "rate_evidence": "Printed synthetic test rate, verified against this source",
+    "forex_gain_ledger": "CBX-C038E8FE FX Gain",
+    "forex_loss_ledger": "CBX-C038E8FE FX Loss"
+  },
+  "usd_final_receipt": {
+    "source_currency": "USD",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "aed_per_unit": "3.65",
+    "rate_date": "2026-05-02",
+    "rate_evidence": "Printed synthetic test rate, verified against this source",
+    "forex_gain_ledger": "CBX-C038E8FE FX Gain",
+    "forex_loss_ledger": "CBX-C038E8FE FX Loss"
+  },
+  "supplier_invoice_one": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "reviewed_expense_ledger": "CBX-C038E8FE Professional Fees"
+  },
+  "supplier_invoice_two": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "reviewed_expense_ledger": "CBX-C038E8FE Professional Fees"
+  },
+  "combined_payment": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "allocations": [
+      {
+        "reference": "CBX-C038E8FE-SUPPLIER_INVOICE_ONE",
+        "amount": 40
+      },
+      {
+        "reference": "CBX-C038E8FE-SUPPLIER_INVOICE_TWO",
+        "amount": 60
+      }
+    ]
+  },
+  "reverse_charge": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "reviewed_expense_ledger": "CBX-C038E8FE Professional Fees",
+    "tax_treatment": "reverse_charge_services",
+    "tax_basis_evidence": "Imported service subject to reverse charge; input tax fully recoverable in this synthetic case",
+    "reverse_charge_rate": 5
+  },
+  "reverse_charge_partial": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "reviewed_expense_ledger": "CBX-C038E8FE Professional Fees",
+    "tax_treatment": "reverse_charge_services",
+    "tax_basis_evidence": "Imported service; 50 percent recoverable in this synthetic case",
+    "reverse_charge_rate": 5,
+    "recoverable_fraction": ".5",
+    "nonrecoverable_tax_ledger": "CBX-C038E8FE Nonrecoverable VAT"
+  },
+  "landed_purchase": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "freight_allocation": "value"
+  },
+  "inventory_sale": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "import_goods": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "tax_treatment": "import_goods",
+    "tax_basis_evidence": "Synthetic customs declaration; taxable value 105, fully recoverable",
+    "import_taxable_value": 105,
+    "reverse_charge_rate": 5,
+    "freight_allocation": "value",
+    "charge_classifications": [
+      "customs_duty"
+    ]
+  },
+  "retention_invoice": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "retention_amount": 10,
+    "retention_ledger": "CBX-C038E8FE Retention Receivable",
+    "retention_due": "2026-05-02",
+    "retention_evidence": "Synthetic contract certificate requires AED 10 retention"
+  },
+  "retention_release": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "transaction_kind": "retention_release",
+    "advance_ledger": "CBX-C038E8FE Retention Receivable",
+    "advance_reference": "CBX-C038E8FE-RETENTION_INVOICE"
+  },
+  "customer_deposit": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "transaction_kind": "advance_receipt",
+    "advance_ledger": "CBX-C038E8FE Customer Advances",
+    "advance_reference": "CBX-C038E8FE-DEP1"
+  },
+  "deposit_final_invoice": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "deposit_application": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "transaction_kind": "advance_application",
+    "advance_ledger": "CBX-C038E8FE Customer Advances",
+    "advance_reference": "CBX-C038E8FE-DEP1",
+    "allocations": [
+      {
+        "reference": "CBX-C038E8FE-DEPOSIT_FINAL_INVOICE",
+        "amount": 50
+      }
+    ]
+  },
+  "tax_advance_invoice": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "transaction_kind": "advance_tax_invoice",
+    "advance_ledger": "CBX-C038E8FE Customer Advances",
+    "advance_reference": "CBX-C038E8FE-TAXADV1"
+  },
+  "tax_advance_receipt": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "tax_advance_final_invoice": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "tax_advance_application": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "transaction_kind": "advance_application",
+    "advance_ledger": "CBX-C038E8FE Customer Advances",
+    "advance_reference": "CBX-C038E8FE-TAXADV1",
+    "allocations": [
+      {
+        "reference": "CBX-C038E8FE-TAX_ADVANCE_FINAL_INVOICE",
+        "amount": 105
+      }
+    ]
+  },
+  "header_discount": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "invoice_discounts": [
+      10,
+      5
+    ]
+  },
+  "exempt_service": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "reviewed_expense_ledger": "CBX-C038E8FE Professional Fees",
+    "tax_treatment": "exempt",
+    "tax_basis_evidence": "Synthetic exempt supply; reviewed eligibility evidence"
+  },
+  "large_nine_page_service": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "synthetic_bilingual_arabic": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "usd_purchase": {
+    "source_currency": "USD",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "reviewed_expense_ledger": "CBX-C038E8FE Professional Fees",
+    "aed_per_unit": "3.6725",
+    "rate_date": "2026-05-02",
+    "rate_evidence": "Synthetic reviewed dated source rate 3.6725"
+  },
+  "usd_partial_payment": {
+    "source_currency": "USD",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "aed_per_unit": "3.7",
+    "rate_date": "2026-05-02",
+    "rate_evidence": "Printed synthetic test rate, verified against this source",
+    "forex_gain_ledger": "CBX-C038E8FE FX Gain",
+    "forex_loss_ledger": "CBX-C038E8FE FX Loss"
+  },
+  "usd_final_payment": {
+    "source_currency": "USD",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%",
+    "aed_per_unit": "3.65",
+    "rate_date": "2026-05-02",
+    "rate_evidence": "Printed synthetic test rate, verified against this source",
+    "forex_gain_ledger": "CBX-C038E8FE FX Gain",
+    "forex_loss_ledger": "CBX-C038E8FE FX Loss"
+  },
+  "customer_partial_return_one": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "customer_partial_return_two": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  },
+  "supplier_partial_return": {
+    "source_currency": "AED",
+    "input_tax_ledger": "Input VAT 5.00%",
+    "output_tax_ledger": "Output VAT 5.00%"
+  }
+}

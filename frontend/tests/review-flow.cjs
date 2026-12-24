@@ -25,7 +25,7 @@ const path=require('node:path');
   const context=await browser.newContext({viewport:{width:1700,height:1000}});
   await context.addCookies([{name:'clearbook_token',value:'isolated-test',url:'http://127.0.0.1:3105'}]);
   await context.addInitScript(()=>{localStorage.setItem('clearbook_token','isolated-test');if(!localStorage.getItem('clearbook_user'))localStorage.setItem('clearbook_user',JSON.stringify({user_id:'test-ca',email:'ca@example.test',role:'ca_admin',full_name:'Test Accountant'}));});
-  let approval=null,uploadCompany=null,sourceCorrection=null;
+  let approval=null,uploadCompany=null,sourceCorrection=null,termsSaved=null,stockApproval=null;
   const ready={document_id:'source-one',file_name:'Service-invoice.png',document_type:'purchase_invoice',state:'ready_for_review',fingerprint:'a'.repeat(64),source_fingerprint:'b'.repeat(64),confidence:.95,issues:[],voucher:{id:'voucher-one',type:'Purchase',status:'draft',party:'Supplier LLC',date:'2026-05-20',amount:'105.00',vat:'5.00',currency:'AED',reference:'SUP-1',narration:'Courier service invoice',entries:[{ledger_name:'Courier Charges',is_debit:true,amount:100},{ledger_name:'Input VAT 5%',is_debit:true,amount:5},{ledger_name:'Supplier LLC',is_debit:false,amount:105}],stock_items:[],delivery_notes:[],receipt_notes:[]}};
   const waiting={document_id:'source-two',file_name:'Goods-invoice.pdf',document_type:'purchase_invoice',state:'waiting_for_documents',fingerprint:null,source_fingerprint:'c'.repeat(64),issues:[{message:'Upload supporting receipt note RN-2'}],voucher:null};
   const sale={...ready,document_id:'sale',file_name:'Sale.pdf',state:'awaiting_purchase',fingerprint:'d'.repeat(64),
@@ -43,7 +43,13 @@ const path=require('node:path');
    let body=[];
    if(url.pathname==='/api/v1/clients/')body=[{id:'company-one',name:'Sample Company'}];
    if(url.pathname==='/api/v1/clients/company-one')body={id:'company-one',name:'Sample Company',trn:'100000000000001'};
+   if(url.pathname==='/api/v1/clients/company-one/tally-workspaces')body=[{id:'company-one',primary:true,connector_id:null,pc_name:'Test PC',tally_company:'Sample Company',online:true}];
    if(url.pathname==='/api/v1/documents/source-one')body=sourceDoc;
+   if(url.pathname==='/api/v1/documents/work-order')body={...sourceDoc,id:'work-order',file_name:'Work-order.pdf',status:'reviewed',document_type:'manufacturing_work_order',extracted_data:{document_type:'manufacturing_work_order',document_number:'WO-1',document_date:'2026-05-20',manufacturing_inputs:[{name:'Component',quantity:2,unit:'Nos',value:6.6,godown:'Main Location'}],manufacturing_outputs:[{name:'Kit',quantity:1,unit:'Nos',value:6.6,godown:'Main Location'}]}};
+   if(url.pathname.endsWith('/accounting-terms')){termsSaved=request.postDataJSON();body={message:'Accounting terms reviewed'};}
+   if(url.pathname.endsWith('/inventory-operations'))body=[];
+   if(url.pathname.endsWith('/inventory-operations/work-order')){const posted=request.postDataJSON();if(posted.review_key){stockApproval=posted;body={state:'queued'};}else body={review_key:'stock-version',message:'Preview checked'};}
+
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
    if(url.pathname==='/api/v1/accounting-review/company-one'){
     const state=url.searchParams.get('state')||'all',items=all.filter(i=>state==='all'||i.state===state);
@@ -93,6 +99,30 @@ const path=require('node:path');
   assert.equal(sourceCorrection.expected_updated_at,sourceDoc.updated_at);
   assert.equal(sourceCorrection.fields.invoice_number,'SUP-1');assert.equal(sourceCorrection.fields.invoice_date,'2026-05-20');
   assert.equal(sourceCorrection.fields.line_items[0].quantity,'2');
+  await page.getByText('Review currency, tax, allocations and advances',{exact:true}).click();
+  const saveTerms=page.getByRole('button',{name:'Save reviewed terms and prepare draft'});
+  assert.equal(await saveTerms.isDisabled(),true);
+  await page.getByRole('checkbox',{name:'I checked the source, accounting choices and evidence for this company.'}).check();
+  await page.getByRole('combobox',{name:'Source currency',exact:true}).selectOption('USD');
+  assert.equal(await saveTerms.isDisabled(),true);
+  await page.getByRole('spinbutton',{name:'AED for one US dollar'}).fill('3.6725');
+  await page.getByRole('textbox',{name:'Dated exchange-rate evidence'}).fill('Reviewed dated evidence');
+  await page.getByRole('checkbox',{name:'I checked the source, accounting choices and evidence for this company.'}).check();await saveTerms.click();
+  await page.getByRole('status').filter({hasText:'Accounting terms reviewed'}).waitFor();
+  assert.equal(termsSaved.reviewed,true);assert.equal(termsSaved.expected_updated_at,sourceDoc.updated_at);assert.equal(termsSaved.terms.aed_per_unit,'3.6725');
+  await page.goto('http://127.0.0.1:3105/documents/work-order');
+  await page.getByText('Review manufacturing and assemblies',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Work-order and valuation evidence'}).fill('Reviewed work order');
+  await page.getByRole('button',{name:'Check stock-operation preview'}).click();
+  const stockButton=page.getByRole('button',{name:'Approve stock operation'});await stockButton.waitFor();assert.equal(await stockButton.isDisabled(),true);
+  await page.getByRole('checkbox',{name:/I reviewed this company, work order/}).check();
+  await page.getByRole('textbox',{name:'inputs 1 Base quantity',exact:true}).fill('3');
+  assert.equal(await stockButton.count(),0);
+  await page.getByRole('textbox',{name:'inputs 1 Base quantity',exact:true}).fill('2');
+  await page.getByRole('button',{name:'Check stock-operation preview'}).click();
+  await page.getByRole('checkbox',{name:/I reviewed this company, work order/}).check();await stockButton.click();
+  await page.getByRole('status').filter({hasText:'Inventory operation queued'}).waitFor();
+  assert.equal(stockApproval.review_key,'stock-version');assert.equal(stockApproval.plan.inputs[0].quantity,'2');
   await page.goto('http://127.0.0.1:3105/review');
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
   await page.getByRole('tab',{name:/Waiting for supporting documents/}).click();
@@ -110,7 +140,7 @@ const path=require('node:path');
   await page.reload();await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
   await page.getByRole('button',{name:/Service-invoice.png/}).waitFor();
   assert.equal(await page.getByRole('checkbox',{name:/I reviewed the source documents/}).count(),0);
-  console.log(JSON.stringify({desktop:true,mobile:true,noHorizontalOverflow:true,approvalAttestation:true,versionBoundApproval:true,companyBoundUpload:true,globalCategoryFilter:true,staffApprovalHidden:true,approvalWithdrawal:true,sourceLineCorrection:true,sourceRevisionCheck:true,pageErrors:errors}));
+  console.log(JSON.stringify({desktop:true,mobile:true,noHorizontalOverflow:true,approvalAttestation:true,versionBoundApproval:true,companyBoundUpload:true,globalCategoryFilter:true,staffApprovalHidden:true,approvalWithdrawal:true,sourceLineCorrection:true,sourceRevisionCheck:true,advancedTermsReview:true,stockPreviewInvalidation:true,stockApprovalAttestation:true,pageErrors:errors}));
  } finally {
   if(browser)await browser.close();
   if(server&&server.exitCode===null){

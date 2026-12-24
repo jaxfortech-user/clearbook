@@ -81,7 +81,7 @@ class ExistingCreditNoteTests(unittest.IsolatedAsyncioTestCase):
         db=NS(execute=AsyncMock(side_effect=[NS(scalar_one_or_none=lambda:doc),
                                            NS(scalar_one_or_none=lambda:client)]),commit=AsyncMock())
         before=copy.deepcopy(doc.extracted_data)
-        with patch('app.api.v1.documents._doc_to_dict',return_value={'declared_side':doc.declared_side}):
+        with patch('app.api.v1.documents._doc_to_dict',return_value={'declared_side':doc.declared_side}),patch('app.services.inventory_transformations.source_is_protected',new=AsyncMock(return_value=False)):
             result=await get_document('doc',db,NS(tenant_id='firm', role='staff'))
         self.assertEqual(result['extracted_data']['verified_declared_side'],'supplier_credit_note')
         self.assertEqual(doc.extracted_data,before)

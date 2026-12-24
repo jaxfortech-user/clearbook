@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import TextClause
 
 from app.api.v1 import bank_reconciliation as bank
 from app.models.audit_log import AuditLog
+from app.models.tally_setup_job import TallySetupJob
 
 
 class WorkflowTests(unittest.IsolatedAsyncioTestCase):
@@ -23,7 +24,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             from app.models.subscription import Subscription
-            for model in (Subscription, bank.Client, bank.Document, AuditLog, bank.BankReconciliation, bank.BankTransaction):
+            for model in (Subscription, bank.Client, bank.Document, AuditLog, bank.BankReconciliation, bank.BankTransaction,TallySetupJob):
                 model.__table__.create(conn)
             with patch.object(bank.Voucher.__table__.c.line_items, "type", JSON()):
                 bank.Voucher.__table__.create(conn)

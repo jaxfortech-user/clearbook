@@ -10,7 +10,7 @@ from app.api.v1.vouchers import approve_voucher, VoucherApproveRequest
 class VoucherApprovalTests(unittest.IsolatedAsyncioTestCase):
     def fixtures(self, maker='ca@example.test', role='ca_admin'):
         voucher=NS(id='voucher',tenant_id='firm',client_id='company',status='pending_approval',
-            created_by=maker,voucher_date=date(2026,5,2),voucher_type='Payment',approved_by=None,
+            created_by=maker,voucher_date=date(2026,5,2),voucher_type='Payment',approved_by=None,party_name='Oasis Pipe & Fittings LLC',
             ledger_entries=[{'ledger_name':'Oasis Pipe & Fittings LLC','is_debit':True,'amount':4200,'bill_ref':'OP-APR-081'},
                             {'ledger_name':'Harbour Test Bank - MC-TEST-001','is_debit':False,'amount':4200}],
             approved_entries=None)
@@ -20,14 +20,16 @@ class VoucherApprovalTests(unittest.IsolatedAsyncioTestCase):
         return voucher,client,db,user
 
     async def check_success(self,maker,mode):
-        voucher,_,db,user=self.fixtures(maker)
+        voucher,client,db,user=self.fixtures(maker)
         with patch('app.api.v1.vouchers.audit_log',AsyncMock()) as audit, \
              patch('app.api.v1.vouchers._check_bank_statement_match',AsyncMock(return_value=None)) as bank, \
-             patch('app.api.v1.vouchers._check_credit_note_reference',AsyncMock(return_value=None)) as credit:
+             patch('app.api.v1.vouchers._check_credit_note_reference',AsyncMock(return_value=None)) as credit, \
+             patch('app.services.bill_ledger.validate_settlement',AsyncMock()) as settlement:
             result=await approve_voucher(voucher.id,VoucherApproveRequest(approved_by='forged@example.test'),db,user)
         self.assertEqual(result['status'],'approved')
         self.assertEqual(voucher.approved_by,user.email)
         self.assertEqual(voucher.approved_entries,voucher.ledger_entries)
+        settlement.assert_awaited_once_with(db,client,voucher)
         details=audit.await_args.kwargs['details']
         self.assertEqual(details['prepared_by'],maker)
         self.assertEqual(details['approved_by'],user.email)

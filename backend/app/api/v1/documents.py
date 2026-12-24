@@ -10,6 +10,7 @@ import uuid
 import tempfile
 import asyncio
 import hashlib
+from pathlib import Path
 import boto3
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -127,6 +128,8 @@ async def _run_extraction(doc_id: str):
             doc = result.scalar_one_or_none()
             if not doc or doc.status in ('archived','voucher_created'):
                 return
+            from app.services.inventory_transformations import source_is_protected
+            if await source_is_protected(db,doc):return
 
             await meter(db, doc.tenant_id, doc.id, event="attempt")
             doc.status = "processing"
@@ -199,7 +202,13 @@ async def _run_extraction(doc_id: str):
             result_data = classify_invoice_direction(result_data, _client.trn if _client else None,
                 (_client.tally_company or _client.name) if _client else '')
             result_data = normalize_credit_reference(result_data)
+            from app.services.bookkeeping_policy import settlement_reference
+            result_data = settlement_reference(result_data)
             result_data = classify_named_supporting_document(doc.file_name, result_data)
+            from app.services.document_classification import classify_source_heading
+            result_data = classify_source_heading(result_data)
+            from app.services.bookkeeping_policy import source_amounts
+            result_data = source_amounts(result_data)
             from app.services.party_resolution import reconcile_note
             result_data = reconcile_note(result_data, _client.trn if _client else None)
 
@@ -427,8 +436,18 @@ async def set_learning(doc_id: str, body: LearningPreference, db: AsyncSession =
         Document.tenant_id==user.tenant_id).with_for_update())).scalar_one_or_none()
     if not doc or not doc.client_id:
         raise HTTPException(404,"Company document not found")
+    # Fast successive choices can share a timestamp on Windows. Preserve the
+    # user's latest decision independently of the random audit ID ordering.
+    from app.models.audit_log import AuditLog
+    from datetime import timedelta
+    latest = (await db.execute(select(AuditLog.created_at).where(
+        AuditLog.entity_type=='document', AuditLog.entity_id==doc.id,
+        AuditLog.tenant_id==doc.tenant_id, AuditLog.client_id==doc.client_id,
+        AuditLog.action.in_(['learning_enabled','learning_disabled'])
+    ).order_by(AuditLog.created_at.desc()).limit(1))).scalar_one_or_none()
+    timestamp = max(datetime.utcnow(),latest+timedelta(microseconds=1)) if latest else datetime.utcnow()
     await audit_log(db, "document", doc.id, "learning_enabled" if body.allowed else "learning_disabled",
-                    client_id=doc.client_id, tenant_id=doc.tenant_id, actor=user.email)
+                    client_id=doc.client_id, tenant_id=doc.tenant_id, actor=user.email,created_at=timestamp)
     await db.commit()
     return {"allowed":body.allowed}
 
@@ -440,6 +459,8 @@ async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: Us
     if not doc or (user.role != 'super_admin' and doc.tenant_id != user.tenant_id):
         raise HTTPException(404, "Document not found")
     response = _doc_to_dict(doc)
+    from app.services.inventory_transformations import source_is_protected
+    response['inventory_protected']=await source_is_protected(db,doc)
     if getattr(user,"role",None)=="ca_admin" and doc.client_id:
         response["learning_allowed"] = (await db.execute(select(enabled(doc)))).scalar_one()
     data = response.get("extracted_data") or {}
@@ -481,6 +502,8 @@ async def delete_document(
         return {"message": "Document is already archived", "id": doc_id, "retained": True}
     if doc.status == "processing":
         raise HTTPException(409, "Wait for processing to finish before archiving.")
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
     previous_status = doc.status
     await meter(db, doc.tenant_id, doc.id, event="failed")
     doc.status = "archived"
@@ -552,6 +575,8 @@ async def trigger_extraction(
         raise HTTPException(409, "Re-extract the shared source from the primary company.")
     if tenant_filter(user) and doc.tenant_id != user.tenant_id:
         raise HTTPException(404, "Document not found")
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
     if doc.document_type == "bank_statement":
         raise HTTPException(409, "Use bank reconciliation to review this statement.")
     if doc.status in ('uploaded', 'processing'):
@@ -840,6 +865,131 @@ def _with_corrections(extracted: dict, corrections: dict | None) -> dict:
     return merged
 
 
+class AccountingReviewRequest(BaseModel):
+    expected_updated_at: datetime
+    reviewed: bool
+    terms: dict
+
+class BundleReviewRequest(BaseModel):
+    expected_updated_at:datetime
+    reviewed:bool
+    ranges:list[dict]
+
+@router.post('/{doc_id}/split-bundle')
+async def split_document_bundle(doc_id:str,body:BundleReviewRequest,db=Depends(get_db),user=Depends(get_current_user)):
+    from app.services.document_bundles import PageRange,split_pdf
+    import io
+    if user.role!='ca_admin' or not user.tenant_id:raise HTTPException(403,'An administrator must review bundle boundaries')
+    doc=(await db.execute(select(Document).where(Document.id==doc_id,Document.tenant_id==user.tenant_id)
+        .with_for_update())).scalar_one_or_none()
+    if not doc or not doc.client_id:raise HTTPException(404,'Company source not found')
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
+    if not body.reviewed or body.expected_updated_at!=doc.updated_at or doc.file_type!='pdf' or doc.status=='archived':
+        raise HTTPException(409,'Review the latest complete PDF and its page boundaries')
+    if (await db.execute(select(Voucher.id).where(Voucher.document_id==doc.id,
+        Voucher.status.notin_(['rejected','cancelled_in_tally'])))).first():
+        raise HTTPException(409,'A source with an active financial entry cannot be split')
+    if not 1<=len(body.ranges)<=80:raise HTTPException(422,'Review between one and 80 complete document ranges')
+    path=await asyncio.to_thread(_download_from_s3_to_temp,doc.s3_key,'.pdf')
+    try:
+        ranges=[PageRange.model_validate(r) for r in body.ranges]
+        chunks=await asyncio.to_thread(split_pdf,path,ranges)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+    finally:
+        try:os.unlink(path)
+        except OSError:pass
+    parent_id,client_id,filename=doc.id,doc.client_id,doc.file_name
+    manifest=[r.model_dump() for r in ranges]
+    existing_manifest=(doc.extracted_data or {}).get('reviewed_bundle_ranges')
+    if existing_manifest and existing_manifest!=manifest:
+        raise HTTPException(409,'This retained bundle already has reviewed boundaries. Use its existing child sources.')
+    doc.status='reviewed';doc.document_type='supporting_file'
+    doc.extracted_data={**(doc.extracted_data or {}),'document_type':'supporting_file','supporting_document_category':'reviewed_document_bundle','reviewed_bundle_ranges':manifest}
+    await audit_log(db,'document',doc.id,'bundle_boundaries_reviewed',tenant_id=user.tenant_id,client_id=client_id,
+        actor=user.email,details={'ranges':[r.model_dump() for r in ranges]})
+    await db.commit()
+    children=[]
+    for label,content in chunks:
+        previous=(await db.execute(select(Document).where(Document.bundle_parent_id==parent_id,
+            Document.bundle_range==label,Document.tenant_id==user.tenant_id,Document.client_id==client_id,
+            Document.status!='archived'))).scalar_one_or_none()
+        if previous:children.append({'id':previous.id,'pages':label});continue
+        uploaded=await upload_document(BackgroundTasks(),client_id,
+            UploadFile(filename=f'{Path(filename).stem}__pages_{label}.pdf',file=io.BytesIO(content)),None,db,user)
+        child=await db.get(Document,uploaded['id']);child.bundle_parent_id=parent_id;child.bundle_range=label
+        await audit_log(db,'document',child.id,'bundle_child_created',tenant_id=user.tenant_id,client_id=client_id,
+            actor=user.email,details={'parent_id':parent_id,'pages':label})
+        await db.commit();children.append({'id':child.id,'pages':label})
+    return {'parent_id':parent_id,'children':children,'message':'Complete source retained; each reviewed document is queued for extraction and separate review.'}
+
+
+@router.put('/{doc_id}/accounting-terms')
+async def review_accounting_terms(doc_id: str, body: AccountingReviewRequest,
+                                 db=Depends(get_db),user=Depends(get_current_user)):
+    from app.services.extended_accounting import AccountingTerms,source_hash,prepare_source
+    from app.services.accounting_pipeline import verify_company_identity
+    from app.services.accounting_jobs import enqueue
+    if user.role!='ca_admin' or not user.tenant_id:
+        raise HTTPException(403,'A company administrator must review accounting terms')
+    doc=(await db.execute(select(Document).where(Document.id==doc_id,
+        Document.tenant_id==user.tenant_id).with_for_update())).scalar_one_or_none()
+    if not doc or not doc.client_id:raise HTTPException(404,'Company source not found')
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
+    if not body.reviewed or doc.updated_at!=body.expected_updated_at:
+        raise HTTPException(409,'Review the latest source revision before confirming accounting terms')
+    if doc.status in ('uploaded','processing','failed','archived'):
+        raise HTTPException(409,'An active extracted source is required')
+    vouchers=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,
+        Voucher.tenant_id==user.tenant_id).with_for_update())).scalars().all()
+    if any(v.status not in ('draft','pending_approval','rejected') or v.tally_post_started_at or
+           v.tally_linked_posting or v.tally_voucher_id for v in vouchers):
+        raise HTTPException(409,'Posted, approved or uncertain entries require controlled correction')
+    client=await db.get(Client,doc.client_id)
+    if client.tenant_id!=user.tenant_id or not client.is_active:raise HTTPException(404,'Company unavailable')
+    doc.extracted_data=classify_invoice_direction(doc.extracted_data or {},client.trn,client.tally_company or client.name)
+    _write_back_resolution(doc,client)
+    if not doc.declared_side:
+        doc.declared_side=(doc.extracted_data or {}).get('verified_declared_side') or {
+            'receipt':'our_receipt_voucher','payment_voucher':'our_payment_voucher',
+            'journal_voucher':'journal_voucher','contra_voucher':'contra_voucher',
+            'bank_charges_voucher':'bank_charges_voucher','bank_interest_received_voucher':'bank_interest_received_voucher'
+        }.get((doc.extracted_data or {}).get('document_type'))
+    doc.extracted_data=normalize_credit_reference(_with_corrections(_apply_declared_side(doc,client),doc.corrections))
+    source=_with_corrections(doc.extracted_data,doc.corrections)
+    try:
+        terms=AccountingTerms.model_validate(body.terms)
+        prepare_source(source,terms)
+        day=date.fromisoformat(source.get('document_date') or source.get('invoice_date'))
+    except (ValueError,TypeError) as exc:raise HTTPException(422,str(exc)) from exc
+    if client.period_locked_until and day<=client.period_locked_until:raise HTTPException(409,'The source accounting period is locked')
+    await verify_company_identity(client,day)
+    doc.accounting_review=dict(terms=terms.model_dump(mode='json'),source_hash=source_hash(doc),
+        source_hash_version=3,
+        client_id=client.id,tenant_id=client.tenant_id,company_guid=client.tally_setup['company_guid'],
+        reviewed_by=user.email,reviewed_at=datetime.utcnow().isoformat())
+    for v in vouchers:
+        if v.status!='rejected':v.status='rejected';v.rejection_reason='Superseded by reviewed accounting terms'
+    doc.status='reviewed';doc.updated_at=datetime.utcnow()
+    from app.models.accounting_work import AccountingReview
+    from app.services.accounting_pipeline import source_fingerprint
+    field_review=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id)
+        .with_for_update())).scalar_one_or_none()
+    if not field_review:
+        field_review=AccountingReview(document_id=doc.id,tenant_id=user.tenant_id,client_id=client.id)
+        db.add(field_review)
+    field_review.confirmed_source_hash=source_fingerprint(doc)
+    field_review.source_reviewed_by=user.email;field_review.source_reviewed_at=datetime.utcnow()
+    field_review.state='preparing';field_review.fingerprint=None
+    await audit_log(db,'document',doc.id,'accounting_terms_reviewed',client_id=client.id,
+        tenant_id=user.tenant_id,actor=user.email,details=doc.accounting_review)
+    await enqueue(db,tenant_id=user.tenant_id,client_id=client.id,actor_id=user.id,
+        action='prepare',target_id=doc.id,request_key='terms:'+str(uuid.uuid4()))
+    await db.commit()
+    return {'message':'Accounting terms reviewed. A fresh proposal is queued; posting requires separate approval.'}
+
+
 @router.put("/{doc_id}/corrections")
 async def correct_document_fields(
     doc_id: str,
@@ -857,6 +1007,8 @@ async def correct_document_fields(
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
     if doc.source_document_id:
         raise HTTPException(409, "Correct the shared source from the primary company, then refresh this workspace.")
     if payload.get("expected_client_id"):
@@ -1029,6 +1181,8 @@ async def set_declared_side(
         raise HTTPException(409, "Set the document role on the shared source in the primary company.")
     if doc.status == "voucher_created":
         raise HTTPException(409, "A voucher already exists for this document")
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
     doc.declared_side = side
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     written = _write_back_resolution(doc, client_row)
@@ -1075,6 +1229,8 @@ async def prepare_document_voucher(doc_id, db, user):
         raise HTTPException(404, "Document not found")
     tid=tenant_filter(user)
     if tid and doc.tenant_id!=tid: raise HTTPException(404,'Document not found')
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
     if doc.status in ('archived','uploaded','processing','failed'):
         raise HTTPException(409,'An active extracted document is required')
     active=(await db.execute(select(Voucher.id).where(Voucher.document_id==doc.id,
@@ -1130,6 +1286,10 @@ async def prepare_document_voucher(doc_id, db, user):
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
     own_name = (client_row.tally_company or client_row.name) if client_row else None
     data = _apply_declared_side(doc, client_row)
+    from app.services.extended_accounting import reviewed_terms,prepare_source,finish_suggestion
+    accounting_terms=reviewed_terms(doc,client_row)
+    if accounting_terms and accounting_terms.reviewed_expense_ledger:
+        data['default_expense_ledger']=accounting_terms.reviewed_expense_ledger
     vd = await _vendor_default_for(db, tenant_filter(user) or "system", doc.client_id, data)
     if vd:
         data["default_expense_ledger"] = vd.expense_ledger
@@ -1138,8 +1298,20 @@ async def prepare_document_voucher(doc_id, db, user):
     else:
         from app.services.expense_selection import select_service_expense
         data = await select_service_expense(db, client_row, data)
+    accounting_context=None
+    if accounting_terms:
+        try:data,accounting_context=prepare_source(data,accounting_terms)
+        except ValueError as exc:raise HTTPException(422,str(exc)) from exc
     try:
-        suggestion = suggest_voucher_entries(data, own_company=own_name)
+        from app.services.extended_accounting import apply_advance
+        advance=await apply_advance(db,client_row,doc,accounting_terms,data) if accounting_terms else None
+        suggestion = advance[0] if advance else suggest_voucher_entries(data, own_company=own_name)
+        if accounting_terms:
+            if advance:accounting_context.update(advance[1])
+            suggestion=finish_suggestion(suggestion,data,accounting_terms,accounting_context)
+            from app.services.extended_accounting import settlement_fx
+            accounting_context['calculation_source']={k:data.get(k) for k in ('document_date','document_number')}
+            suggestion=await settlement_fx(db,client_row,suggestion,accounting_terms,accounting_context)
         if suggestion.get("needs_review"):
             raise HTTPException(status_code=422, detail=suggestion.get("review_reason", "Needs review"))
     except ValueError as exc:
@@ -1168,10 +1340,15 @@ async def prepare_document_voucher(doc_id, db, user):
         "bank_interest_received_voucher": "vendor_name",
     }.get(doc.declared_side)
     voucher_party = extracted.get(side_party_field) if side_party_field else (own_name or "")
+    if accounting_context and accounting_context.get('counterparty'):
+        voucher_party=accounting_context['counterparty']
     delivery_notes = _delivery_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() != "purchase" else []
     logistics_mode = "references_only"
     allocation_review = None
-    if str(suggestion.get("voucher_type", "")).lower() in ("sales", "purchase") and suggestion.get("invoice_subtype") == "item_invoice":
+    from app.services.delivery_allocation import requires_linked_notes
+    if (str(suggestion.get("voucher_type", "")).lower() in ("sales", "purchase")
+            and suggestion.get("invoice_subtype") == "item_invoice" and
+            await requires_linked_notes(db, doc, extracted, purchase=suggestion.get('voucher_type') == 'Purchase')):
         from app.services.delivery_allocation import allocate_delivery_notes
         allocated_notes, ready, allocation_review = await allocate_delivery_notes(
             db, doc, extracted, suggestion.get("stock_items") or [], purchase=str(suggestion.get("voucher_type", "")).lower() == "purchase"
@@ -1192,7 +1369,8 @@ async def prepare_document_voucher(doc_id, db, user):
         invoice_subtype=suggestion.get("invoice_subtype", "accounting_invoice"),
         narration=suggestion.get("narration", ""),
         amount=float(suggestion.get("total_amount") or 0),
-        tax_amount=float(extracted.get("vat_amount") or 0),
+        tax_amount=float(accounting_context['base_tax'] if accounting_context else extracted.get("vat_amount") or 0),
+        accounting_context=accounting_context,
         currency=suggestion.get("currency", "AED"),
         ledger_entries=suggestion.get("entries", []),
         stock_items=normalize_stock_items(suggestion.get("stock_items") or [], suggestion.get("voucher_type")),
@@ -1244,6 +1422,9 @@ def _doc_to_dict_base(doc: Document) -> dict:
         "id": doc.id,
         "client_id": doc.client_id,
         "source_document_id": doc.source_document_id,
+        "accounting_review": getattr(doc,"accounting_review",None),
+        "bundle_parent_id": getattr(doc,"bundle_parent_id",None),
+        "bundle_range": getattr(doc,"bundle_range",None),
         "filename": doc.file_name,
         "file_name": doc.file_name,
         "file_type": doc.file_type,
@@ -1276,6 +1457,8 @@ async def assign_client(
     tid = tenant_filter(user)
     if not doc or (tid and doc.tenant_id != tid):
         raise HTTPException(404, "Document not found")
+    from app.services.inventory_transformations import require_editable_source
+    await require_editable_source(db,doc)
     if doc.source_document_id or (await db.execute(select(Document.id).where(
         Document.tenant_id == doc.tenant_id, Document.source_document_id == doc.id))).first():
         raise HTTPException(409, "Shared documents cannot be reassigned to another company.")

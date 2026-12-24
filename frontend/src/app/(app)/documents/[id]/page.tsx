@@ -6,6 +6,8 @@ import { useEffect, useState, Suspense } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { Topbar, WorkspaceLoading } from "@/components/layout/topbar";
 import { DocumentPartyReview } from "@/components/document-party-review";
+import {InventoryOperationReview} from "@/components/inventory-operation-review";
+import { AdvancedAccountingReview, BundleReview } from "@/components/advanced-accounting-review";
 import { paymentDocumentSide } from "@/lib/payment-document-side";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -74,6 +76,8 @@ interface DocumentDetail {
   type?: string;
   status: string;
   can_correct?: boolean;
+  inventory_protected?: boolean;
+  accounting_review?: {terms?:Record<string,unknown>;reviewed_by?:string;reviewed_at?:string};
   updated_at?: string;
   declared_side?: string | null;
   confidence_score?: number;
@@ -409,6 +413,7 @@ function DocumentDetailPage() {
   const docType = doc?.document_type ?? doc?.type ?? "Unknown";
   const confidence = doc?.confidence_score ?? doc?.confidence ?? 0;
   const extracted = reextracting || doc?.status === "processing" ? undefined : doc?.extracted_data;
+  const isManufacturing = extracted?.document_type==="manufacturing_work_order" || doc?.document_type==="manufacturing_work_order";
   const logisticsSide = ["delivery_note", "grn", "purchase_order"].includes(declaredSide || doc?.declared_side || "");
   const transactions = extracted?.transactions ?? (extracted?.line_items ?? []).map(item => {
     if (!["receipt_note", "grn", "delivery_note"].includes(String(extracted?.document_type || doc?.document_type || "").toLowerCase().replace(/[\s-]+/g, "_"))) return item;
@@ -586,7 +591,7 @@ function DocumentDetailPage() {
     }
   };
 
-  const canCreateVoucher = doc && doc.client_id && !["voucher_created", "approved"].includes(doc.status) && ["extracted", "needs_review", "verified"].includes(doc.status);
+  const canCreateVoucher = doc && doc.client_id && !isManufacturing && !doc.inventory_protected && !["voucher_created", "approved"].includes(doc.status) && ["extracted", "needs_review", "verified"].includes(doc.status);
   const noClientWarning = doc && !doc.client_id && ["extracted", "needs_review", "verified"].includes(doc.status);
 
   // ── render ─────────────────────────────────────────────────────────────────
@@ -633,7 +638,7 @@ function DocumentDetailPage() {
             )}
             <Button
               variant="outline" size="sm"
-              disabled={reextracting}
+              disabled={reextracting || doc.inventory_protected}
               onClick={handleReextract}
               style={{ display: "flex", gap: "5px", alignItems: "center" }}
             >
@@ -642,7 +647,7 @@ function DocumentDetailPage() {
             </Button>
             <Button
               variant="outline" size="sm"
-              disabled={deleting}
+              disabled={deleting || doc.inventory_protected}
               onClick={handleDelete}
               style={{ display: "flex", gap: "5px", alignItems: "center", color: "#ef4444", borderColor: "#fecaca" }}
             >
@@ -832,7 +837,7 @@ function DocumentDetailPage() {
           <FieldRow label="Legal hold" value={doc.legal_hold ? `Yes${doc.legal_hold_reason ? ` — ${doc.legal_hold_reason}` : ""}` : "No"} />
         </Section>
 
-        {doc && extracted && (doc.status !== "voucher_created" || doc.can_correct) && (
+        {doc && extracted && !doc.inventory_protected && (doc.status !== "voucher_created" || doc.can_correct) && (
           <Section title="Review & Correct">
             {!editing ? (
               <div style={{ flexWrap: "wrap", minWidth: 0,  padding: "12px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
@@ -898,6 +903,10 @@ function DocumentDetailPage() {
         )}
         {extracted?.invoice_direction_review && <p role="alert">Invoice direction needs review: {extracted.invoice_direction_review}</p>}
         {extracted?.intelligence && <FieldChecks key={doc.id} id={doc.id} report={extracted.intelligence} url={doc.file_url} allowed={doc.learning_allowed} />}
+        {doc.inventory_protected && <p style={{padding:12,background:"#edf3ff",marginBottom:16}}>This work order supports an approved or verified stock movement. Withdraw an unstarted approval to review it again; posted movements require a separate reviewed stock correction.</p>}
+        {doc.updated_at && doc.client_id && extracted && (extracted.document_type==="manufacturing_work_order" || Array.isArray(extracted.manufacturing_inputs) && extracted.manufacturing_inputs.length>0) && <InventoryOperationReview key={`stock-${doc.id}-${doc.updated_at}`} id={doc.id} clientId={doc.client_id} updatedAt={doc.updated_at} source={extracted} />}
+        {doc.updated_at && extracted && !isManufacturing && !doc.inventory_protected && (doc.status!=="voucher_created"||doc.can_correct) && <AdvancedAccountingReview key={`terms-${doc.id}-${doc.updated_at}`} id={doc.id} updatedAt={doc.updated_at} source={extracted} savedReview={doc.accounting_review} onSaved={async()=>setDoc(await fetchJson<DocumentDetail>(`${API}/api/v1/documents/${id}`))} />}
+        {doc.updated_at && !doc.inventory_protected && !isManufacturing && (doc.file_name||doc.name||"").toLowerCase().endsWith(".pdf") && doc.status!=="voucher_created" && <BundleReview id={doc.id} updatedAt={doc.updated_at} onSaved={async()=>setDoc(await fetchJson<DocumentDetail>(`${API}/api/v1/documents/${id}`))} />}
         {/* Extracted fields */}
         {extracted && (
           <Section title="Extracted Data">

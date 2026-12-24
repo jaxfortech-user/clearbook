@@ -504,11 +504,11 @@ class TallyGateway:
                 raise LinkedPostingError(f"Opening stock allocations for {name} could not be reconciled by godown and batch")
         last = max(date.fromisoformat(n["details"]["date"]) for n in plan)
         vouchers = await self._vouchers(date(1900, 1, 1), last,
-            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
+            "*,AllInventoryEntries.*,InventoryEntriesIn.*,InventoryEntriesOut.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
         exported_movements = []
         for voucher in vouchers:
             if not active(voucher): continue
-            lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
+            lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or (voucher.findall('INVENTORYENTRIESIN.LIST')+voucher.findall('INVENTORYENTRIESOUT.LIST')) or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
             for line in lines:
                 name = txt(line, "STOCKITEMNAME")
                 if name not in wanted_names:
@@ -674,6 +674,28 @@ class TallyGateway:
         root = xml_root(await route_tally_xml(self.client, xml))
         if num(root.findtext(".//CREATED") or "0") != 1 or num(root.findtext(".//ERRORS") or "0") != 0:
             raise LinkedPostingError("Tally did not confirm exactly one created voucher; recovery must read its identity before another write")
+
+
+async def verify_direct_stock(client, voucher, details, catalog):
+    """Conservative single-location stock proof for ordinary direct sales.
+
+    Multiple locations or batch tracking require the existing allocated movement
+    workflow. Rechecked under the posting company lock before a new write.
+    """
+    if voucher.voucher_type != 'Sales' or not details.stock_items:
+        return
+    masters = {row['name']: row for row in catalog['stock_items']}
+    if len(catalog.get('godowns') or []) != 1 or any(masters.get(row.name, {}).get('batchwise') for row in details.stock_items):
+        raise LinkedPostingError('Review warehouse or batch allocations before posting this stock invoice.')
+    gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
+    needed = {}
+    rows = [row.model_dump(mode='json') for row in details.stock_items]
+    for row in rows:
+        needed[row['name']] = needed.get(row['name'], Decimal(0)) + num(row['quantity'])
+    balances = await gateway.stock(rows)
+    for name, quantity in needed.items():
+        if num(balances[name]) < quantity:
+            raise LinkedPostingError(f'Insufficient verified stock for {name}. Post the matching purchase first or review the quantity.')
 
 
 def inventory_key(value):

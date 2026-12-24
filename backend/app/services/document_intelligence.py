@@ -223,9 +223,9 @@ def assess(data, profile, rows, memory=None):
         if value is not None or (invoice and field in ("document_number", "document_date", "currency", "total_amount", "buyer_name" if kind == "sales_invoice" else "vendor_name")):
             check(field, value, field.endswith("_amount") or field == "subtotal")
     lines = data.get("line_items") or []
-    if not isinstance(lines, list) or len(lines) > 300:
+    if not isinstance(lines, list) or len(lines) > 500:
         issues.append("Check the complete item table.")
-        lines = lines[:300] if isinstance(lines, list) else []
+        lines = lines[:500] if isinstance(lines, list) else []
     total, net, tax, gst, discount = [number(data.get(k)) for k in ("total_amount", "subtotal", "vat_amount", "gst_amount", "discount_amount")]
     parts = [number(data.get(k)) for k in ("cgst_amount", "sgst_amount", "igst_amount")]
     if any(v is not None for v in parts):
@@ -240,7 +240,18 @@ def assess(data, profile, rows, memory=None):
         if abs(net + (tax or 0) + (gst or 0) - (discount or 0) - total) > Decimal(".01"):
             issues.append("Subtotal, discount and tax do not reconcile to total.")
         rate = number(data.get("vat_rate"))
-        if tax is not None and rate is not None and abs((net-(discount or 0))*rate/100-tax) > Decimal(".01"):
+        source_lines = data.get('line_items') or []
+        line_rates = [number(row.get('vat_rate')) for row in source_lines if isinstance(row, dict)]
+        if len(line_rates) == len(source_lines) and source_lines and all(r is not None for r in line_rates):
+            from app.services.bookkeeping_policy import invoice_amounts
+            try:
+                prepared = invoice_amounts(data)
+                expected_tax = sum(number(row.get('amount'))*r/100 for row,r in zip(prepared['line_items'],line_rates))
+                if tax is not None and abs(expected_tax-tax) > min(Decimal('.10'),Decimal('.01')*len(line_rates)):
+                    issues.append('Check taxable base and VAT rate.')
+            except (ValueError, TypeError):
+                issues.append('Check taxable base and VAT rate.')
+        elif tax is not None and rate is not None and abs((net-(discount or 0))*rate/100-tax) > Decimal(".01"):
             issues.append("Check taxable base and VAT rate.")
     sums = []
     for i, item in enumerate(lines):
@@ -251,7 +262,11 @@ def assess(data, profile, rows, memory=None):
         if amount is not None:
             sums.append(amount)
         if None not in (q, price, amount) and abs(q*price-(disc or 0)-amount) > Decimal(".01"):
-            issues.append(f"Line {i+1}: quantity, price and discount do not reconcile.")
+            rate = number(item.get('vat_rate'))
+            gross_match = (rate is not None and rate > 0 and not disc and
+                           abs(q*price-amount*(1+rate/100)) <= Decimal('.01'))
+            if not gross_match:
+                issues.append(f"Line {i+1}: quantity, price and discount do not reconcile.")
         for k in ("description", "quantity", "unit_price", "discount_amount", "amount"):
             if item.get(k) is not None:
                 check(f"line_items.{i}.{k}", item[k], k != "description")

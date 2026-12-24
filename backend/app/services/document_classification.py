@@ -2,6 +2,38 @@
 from __future__ import annotations
 
 import re
+import copy
+
+
+def classify_source_heading(data):
+    """Recover only explicit document headings from independent source text."""
+    result = copy.deepcopy(data)
+    source = str(result.get('source_text') or result.get('source_title') or '')[:5000]
+    # A bank can issue a tax invoice for a fee already deducted. Require both
+    # an explicit fee heading and a named debited account before treating it
+    # as a bank payment. An ordinary bank invoice remains a purchase invoice.
+    fee_heading = re.search(r'^\s*tax invoice\s*[-–—]\s*bank (?:service )?(?:fee|charges?)\s*$', source, re.I | re.M)
+    deduction = re.search(r'\b(?:deducted|debited) from (?:the account\s+)?([^\r\n]+?)\s+on\s+(?:\d|\w+\s+\d)', source, re.I)
+    if fee_heading and deduction:
+        account = deduction.group(1).strip().rstrip('.,;')
+        if account and account.casefold() not in {'account', 'bank account', 'the account'}:
+            result['source_classification_original_type'] = result.get('document_type')
+            result['document_type'] = 'bank_charges_voucher'
+            result['bank_account'] = account
+            result['source_classification_reason'] = 'Explicit bank fee invoice and named account deduction'
+            result.pop('verified_declared_side', None)
+            return result
+    rules = ((r'BANK CHARGES (?:ADVICE|VOUCHER)', 'bank_charges_voucher'),
+             (r'BANK INTEREST (?:ADVICE|VOUCHER)', 'bank_interest_received_voucher'),
+             (r'PRO[ -]?FORMA (?:TAX )?INVOICE|(?:SALES )?QUOTATION|ESTIMATE', 'supporting_file'))
+    matches = {kind for heading,kind in rules if re.search(r'^\s*(?:'+heading+r')\s*$',source,re.I|re.M)}
+    if len(matches) == 1:
+        kind = next(iter(matches))
+        result['source_classification_original_type'] = result.get('document_type')
+        result['document_type'] = kind
+        result['source_classification_reason'] = 'Explicit heading in independent source text'
+        result.pop('verified_declared_side', None)
+    return result
 
 
 _SUPPORTING_FILENAME_RULES = (

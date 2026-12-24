@@ -87,6 +87,22 @@ def _source_note(data):
     return note
 
 
+async def requires_linked_notes(db, invoice_doc, data, *, purchase=False, existing_notes=None):
+    """Use linked movements only when source evidence actually references notes."""
+    if existing_notes or data.get('receipt_notes' if purchase else 'delivery_notes') or data.get('receipt_note_number' if purchase else 'delivery_note_number'):
+        return True
+    reference = _key(data.get('document_number') or data.get('invoice_number'))
+    if not reference:
+        return False
+    rows = (await db.execute(select(Document).where(Document.tenant_id == invoice_doc.tenant_id,
+        Document.client_id == invoice_doc.client_id, Document.id != invoice_doc.id,
+        Document.status.in_(['extracted','needs_review','reviewed','voucher_created'])))).scalars().all()
+    kinds = {'receipt_note','grn'} if purchase else {'delivery_note'}
+    return any((row.extracted_data or {}).get('document_type') in kinds and
+        _key((row.extracted_data or {}).get('related_invoice_number') or
+             (row.extracted_data or {}).get('reference_invoice_number')) == reference for row in rows)
+
+
 async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, purchase=False,item_aliases=None,existing_notes=None):
     """Return (notes, ready, message); only ready plans are suitable for linked posting."""
     note_label = "receipt note (GRN)" if purchase else "delivery note"
