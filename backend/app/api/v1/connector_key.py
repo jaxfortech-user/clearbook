@@ -136,6 +136,7 @@ async def list_connectors(
             "id": c.id,
             "name": c.name,
             "status": _live_status(c),
+            "companies": tunnel_manager.company_names(c.id) if tunnel_manager.is_connected(c.id) else [],
             "last_seen_at": c.last_seen_at.isoformat() if c.last_seen_at else None,
             "clients": assigned,
         })

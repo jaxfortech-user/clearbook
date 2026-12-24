@@ -1,53 +1,23 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { TallyPairingWizard } from "./tally-pairing-wizard";
 
-export type TallyWorkspace = { id: string; primary: boolean; connector_id: string | null;
-  pc_name: string; tally_company: string | null; verified: boolean; online: boolean };
-type Pc = { id: string; name: string; status: string };
-export const workspacePath = (id: string) => `/api/v1/clients/${id}/tally-workspaces`;
-
-export function TallyWorkspaces({ clientId }: { clientId: string }) {
-  const [rows, setRows] = useState<TallyWorkspace[]>([]);
-  const [pcs, setPcs] = useState<Pc[]>([]);
-  const [pc, setPc] = useState(""), [name, setName] = useState("");
-  const [busy, setBusy] = useState(false), [message, setMessage] = useState("");
-  async function load() {
-    const [workspaces, connectors] = await Promise.all([
-      api.get<TallyWorkspace[]>(workspacePath(clientId)),
-      api.get<{ connectors: Pc[] }>("/api/v1/connector/connectors")
-    ]);
-    setRows(workspaces); setPcs(connectors.connectors);
-  }
-  useEffect(() => { setRows([]); setPc(""); setName(""); setMessage("");
-    void load().catch(e => setMessage(e.message)); }, [clientId]); // eslint-disable-line react-hooks/exhaustive-deps
-  async function add() {
-    setBusy(true); setMessage("");
-    try {
-      const result = await api.post<{ sync: { added: number } }>(workspacePath(clientId),
-        { connector_id: pc, tally_company: name.trim() });
-      setMessage(`PC connected. ${result.sync.added} shared documents copied for review.`);
-      setPc(""); setName(""); await load();
-    } catch (e) { setMessage(e instanceof Error ? e.message : "Could not connect the PC."); }
-    finally { setBusy(false); }
-  }
-  return <section className="my-4 rounded-lg border p-4" aria-label="Tally PCs for this company">
-    <h2 className="font-semibold">Tally PCs for this company</h2>
-    <p>Each PC has its own Tally setup, approvals and posting history. Upload documents to the shared company once.</p>
-    <ul>{rows.map(row => <li key={row.id}>{row.pc_name} · {row.tally_company || "Company not configured"}
-      {row.primary && " · Primary"} · {row.verified ? "Verified" : "Setup required"}</li>)}</ul>
-    <div className="my-3 flex flex-wrap gap-2">
-      <select aria-label="Additional Tally PC" value={pc} onChange={e => setPc(e.target.value)} className="rounded border p-2">
-        <option value="">Select connected PC</option>
-        {pcs.filter(p => !rows.some(r => r.connector_id === p.id)).map(p =>
-          <option key={p.id} value={p.id}>{p.name} · {p.status}</option>)}
-      </select>
-      <input aria-label="Tally company name on additional PC" placeholder="Exact company name in Tally"
-        value={name} onChange={e => setName(e.target.value)} className="rounded border p-2" />
-      <button className="rounded border px-3" disabled={busy || !pc || !name.trim()} onClick={() => void add()}>
-        Connect additional PC</button>
-    </div>
-    <p>Set up each PC first in Settings → Tally PCs. Assign and verify the primary company before adding another. The company name must match the shared company or primary Tally name.</p>
-    {message && <p role="status">{message}</p>}
+export type TallyWorkspace = { id:string; primary:boolean; connector_id:string|null;
+  pc_name:string; tally_company:string|null; verified:boolean; online:boolean };
+export const workspacePath=(id:string)=>`/api/v1/clients/${id}/tally-workspaces`;
+export function TallyWorkspaces({clientId}:{clientId:string}){
+  const [rows,setRows]=useState<TallyWorkspace[]>([]),[error,setError]=useState("");
+  async function load(){try{setRows(await api.get<TallyWorkspace[]>(workspacePath(clientId)));setError("");}catch(e){setError(e instanceof Error?e.message:"Could not check Tally.");}}
+  useEffect(()=>{setRows([]);void load();const timer=setInterval(load,5000);return()=>clearInterval(timer);},[clientId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const primary=rows.find(r=>r.primary);
+  return <section className="my-4 rounded-xl border bg-white p-6" aria-label="Company Tally connection">
+    <div className="flex flex-wrap items-center justify-between gap-4"><div>
+      <h2 className="text-lg font-semibold">Tally connection</h2>
+      <p>{!primary?.connector_id?"Choose your PC and the company open in Tally.":!primary.online?`${primary.pc_name} is offline. Open the connector and Tally on that computer.`:!primary.verified?`${primary.pc_name} is online. Select the Tally company to finish setup.`:`Connected to ${primary.tally_company} on ${primary.pc_name}.`}</p>
+    </div><TallyPairingWizard clientId={clientId} label={primary?.verified?"Manage connection":"Connect this company"} onConnected={()=>void load()}/></div>
+    {rows.length>1&&<ul className="mt-4 space-y-2">{rows.map(row=><li key={row.id}>{row.pc_name} · {row.tally_company||"Choose company"} · {row.online?"Online":"Offline"} · {row.verified?"Verified":"Setup required"}</li>)}</ul>}
+    <p className="mt-3 text-sm text-slate-500">Use the same PC for multiple companies. Add another PC through Manage connection when needed. Each destination keeps its own posting history.</p>
+    {error&&<p role="alert">{error}</p>}
   </section>;
 }

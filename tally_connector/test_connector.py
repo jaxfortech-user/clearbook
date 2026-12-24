@@ -11,6 +11,32 @@ import httpx
 import connector as c
 
 
+class WizardLaunchTests(unittest.TestCase):
+    def test_wizard_runs_in_separate_process_and_reloads_after_save(self):
+        process = SimpleNamespace(poll=lambda: 0, wait=lambda: 0)
+        with patch.object(c, "_wizard_process", None), patch.object(
+            c.subprocess, "Popen", return_value=process
+        ) as launch, patch.object(c._reload, "set") as reload, patch.object(
+            c.threading, "Thread"
+        ) as thread:
+            c._launch_credentials_wizard()
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[0][-1], "--configure")
+            thread.call_args.kwargs["target"]()
+            reload.assert_called_once()
+
+    def test_cancelled_wizard_does_not_reload(self):
+        process = SimpleNamespace(poll=lambda: 1, wait=lambda: 1)
+        with patch.object(c, "_wizard_process", None), patch.object(
+            c.subprocess, "Popen", return_value=process
+        ), patch.object(c._reload, "set") as reload, patch.object(
+            c.threading, "Thread"
+        ) as thread:
+            c._launch_credentials_wizard()
+            thread.call_args.kwargs["target"]()
+            reload.assert_not_called()
+
+
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.dict(c._recovering, clear=True))

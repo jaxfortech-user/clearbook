@@ -673,30 +673,10 @@ function ClientDetailInner() {
         {/* ── TALLY TAB ── */}
         {tab === "tally" && (
           <div className={tallyStyles.stack}>
-            {/* Status banner */}
-            <div style={{ background: "#ffffff", border: "1px solid #e3e8f2", borderRadius: "12px", padding: "16px 20px", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
-              <div style={{ width: "36px", height: "36px", borderRadius: "9px", background: client?.tally_connected ? "#d1fae5" : "#f5f5f5", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                {client?.tally_connected
-                  ? <Wifi size={16} color="#059669" />
-                  : <WifiOff size={16} color="#5a6b89" />}
-              </div>
-              <div className={tallyStyles.rowTitle}>
-                <p style={{ fontSize: "13px", fontWeight: 600, color: "#192952", margin: 0 }}>
-                  {client?.tally_connected ? `Verified setup — ${client.tally_company}` : "Not connected to Tally"}
-                </p>
-                <p style={{ fontSize: "12px", color: "#5a6b89", margin: "2px 0 0" }}>
-                  {client?.tally_connected
-                    ? `${client.tally_host || "localhost"}:${client.tally_port || 9000}`
-                    : "Open Tally connection to map this client to a company."}
-                </p>
-              </div>
-              {client?.tally_last_sync && (
-                <span style={{ marginLeft: "auto", fontSize: "11px", color: "#5a6b89" }}>
-                  Last sync: {new Date(client.tally_last_sync).toLocaleDateString("en-AE")}
-                </span>
-              )}
-            </div>
-
+            <TallyWorkspaces clientId={String(id)} />
+            <details className={tallyStyles.panel + " " + tallyStyles.details}>
+              <summary>Advanced connection settings</summary>
+              <p className={tallyStyles.detailBody}>Use manual settings only when the guided connection cannot detect your Tally company.</p>
             <section aria-label="Connection settings" className={tallyStyles.panel}>
               <details className={tallyStyles.details}>
                 <summary>Tally connection</summary>
@@ -769,36 +749,8 @@ function ClientDetailInner() {
                 </div>
               </details>
 
-              <details className={tallyStyles.details + " " + tallyStyles.row}>
-                <summary>Connector credentials</summary>
-                <div className={tallyStyles.detailBody} style={{ display: "grid", gap: "10px" }}>
-                  <a href={`/settings/tally?clientId=${id}`}
-                    style={{ fontSize: "12px", color: "#2f52c4", fontWeight: 500, textDecoration: "none" }}
-                    onMouseEnter={e => (e.currentTarget.style.textDecoration = "underline")}
-                    onMouseLeave={e => (e.currentTarget.style.textDecoration = "none")}
-                  >
-                    Manage connector key →
-                  </a>
-                  <p style={{ fontSize: "12px", color: "#737373", margin: 0 }}>
-                    Use these credentials when running <strong>ClearbookConnector.exe</strong> on the Tally machine.
-                  </p>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 600 }}>Client ID</span>
-                    <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", alignItems: "center" }}>
-                      <code className={tallyStyles.clientId}>{id}</code>
-                      <button onClick={() => navigator.clipboard.writeText(id)}
-                        style={{ flexShrink: 0, width: "32px", height: "32px", borderRadius: "7px", border: "1px solid #e0e0e0", background: "#fff", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "#737373" }}
-                        title="Copy Client ID">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </details>
-
             </section>
-
-            <TallyWorkspaces clientId={String(id)} />
+            </details>
             <CompanyTallySetup clientId={String(id)} />
             <OpeningCutoverSetup clientId={id} />
           </div>

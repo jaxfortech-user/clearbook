@@ -250,8 +250,9 @@ def _build_tray_icon(stop_event: threading.Event):
         icon_obj["tray"].title = f"Clearbook Connector — {_status_text()}"
 
     def _on_settings(_icon, _item):
-        if change_credentials():
-            _reload.set()
+        # Tk must own the main thread. The Windows tray invokes callbacks
+        # outside that thread, so run the setup UI in a separate process.
+        _launch_credentials_wizard()
 
     def _on_toggle_autostart(_icon, _item):
         enabled = _is_autostart_enabled()
@@ -405,21 +406,44 @@ async def run_connector(stop_event=None, *, service=False):
         backoff = min(backoff * 2, BACKOFF_MAX)
 
 
+_wizard_lock = threading.Lock()
+_wizard_process = None
+
+
+def _launch_credentials_wizard():
+    global _wizard_process
+    with _wizard_lock:
+        if _wizard_process is not None and _wizard_process.poll() is None:
+            return
+        command = ([sys.executable, "--configure"] if getattr(sys, "frozen", False)
+                   else [sys.executable, str(Path(__file__).resolve()), "--configure"])
+        env = ({**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+               if getattr(sys, "frozen", False) else None)
+        try:
+            _wizard_process = subprocess.Popen(command, env=env)
+        except OSError:
+            log.exception("Could not open the connection wizard")
+            return
+        process = _wizard_process
+
+    def watch():
+        if process.wait() == 0:
+            _reload.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def _show_auth_error():
     try:
-        import tkinter as tk
-        from tkinter import messagebox
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        messagebox.showerror(
-            "Clearbook Connector — Auth Failed",
-            "Server rejected access. Check this PC's key in Jaxfor Finance > Settings > Tally PCs.\n"
-            "Use the tray menu > Change Credentials. The connector will keep retrying."
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            "Server rejected access. Open Settings > Tally PCs in Jaxfor Finance.\n"
+            "Use the tray menu > Change Credentials to pair this PC.",
+            "Jaxfor Connector — Authentication failed", 0x10
         )
-        root.destroy()
     except Exception:
-        pass
+        log.exception("Could not display authentication notice")
 
 
 _ES_CONTINUOUS = 0x80000000
@@ -477,4 +501,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--configure" in sys.argv[1:]:
+        sys.exit(0 if change_credentials() else 1)
     main()

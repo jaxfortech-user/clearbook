@@ -1,6 +1,13 @@
 # Jaxfor Tally PC setup
 
-In Jaxfor, open Settings → Tally PCs and select **Connect a Tally PC**.
+In Jaxfor, open the company's Tally tab and select **Connect this company**,
+or open Settings → Tally PCs and select **Connect to Tally**.
+Choose an existing PC, select the detected Tally company, then choose
+**Verify and connect**. An existing PC can serve multiple companies without
+another installation or pairing code. Offline PCs show instructions to open
+the connector, and the detected company list refreshes automatically.
+
+For a computer that has never been paired, select **Add a new PC**.
 Name the PC and generate a one-time code. Download the Windows setup on the
 computer running Tally, run it, and enter the code in the pairing window.
 Keep Tally open with the desired company loaded. The web wizard checks the

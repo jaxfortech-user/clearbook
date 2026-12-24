@@ -266,7 +266,7 @@ export default function ConnectorsPage() {
         {/* Unassigned warning */}
         {!loading && unassignedCount > 0 && listing && listing.connectors.length > 0 && (
           <div style={{ display: "flex", gap: "8px", alignItems: "center", padding: "10px 14px", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "8px", fontSize: "12.5px", color: "#92400e" }}>
-            <AlertCircle size={14} /> {unassignedCount} client{unassignedCount > 1 ? "s are" : " is"} not on any Tally PC and cannot post vouchers yet.
+            <AlertCircle size={14} /> {unassignedCount} compan{unassignedCount > 1 ? "ies are" : "y is"} awaiting setup. Open a company’s Tally tab to connect it when you are ready to post.
           </div>
         )}
 
@@ -276,7 +276,7 @@ export default function ConnectorsPage() {
             <div className={styles.detailBody} style={{ color: "#5a6b89", fontSize: "12.5px", display: "flex", gap: "8px", alignItems: "center" }}><Loader2 size={13} /> Loading…</div>
           ) : listing && listing.connectors.length === 0 ? (
             <div style={{ padding: "22px", textAlign: "center", color: "#737373", fontSize: "13px" }}>
-              No Tally PCs yet. Add your first PC below.
+              No computers connected yet. Choose Connect to Tally to add your first PC.
             </div>
           ) : (
             listing?.connectors.map((c) => {
@@ -306,15 +306,16 @@ export default function ConnectorsPage() {
                     </div>
                     <span style={{ fontSize: "12px", color: "#525252" }}>{c.clients.length} client{c.clients.length === 1 ? "" : "s"}</span>
                     {!isEditing && (
-                      <button onClick={() => startEdit(c)} style={btn()}>Manage clients</button>
+                      <TallyPairingWizard connectorId={c.id} label="Connect a company" onConnected={() => void load(true)} />
                     )}
                   </div>
 
                   {!isEditing && (
                     <details className={styles.details}>
-                      <summary>PC details and setup</summary>
+                      <summary>Advanced PC settings</summary>
                       <div className={styles.detailBody}>
                         <div className={styles.actions}>
+                          <button onClick={() => startEdit(c)} style={btn()}>Manage assignments</button>
                           <button onClick={() => downloadSetupFile(c.id, connectorFetch).catch((e: any) => setError(e.message))} style={btn()}>
                             <Download size={12} /> Setup file
                           </button>
@@ -384,7 +385,7 @@ export default function ConnectorsPage() {
           )}
 
           <details className={styles.details + " " + styles.row}>
-            <summary>Add Tally PC</summary>
+            <summary>Advanced manual PC setup</summary>
             <div className={styles.detailBody + " " + styles.actions}>
               <input
                 value={newName}
@@ -407,7 +408,7 @@ export default function ConnectorsPage() {
             <ol>
               <li>Open Tally and the company for the clients on this PC.</li>
               <li>Enable Tally Gateway Server on port 9000 (F12 → Advanced Configuration).</li>
-              <li>Run ClearbookConnector.exe and use the setup file or paste the key. It starts automatically with Windows afterwards.</li>
+              <li>Choose Connect to Tally above. Reuse an existing PC or choose Add a new PC for a one-time installation and pairing.</li>
               <li>Keep the PC on and Tally open during working hours; the status above shows when it is reachable.</li>
             </ol>
           </div>

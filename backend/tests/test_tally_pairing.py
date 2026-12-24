@@ -41,6 +41,44 @@ class PairingTests(unittest.IsolatedAsyncioTestCase):
         self.session.close()
         self.engine.dispose()
 
+    async def test_existing_pc_cannot_be_linked_from_another_firm(self):
+        self.session.add(TallyConnector(id='pc', tenant_id='other', name='Other PC',
+                                       api_key='cb_test', status='connected'))
+        self.session.commit()
+        with patch.object(pairing.tunnel_manager, 'company_names') as names:
+            with self.assertRaises(HTTPException) as exc:
+                await pairing.connect_existing_company('pc',
+                    pairing.PairCompany(client_id='client', tally_company='Workshop'), self.db, self.admin)
+            self.assertEqual(exc.exception.status_code, 404)
+            names.assert_not_called()
+
+    async def test_assigned_pc_still_requires_company_identity_verification(self):
+        self.session.add(TallyConnector(id='pc', tenant_id='firm', name='Office',
+                                       api_key='cb_test', status='connected'))
+        self.session.commit()
+        root = SimpleNamespace(id='client', tenant_id='firm', name='Workshop', trade_name=None,
+                               connector_id='pc', tally_company='Workshop', tally_setup={})
+        catalog = dict(company_guid='guid', company='Workshop', synced_at='2026-05-01')
+        with patch.object(pairing.tunnel_manager, 'is_connected', return_value=True), patch.object(
+                pairing.tunnel_manager, 'tally_alive', return_value=True), patch.object(
+                pairing.tunnel_manager, 'company_names', return_value=['Workshop']), patch(
+                'app.api.v1.tally_workspaces.root_company', AsyncMock(return_value=root)), patch(
+                'app.services.linked_tally.TallyGateway') as gateway, patch(
+                'app.services.audit_service.log', AsyncMock()):
+            gateway.return_value.inventory_masters = AsyncMock(return_value=catalog)
+            result = await pairing.connect_existing_company('pc',
+                pairing.PairCompany(client_id='client', tally_company='Workshop'), self.db, self.admin)
+            gateway.return_value.inventory_masters.assert_awaited_once()
+            self.assertEqual(root.tally_setup['company_guid'], 'guid')
+            self.assertTrue(result['connected'])
+
+    async def test_existing_pc_connection_requires_administrator(self):
+        with self.assertRaises(HTTPException) as exc:
+            await pairing.connect_existing_company('pc',
+                pairing.PairCompany(client_id='client', tally_company='Workshop'), self.db,
+                SimpleNamespace(role='ca_staff', tenant_id='firm'))
+        self.assertEqual(exc.exception.status_code, 403)
+
     async def test_one_time_code_and_tenant_scope(self):
         created = await pairing.create_pairing(pairing.PairName(name='Office'), self.db, self.admin)
         row = self.session.get(TallyPairing, created['id'])

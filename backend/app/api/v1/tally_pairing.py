@@ -103,7 +103,22 @@ async def connect_pairing_company(pairing_id: str, body: PairCompany,
         TallyPairing.tenant_id == user.tenant_id))).scalar_one_or_none()
     if not row or not row.connector_id or not row.redeemed_at:
         raise HTTPException(409, 'Pair the PC first.')
-    pc = row.connector_id
+    return await connect_pc_company(row.connector_id, body, db, user)
+
+
+@admin_router.post('/connectors/{connector_id}/company')
+async def connect_existing_company(connector_id: str, body: PairCompany,
+                                   db=Depends(get_db), user=Depends(get_current_user)):
+    require_admin(user)
+    return await connect_pc_company(connector_id, body, db, user)
+
+
+async def connect_pc_company(pc, body, db, user):
+    # Check firm ownership before reading live company names or changing mappings.
+    connector = (await db.execute(select(TallyConnector).where(
+        TallyConnector.id == pc, TallyConnector.tenant_id == user.tenant_id))).scalar_one_or_none()
+    if not connector:
+        raise HTTPException(404, 'Tally PC not found.')
     name = body.tally_company.strip()
     if not tunnel_manager.tally_alive(pc) or not tunnel_manager.is_connected(pc) or name not in tunnel_manager.company_names(pc):
         raise HTTPException(409, 'Open this company in Tally and wait for the PC to reconnect.')
@@ -117,17 +132,18 @@ async def connect_pairing_company(pairing_id: str, body: PairCompany,
     if root.connector_id and root.connector_id != pc:
         result = await create_workspace(root.id, WorkspaceCreate(connector_id=pc, tally_company=name), db, user)
         return {'workspace_id': result['workspace']['id'], 'connected': True}
-    if root.connector_id == pc:
-        if root.tally_company != name:
-            raise HTTPException(409, 'This PC is already assigned to a different company name.')
-        return {'workspace_id': root.id, 'connected': True}
-    if (root.tally_setup or {}).get('company_guid'):
-        raise HTTPException(409, 'This company has a previous verified connection. Review it in the company Tally tab.')
+    if root.connector_id == pc and root.tally_company and root.tally_company != name:
+        raise HTTPException(409, 'This PC is already assigned to a different company name.')
+    previous_guid = (root.tally_setup or {}).get('company_guid')
+    if previous_guid and root.connector_id != pc:
+        raise HTTPException(409, 'This company has a previous verified connection. Review its connection before changing PCs.')
     root.connector_id, root.tally_company = pc, name
     root.tally_host, root.tally_port = 'localhost', 9000
     root.tally_connector_status = 'connected'
     catalog = await TallyGateway(root, name, date.today(), date.today()).inventory_masters()
-    root.tally_setup = {'company_guid': catalog['company_guid'], 'company': catalog['company'],
+    if previous_guid and previous_guid != catalog['company_guid']:
+        raise HTTPException(409, 'The Tally company identity has changed. Review the existing connection before continuing.')
+    root.tally_setup = {**(root.tally_setup or {}), 'company_guid': catalog['company_guid'], 'company': catalog['company'],
         'catalog': catalog, 'checked_at': catalog['synced_at'], 'status': 'inventory_discovered'}
     root.tally_last_sync = datetime.utcnow()
     await log(db, 'client', root.id, 'tally_pc_paired', client_id=root.id, tenant_id=root.tenant_id,
