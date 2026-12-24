@@ -16,6 +16,16 @@ Suite 4, Waterfront, Ajman, UAE / TRN {OUR}"""
 
 
 class SourceIdentityTests(unittest.TestCase):
+    def test_customer_recipient_heading_in_both_directions(self):
+        text = TEXT.replace("Bill to", "Customer / recipient")
+        for trn, role, side in [(OUR, "buyer", "supplier_invoice"),
+                                (OTHER, "issuer", "our_sales_invoice")]:
+            self.assertEqual(resolve_side(text, trn)["role"], role)
+            result = classify_invoice_direction(
+                {"document_type": "sales_invoice", "source_text": text}, trn)
+            self.assertEqual(result["verified_declared_side"], side)
+        self.assertIsNone(resolve_side(text, "111111111111111")["role"])
+
     def test_multiple_companies_and_directions(self):
         for company, name, street, city in [
             (OUR, "Orchid Imports Ltd", "Warehouse 7, Industrial Area", "Sharjah"),
