@@ -19,11 +19,31 @@ if [[ -e "$mail_file" || -L "$mail_file" ]]; then
   fi
 fi
 previous="$(docker inspect --format '{{.Image}}' clearbook_api 2>/dev/null || true)"
+signup_was_enabled=0
+if docker exec clearbook_api python -c 'from app.core.config import settings; import sys; sys.exit(not settings.SIGNUP_ENABLED)' 2>/dev/null; then
+  signup_was_enabled=1
+fi
+require_public_signup="${REQUIRE_PUBLIC_SIGNUP:-1}"
+if [[ "$require_public_signup" != 0 && "$require_public_signup" != 1 ]]; then
+  echo "REQUIRE_PUBLIC_SIGNUP must be 0 or 1" >&2
+  exit 1
+fi
 backup_dir="$HOME/.clearbook-release-backups"
 mkdir -p "$backup_dir"
 chmod 700 "$backup_dir"
 docker build --build-arg "RELEASE_SHA=$release" -t "$image" .
 export ECR_IMAGE="$image"
+# Refuse configuration drift that would close an already public registration
+# flow. Check the candidate with its actual Compose environment before downtime.
+if [[ "$signup_was_enabled" = 1 || "$require_public_signup" = 1 ]]; then
+  "${compose[@]}" run --rm --no-deps -T api python -c '
+from app.core.config import settings
+from app.services.signup import enabled
+assert settings.SIGNUP_ENABLED, "Deployment would disable public signup"
+enabled()
+print("Public signup configuration is preserved")
+'
+fi
 if [[ -f "$mail_file" ]]; then
   "${compose[@]}" run --rm --no-deps -T api python -c '
 from app.services.email_delivery import email_ready, settings
@@ -42,8 +62,11 @@ docker rm -f clearbook_api 2>/dev/null || true
 if "${compose[@]}" up -d --no-deps api; then
   for attempt in $(seq 1 60); do
     if docker exec clearbook_api python -c "import json,urllib.request; r=json.load(urllib.request.urlopen('http://localhost:8000/health/ready',timeout=3)); assert r['release']=='$release'" 2>/dev/null; then
-      echo "Release $release is ready"
-      exit 0
+      if { [[ "$signup_was_enabled" = 0 && "$require_public_signup" = 0 ]]; } || docker exec clearbook_api python -c 'from app.services.signup import enabled; enabled()' 2>/dev/null; then
+        echo "Release $release is ready"
+        exit 0
+      fi
+      break
     fi
     sleep 2
   done

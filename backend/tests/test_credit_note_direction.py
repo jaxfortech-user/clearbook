@@ -82,7 +82,7 @@ class ExistingCreditNoteTests(unittest.IsolatedAsyncioTestCase):
                                            NS(scalar_one_or_none=lambda:client)]),commit=AsyncMock())
         before=copy.deepcopy(doc.extracted_data)
         with patch('app.api.v1.documents._doc_to_dict',return_value={'declared_side':doc.declared_side}):
-            result=await get_document('doc',db,NS(tenant_id='firm'))
+            result=await get_document('doc',db,NS(tenant_id='firm', role='staff'))
         self.assertEqual(result['extracted_data']['verified_declared_side'],'supplier_credit_note')
         self.assertEqual(doc.extracted_data,before)
         self.assertEqual(doc.declared_side,'our_credit_note')

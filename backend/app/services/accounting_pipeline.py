@@ -230,8 +230,14 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
             raise HTTPException(422,'VAT must be between zero and the document total')
         if data.get('subtotal') is not None and abs(Decimal(str(data['subtotal']))+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount)))>Decimal('.01'):
             raise HTTPException(422,'Net amount plus VAT differs from the invoice total')
-        if details.stock_items and abs(sum(s.amount for s in details.stock_items)+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount)))>Decimal('.01'):
-            raise HTTPException(422,'Stock values plus VAT differ from the invoice total')
+        if details.stock_items and sum(s.amount for s in details.stock_items)+Decimal(str(v.tax_amount or 0))-Decimal(str(v.amount))>Decimal('.01'):
+            raise HTTPException(422,'Stock values plus VAT exceed the invoice total')
+        if details.stock_items:
+            from app.services.trading_details import stock_ledger_remainders
+            try:
+                stock_ledger_remainders(entries, details.stock_items, v.voucher_type)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         if live:
             if details.stock_items:
                 from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
@@ -370,6 +376,56 @@ async def _refresh_nonstock_draft(db, doc, v, client, user):
     return replacement
 
 
+async def _refresh_missing_stock_draft(db, doc, v, client, user):
+    """Recover legacy machine drafts whose goods were suppressed by a service line.
+
+    Retain the original proposal and never replace reviewed, edited or submitted
+    accounting. A failed rebuild rolls back both the replacement and rejection.
+    """
+    from app.services.line_classification import line_kind
+    from app.api.v1.documents import prepare_document_voucher
+    from app.services.audit_service import log
+    if v.voucher_type not in ('Sales', 'Purchase') or v.stock_items:
+        return None
+    scope = dict(tenant_id=client.tenant_id, client_id=client.id)
+    doc = (await db.execute(select(Document).filter_by(id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    v = (await db.execute(select(Voucher).filter_by(id=v.id, document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    if (doc.status != 'voucher_created' or doc.corrections or v.status != 'draft'
+            or v.stock_items or v.delivery_notes or v.receipt_notes or v.approved_entries
+            or v.approved_at or v.approved_by or v.tally_linked_posting or v.tally_sync_at
+            or v.tally_voucher_id or v.tally_verified_at or v.tally_verification
+            or v.tally_post_started_at or v.tally_post_attempt_id):
+        return None
+    if not any(line_kind(line) == 'stock' for line in (doc.extracted_data or {}).get('line_items') or []):
+        return None
+    review = (await db.execute(select(AccountingReview).filter_by(document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if review and (review.reviewed_at or review.reviewed_by or review.reviewed_fingerprint):
+        return None
+    history = (await db.execute(select(AuditLog.action).filter_by(
+        entity_type='voucher', entity_id=v.id, client_id=client.id).where(
+        (AuditLog.tenant_id == client.tenant_id) | AuditLog.tenant_id.is_(None)))).scalars().all()
+    if history != ['created_from_document']:
+        return None
+    async with db.begin_nested():
+        v.status = 'rejected'
+        v.rejection_reason = 'Superseded by restored source stock lines'
+        await db.flush()
+        result = await prepare_document_voucher(doc.id, db, user)
+        replacement = (await db.execute(select(Voucher).filter_by(
+            id=result['voucher_id'], document_id=doc.id, **scope))).scalar_one()
+        if (not replacement.stock_items or replacement.voucher_type != v.voucher_type
+                or replacement.amount != v.amount or replacement.party_name != v.party_name
+                or replacement.bill_ref != v.bill_ref):
+            raise HTTPException(422, 'Review the restored stock proposal before replacing this draft.')
+        await validate_proposal(db, doc, replacement, client)
+        await log(db, 'voucher', v.id, 'draft_stock_restored', **scope,
+                  details={'replacement_id': replacement.id})
+    return replacement
+
+
 async def prepare_document(db,doc,user):
     """Conservative automatic preparation; every exception stays visible in review."""
     from app.api.v1.documents import create_voucher_from_document,_with_corrections
@@ -443,6 +499,9 @@ async def prepare_document(db,doc,user):
         replacement = await _refresh_nonstock_draft(db, doc, v, client, user)
         if replacement:
             return await set_review(db,doc,'ready_for_review',voucher=replacement,client=client)
+        replacement = await _refresh_missing_stock_draft(db, doc, v, client, user)
+        if replacement:
+            return await _prepare_review(db, doc, replacement, client, user)
         if v.voucher_type in ('Sales','Purchase') and v.invoice_subtype=='item_invoice':
             edited = (await db.execute(select(AuditLog.id).filter_by(tenant_id=client.tenant_id,
                 client_id=client.id,entity_type='voucher',entity_id=v.id,action='trading_details_updated')

@@ -4,12 +4,16 @@ from datetime import date
 from fastapi import HTTPException
 from sqlalchemy import select
 from app.models.ledger import Ledger
+from app.services.line_classification import line_kind, SERVICE_UNITS
 from app.services.linked_tally import TallyGateway, txt, inventory_key
 
 SERVICE_ACCOUNTS = {
     "freight": ("Freight & Delivery Expenses", "Indirect Expenses"),
     "repairs": ("Repairs & Maintenance", "Indirect Expenses"),
     "courier": ("Courier Charges", "Direct Expenses"),
+    "rent": ("Rent Expense", "Indirect Expenses"),
+    "utilities": ("Utilities Expense", "Indirect Expenses"),
+    "labour": ("Service Charges", "Indirect Expenses"),
 }
 
 # Only explicit non-stock lines qualify. A seller of office equipment may
@@ -24,8 +28,12 @@ NONSTOCK_ACCOUNTS = {
 def nonstock_account(line):
     if not isinstance(line, dict) or line.get("batch"):
         return None
+    if line_kind(line) == "asset":
+        return ("Equipment", "Fixed Assets")
     units = {inventory_key(line.get(field)) for field in ("unit", "per")} - {""}
-    if not units or not units <= {"job", "jobs", "service", "services"}:
+    if not units and inventory_key(line.get("description")) in {"warehouse rent", "advertising expense"}:
+        return NONSTOCK_ACCOUNTS[inventory_key(line["description"])]
+    if not units or not units <= SERVICE_UNITS:
         return None
     return NONSTOCK_ACCOUNTS.get(inventory_key(line.get("description")))
 
@@ -46,6 +54,12 @@ def expense_category(text):
         categories.add("freight")
     if re.search(r"\b(repair|repairs|maintenance|servicing)\b", text):
         categories.add("repairs")
+    if re.search(r"\b(?:rent|rental)\b", text):
+        categories.add("rent")
+    if re.search(r"\b(?:utilities|electricity|water bill|utility)\b", text):
+        categories.add("utilities")
+    if re.search(r"\b(?:labou?r|service charges?)\b", text):
+        categories.add("labour")
     return next(iter(categories)) if len(categories) == 1 else None
 
 
@@ -67,7 +81,19 @@ def service_category(data):
 async def select_service_expense(db, client, data):
     if data.get("document_type") != "purchase_invoice" or data.get("default_expense_ledger"):
         return data
-    accounts = {nonstock_account(line) for line in data.get("line_items") or []}
+    lines = data.get("line_items") or []
+    if any(line_kind(line) == "stock" for line in lines) and any(line_kind(line) != "stock" for line in lines):
+        selected = []
+        for line in lines:
+            if line_kind(line) in {"service", "asset"}:
+                candidate = await select_service_expense(db, client, {**data, "invoice_subtype": "accounting_invoice",
+                    "expense_type": "service", "line_items": [line]})
+                line = {**line, "ledger_name": candidate.get("default_expense_ledger")}
+            selected.append(line)
+        return {**data, "line_items": selected}
+    if lines and all(line_kind(line) == "stock" for line in lines):
+        return data
+    accounts = {nonstock_account(line) for line in lines}
     exact = next(iter(accounts)) if len(accounts) == 1 else None
     category = service_category(data)
     lines = data.get("line_items") or []
@@ -77,8 +103,8 @@ async def select_service_expense(db, client, data):
     if not category and not exact:
         if not lines or data.get("expense_type") != "service" or any(
                 not isinstance(line, dict) or line.get("batch") or
-                inventory_key(line.get("unit")) not in {"", "job", "jobs", "service", "services"} or
-                inventory_key(line.get("per")) not in {"", "job", "jobs", "service", "services"}
+                inventory_key(line.get("unit")) not in (SERVICE_UNITS | {""}) or
+                inventory_key(line.get("per")) not in (SERVICE_UNITS | {""})
                 for line in lines):
             return data
         names = {inventory_key(line.get("description")) for line in lines}
@@ -95,6 +121,15 @@ async def select_service_expense(db, client, data):
     nodes = await gateway.collection("ServiceExpenseAccounts", "Ledger", ["Name", "Parent"])
     candidates = [(txt(node, "NAME") or node.get("NAME", ""), txt(node, "PARENT"))
                   for node in nodes]
+    # A no-unit service description that exactly names an existing account
+    # must not bypass duplicate names or the existing account's group.
+    if not description and len(lines) == 1 and not lines[0].get("unit") and not lines[0].get("per"):
+        exact_name = inventory_key(lines[0].get("description"))
+        named = [(name, group) for name, group in candidates if inventory_key(name) == exact_name]
+        if named:
+            if len(named) != 1 or inventory_key(named[0][1]) not in {"direct expenses", "indirect expenses"}:
+                return data
+            return {**result, "invoice_subtype": "accounting_invoice", "default_expense_ledger": named[0][0]}
     if description:
         matches = [(name, group) for name, group in candidates if inventory_key(name) == description]
         if len(matches) != 1 or inventory_key(matches[0][1]) not in {"direct expenses", "indirect expenses"}:

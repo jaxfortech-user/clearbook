@@ -46,7 +46,6 @@ async def ledger_proposals(db, client, voucher):
         if expected_group and row.group == expected_group:
             return True
         return ((voucher.voucher_type or '').lower() == 'purchase'
-                and not normalize_stock_items(voucher.stock_items, voucher.voucher_type)
                 and (row.tally_name, row.group) in SERVICE_ACCOUNTS.values())
 
     result={key: {'name': matches[0].tally_name, 'group': matches[0].group}

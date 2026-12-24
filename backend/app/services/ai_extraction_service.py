@@ -412,16 +412,12 @@ def _pdf_to_image(pdf_path: str) -> tuple[bytes, str]:
 
 # -- Voucher suggestion (called by POST /documents/{id}/create-voucher) -------
 
-PHYSICAL_UNITS = {
-    "kg", "kgs", "g", "gm", "l", "ltr", "ltrs", "ml", "pc", "pcs", "piece", "pieces", "nos", "no",
-    "unit", "units", "box", "boxes", "bag", "bags", "ctn", "carton", "cartons", "roll", "rolls",
-    "sheet", "sheets", "drum", "drums", "can", "cans", "m", "mtr", "meter", "meters", "sqft", "ton", "tonne",
-}
-
+from app.services.line_classification import physical_unit, line_kind
+from app.services.expense_selection import nonstock_account, expense_category, SERVICE_ACCOUNTS
 
 def _is_physical_unit(unit) -> bool:
     """True only for units that describe physical goods. Service, bill, month and hour lines are not goods."""
-    return str(unit or "").strip().lower() in PHYSICAL_UNITS
+    return physical_unit(unit)
 
 
 def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None) -> dict:
@@ -482,27 +478,25 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         if computed_subtotal > 0:
             subtotal = computed_subtotal
 
-    # Service and courier lines are expenses even when an OCR model assigns a
-    # physical-looking unit. Never auto-create stock for these categories.
+    # Classify each line. An invoice may contain goods, services and assets.
     courier_ledger = _courier_ledger(extracted_data)
-    is_service = extracted_data.get("expense_type") == "service" or any(
-        term in " ".join(str(li.get("description") or "").lower() for li in line_items)
-        for term in ("service", "consult", "maintenance", "repair", "delivery", "freight", "shipping")
-    )
-
-    # Build stock_items only for actual goods, not service/courier expenses.
-    has_stock_items = (
-        invoice_subtype == "item_invoice"
-        and not is_service
-        and courier_ledger is None
-        and any(li.get("quantity") and _is_physical_unit(li.get("unit")) for li in line_items)
-    )
+    goods_lines = [li for li in line_items if line_kind(li) == "stock"]
+    other_lines = [li for li in line_items if line_kind(li) != "stock"]
+    has_stock_items = bool(goods_lines)
+    is_service = bool(other_lines) and not goods_lines
+    if has_stock_items:
+        invoice_subtype = "item_invoice"
+    elif line_items:
+        invoice_subtype = "accounting_invoice"
+    if doc_type == "credit_note" and any(float(li.get("amount") or 0) <= 0 for li in goods_lines):
+        return {"needs_review": True, "review_reason": "Confirm the original invoice and physical return valuation before preparing stock.",
+                "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
     stock_items = []
     # Default cost centre for the invoice (fallback for each line)
     invoice_cost_centre = extracted_data.get("cost_centre") or None
 
     if has_stock_items:
-        for li in line_items:
+        for li in goods_lines:
             qty = li.get("quantity")
             if qty is None:
                 continue
@@ -511,11 +505,38 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                 "quantity": float(qty),
                 "unit": li.get("unit") or li.get("per") or "Nos",
                 "unit_price": float(li.get("unit_price") or 0),
+                "discount_amount": li.get("discount_amount") or 0,
                 "per": li.get("per") or li.get("unit") or "Nos",
                 "amount": float(li.get("amount") or 0),
                 "vat_rate": float(li.get("vat_rate") or vat_rate or 0),
                 "cost_centre": li.get("cost_centre") or invoice_cost_centre,
             })
+
+    if stock_items:
+        from app.services.trading_details import normalize_stock_items
+        stock_kind = ("Credit Note" if own and vendor.strip().casefold() == own else "Debit Note") if doc_type == "credit_note" else ("Purchase" if doc_type == "purchase_invoice" else "Sales")
+        stock_items = normalize_stock_items(stock_items, stock_kind)
+        for item in stock_items:
+            item["unit"] = item["per"]
+
+    nonstock_entries = []
+    if goods_lines and doc_type in ("sales_invoice", "purchase_invoice"):
+        for li in other_lines:
+            if line_kind(li) == "unknown":
+                return {"needs_review": True, "review_reason": "Confirm the unit and accounting classification for each invoice line.",
+                        "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+            account = nonstock_account(li)
+            category = expense_category(li.get("description"))
+            ledger = (li.get("ledger_name") or extracted_data.get("default_expense_ledger")
+                      or (account[0] if account else SERVICE_ACCOUNTS[category][0] if category else None))
+            if doc_type == "sales_invoice":
+                ledger = "Sales Account"
+            if not ledger:
+                return {"needs_review": True, "review_reason": "Choose the expense ledger for the non-stock invoice lines.",
+                        "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+            nonstock_entries.append({"ledger_name": ledger, "is_debit": doc_type == "purchase_invoice",
+                "amount": round(float(li.get("amount") or 0), 2), "notes": "Non-stock invoice line: " + str(li.get("description") or ""),
+                "cost_centre": li.get("cost_centre") or invoice_cost_centre})
 
     # VAT ledger name with rate if known
     vat_label_in = f"Input VAT {vat_rate}%" if vat_rate else "Input VAT"
@@ -759,6 +780,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                 "notes": "Purchase/expense (excl VAT)",
                 "cost_centre": invoice_cost_centre,
             })
+        entries.extend(nonstock_entries)
         if vat_amount > 0:
             entries.append({
                 "ledger_name": vat_label_in,
@@ -795,6 +817,7 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
                 })
         else:
             entries.append({"ledger_name": "Sales Account", "is_debit": False, "amount": round(subtotal, 2), "notes": "Revenue", "cost_centre": invoice_cost_centre})
+        entries.extend(nonstock_entries)
         if vat_amount > 0:
             entries.append({
                 "ledger_name": vat_label_out,

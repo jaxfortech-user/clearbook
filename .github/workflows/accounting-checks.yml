@@ -46,6 +46,8 @@ jobs:
         run: alembic upgrade head
       - name: Regressions and PostgreSQL concurrency
         run: python -W ignore::DeprecationWarning -m unittest discover -s tests
+      - name: Preserve public signup through deployment
+        run: bash tests/deploy_signup.sh scripts/deploy_backend.sh
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -62,6 +64,7 @@ jobs:
       - run: npm run build
       - run: node node_modules/playwright-core/cli.js install --with-deps chromium
       - run: npm run test:review
+      - run: node tests/automatic-masters.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

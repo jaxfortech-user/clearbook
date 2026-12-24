@@ -186,8 +186,11 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Delivery Expense", ledgers)
         self.nodes["delivery expense"] = ET.fromstring('<LEDGER NAME="Delivery Expense"><PARENT>Indirect Expenses</PARENT></LEDGER>')
         result = self.propose(documents=docs)
-        self.assertTrue(any("equivalent ledgers" in w for w in result["warnings"]))
-        self.assertFalse(any(r["selected"] for r in result["ledgers"] if r["name"] in (name, "Delivery Expense")))
+        # Reuse the uniquely matching live expense account rather than
+        # offering a duplicate under the default freight account name.
+        ledgers = {r["name"]: r for r in result["ledgers"]}
+        self.assertNotIn(name, ledgers)
+        self.assertTrue(ledgers["Delivery Expense"]["selected"])
 
     def test_expense_and_bank_evidence_never_uses_supplier_bank(self):
         invoice = self.invoice()
@@ -260,7 +263,23 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
             body.review_key = plan["review_key"]
             await api.generated_import("one", body, self.db, self.user)
             reserve.assert_awaited_once()
+
             body.items[0].name = "Other"
             with self.assertRaises(HTTPException):
                 await api.generated_import("one", body, self.db, self.user)
             reserve.assert_awaited_once()
+
+    def test_service_account_ambiguity_does_not_create_another_default(self):
+        invoice = self.invoice()
+        invoice.declared_side = "supplier_invoice"
+        invoice.extracted_data.update(source_text="Supplier LLC\nTRN: 100000000000002\nBill to: Example\nTRN: 100000000000001",
+            expense_type="service", line_items=[dict(description="Premises rental", unit="Month", quantity=1)])
+        for name in ("Office Rent", "Warehouse Rental"):
+            self.nodes[name.casefold()] = ET.fromstring(f'<LEDGER NAME="{name}"><PARENT>Indirect Expenses</PARENT></LEDGER>')
+        result = self.propose(documents=[invoice])
+        self.assertNotIn("Rent Expense", {row["name"] for row in result["ledgers"]})
+        self.assertTrue(any("Choose one" in warning for warning in result["warnings"]))
+        self.nodes["office rent"].find("PARENT").text = "Operating expenses"
+        result = self.propose(documents=[invoice])
+        self.assertNotIn("Rent Expense", {row["name"] for row in result["ledgers"]})
+        self.assertTrue(any("Review the expense group" in warning for warning in result["warnings"]))

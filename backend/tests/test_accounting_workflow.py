@@ -275,7 +275,7 @@ class WorkflowAccessTests(unittest.IsolatedAsyncioTestCase):
         try:
             async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
                 for template, operations in app.openapi()['paths'].items():
-                    if not template.startswith('/api/v1/') or template in ('/api/v1/auth/login','/api/v1/auth/trial','/api/v1/auth/trial/verify','/api/v1/auth/google'):continue
+                    if not template.startswith('/api/v1/') or template in ('/api/v1/auth/login','/api/v1/auth/trial','/api/v1/auth/trial/verify','/api/v1/auth/google','/api/v1/tally-pairing/redeem'):continue
                     path=re.sub(r'\{[^}]+\}','00000000-0000-0000-0000-000000000001',template)
                     for method in operations:
                         if method not in ('get','post','put','patch','delete'):continue

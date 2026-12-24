@@ -1,0 +1,45 @@
+"""Shared, conservative line classification for setup and voucher preparation."""
+import re
+
+UNIT_GROUPS = (
+    ("Pcs", "pc", "piece", "pieces", "no", "nos", "number", "numbers"),
+    ("kg", "kgs", "kilogram", "kilograms"), ("g", "gm", "grams"),
+    ("L", "lt", "ltr", "ltrs", "litre", "litres", "liter", "liters"),
+    ("m", "mtr", "mtrs", "meter", "meters", "metre", "metres"),
+    ("Roll", "rolls"), ("Pack", "packs"), ("Bag", "bags"),
+    ("Box", "boxes"), ("Set", "sets"), ("Ream", "reams"),
+    ("ml",), ("unit", "units"), ("ctn", "carton", "cartons"),
+    ("sheet", "sheets"), ("drum", "drums"), ("can", "cans"),
+    ("sqft",), ("ton", "tonne"),
+)
+SERVICE_UNITS = {"job", "jobs", "service", "services", "month", "months", "hour", "hours", "hr", "hrs", "visit", "visits", "day", "days", "week", "weeks"}
+
+
+def canonical_unit(value):
+    value = str(value or "").strip()
+    return next((group[0] for group in UNIT_GROUPS if value.casefold() in {v.casefold() for v in group}), value)
+
+
+def physical_unit(value):
+    return any(str(value or "").strip().casefold() in {v.casefold() for v in group} for group in UNIT_GROUPS)
+
+
+def line_kind(line):
+    if not isinstance(line, dict):
+        return "unknown"
+    description = str(line.get("description") or "").casefold()
+    # A product name alone never proves capitalisation. Require explicit use.
+    if re.search(r"\b(?:fixed asset|workshop asset|office asset|capital equipment|for (?:own|internal) use)\b", description):
+        return "asset"
+    unit = str(line.get("unit") or line.get("per") or "").strip().casefold()
+    if unit in SERVICE_UNITS:
+        return "service"
+    if re.search(r"\b(?:labou?r|consulting|consultation|repair service|maintenance service|courier service|service charges?|shipping charges?|delivery charges?|freight charges?)\b", description):
+        return "service"
+    # Kits, boxes and other physical products can legitimately contain words
+    # like service, repair or delivery. Physical units take precedence here.
+    if physical_unit(unit):
+        return "stock"
+    if re.search(r"\b(?:labou?r|consulting|consultation|freight|courier|rent|utilities|electricity|maintenance|repair service|service charge|shipping charge|delivery charge)\b", description):
+        return "service"
+    return "unknown"

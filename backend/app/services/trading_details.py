@@ -31,6 +31,38 @@ class StockLine(BaseModel):
         return self
 
 
+def stock_ledger_remainders(entries, stock_items, voucher_type):
+    """Remove inventory allocations exactly once, leaving mixed service values.
+
+    Shared by approval validation and XML export. Never consume a different
+    ledger, cost centre, party bill allocation or accounting direction.
+    """
+    from collections import defaultdict
+    allocated = defaultdict(Decimal)
+    debit = str(voucher_type).casefold() in {"purchase", "credit note"}
+    default = {"purchase": "Purchase Account", "credit note": "Sales Return",
+               "debit note": "Purchase Return"}.get(str(voucher_type).casefold(), "Sales Account")
+    for raw in stock_items:
+        item = raw.model_dump() if isinstance(raw, StockLine) else raw
+        key = (str(item.get("ledger_name") or default).casefold(), str(item.get("cost_centre") or "").casefold())
+        allocated[key] += Decimal(str(item["amount"]))
+    result = []
+    for raw in entries:
+        entry = dict(raw)
+        key = (str(entry.get("ledger_name") or "").casefold(), str(entry.get("cost_centre") or "").casefold())
+        amount = Decimal(str(entry.get("amount") or 0))
+        if entry.get("is_debit") == debit and not entry.get("bill_ref"):
+            used = min(amount, allocated[key])
+            allocated[key] -= used
+            amount -= used
+        if amount:
+            entry["amount"] = str(amount)
+            result.append(entry)
+    if any(amount > Decimal("0.01") for amount in allocated.values()):
+        raise ValueError("Stock allocations exceed their financial ledger and cost centre amounts")
+    return result
+
+
 def normalize_stock_items(stock_items, voucher_type):
     """Convert extracted/legacy stock rows to the strict Tally stock-line shape."""
     kind = str(voucher_type or "").casefold()
@@ -46,6 +78,18 @@ def normalize_stock_items(stock_items, voucher_type):
         item["per"] = item.get("per") or item.get("unit")
         item["ledger_name"] = item.get("ledger_name") or item.get("ledger") or default_ledger
         item["cost_centre"] = item.get("cost_centre") or item.get("cost_center")
+        discount = Decimal(str(item.get("discount_amount") or 0))
+        if not discount.is_finite() or discount < 0:
+            raise ValueError("Line discount must be finite and non-negative")
+        if discount:
+            qty = Decimal(str(item.get("quantity") or 0))
+            rate = Decimal(str(item.get("unit_price") or 0))
+            amount = Decimal(str(item.get("amount") or 0))
+            if not all(v.is_finite() for v in (qty, rate, amount)) or qty <= 0 or abs(qty * rate - discount - amount) > Decimal("0.01"):
+                raise ValueError("Printed rate less line discount must reconcile to the net line amount")
+            # Tally receives a reconciled effective net rate. Printed rate and
+            # discount remain on the source document and its revision history.
+            item["unit_price"] = str((amount / qty).quantize(Decimal("0.000001")))
         # VAT is carried at voucher level; stock line VAT fields from extraction
         # are not part of the linked Tally stock-line contract.
         normalized.append({key: value for key, value in item.items() if key in allowed})

@@ -329,8 +329,8 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
             raise HTTPException(422, f"Complete and save invoice details before approval: {exc}")
         if details.stock_items:
             subtotal = sum(s.amount for s in details.stock_items)
-            if abs(subtotal + Decimal(str(v.tax_amount or 0)) - Decimal(str(v.amount))) > Decimal("0.01"):
-                raise HTTPException(422, "Stock total plus VAT must equal the voucher total")
+            if subtotal + Decimal(str(v.tax_amount or 0)) - Decimal(str(v.amount)) > Decimal("0.01"):
+                raise HTTPException(422, "Stock total plus VAT cannot exceed the voucher total")
             expected = {}
             for s in details.stock_items:
                 key = (s.ledger_name.casefold(), (s.cost_centre or "").casefold())
@@ -338,7 +338,7 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
             debit = (v.voucher_type or "").lower() in ("purchase", "credit note")
             for (ledger, cc), total in expected.items():
                 actual = sum(Decimal(str(e.get("amount") or 0)) for e in (approved or []) if str(e.get("ledger_name") or "").casefold() == ledger and str(e.get("cost_centre") or "").casefold() == cc and e.get("is_debit") == debit)
-                if abs(actual - total) > Decimal("0.01"):
+                if actual + Decimal("0.01") < total:
                     raise HTTPException(422, f"Item allocations for {ledger} / {cc or 'no cost centre'} do not match the financial ledger entries")
     # Refuse blank or zero rows, and unbalanced entries, before anything can reach Tally.
     if not approved or any(not str(e.get("ledger_name") or "").strip() or not math.isfinite(float(e.get("amount") or 0)) or float(e.get("amount") or 0) <= 0 for e in approved):

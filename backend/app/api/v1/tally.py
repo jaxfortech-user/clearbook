@@ -365,11 +365,17 @@ def _build_voucher_xml(company, voucher_type, date, narration, entries,
                                   if bool(e.get('is_debit',True)) != _is_purchase_inv), '')
     _stock_ledger = {"purchase": "Purchase Account", "sales": "Sales Account",
                      "credit note": "Sales Returns", "debit note": "Purchase Returns"}.get(tally_vch_type.lower(), "Sales Account")
-    allocated_stock_ledgers = {str(item.get("ledger_name") or _stock_ledger).casefold() for item in stock_items or []}
+    from app.services.trading_details import stock_ledger_remainders
+    remainders = stock_ledger_remainders(entries, stock_items, tally_vch_type) if is_item_invoice else entries
+    # Remove only the value allocated to inventory, preserving services on the
+    # same ledger and cost centre. Rebuild consolidated amounts from residuals.
+    if is_item_invoice:
+        consolidated.clear()
+        for entry in remainders:
+            key = (entry["ledger_name"], entry.get("is_debit", True), entry.get("bill_ref") or "", entry.get("cost_centre") or "")
+            consolidated[key] += float(entry["amount"]) * (-1 if entry.get("is_debit", True) else 1)
+            entry_meta[key] = entry
     for (ledger_name, is_debit, ref_key, cc_key), tally_amount in consolidated.items():
-        # Item invoices post the stock ledger through the stock-item allocation, so skip the voucher-level line.
-        if is_item_invoice and ledger_name.casefold() in allocated_stock_ledgers and is_debit == _is_purchase_inv:
-            continue
         _is_party_line = ledger_name == party_ledger_name
         is_deemed_positive = "Yes" if is_debit else "No"
         entry = entry_meta[(ledger_name, is_debit, ref_key, cc_key)]

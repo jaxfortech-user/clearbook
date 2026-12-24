@@ -53,7 +53,7 @@ class TradingRequirementsTests(unittest.TestCase):
 
     def test_modes_and_precision(self):
         for mode in ("accounting_invoice", "as_voucher", "item_invoice"):
-            raw = _build_voucher_xml("Test", "Purchase", date(2026, 4, 15), "", [dict(ledger_name="Purchase Account", amount=9, is_debit=True), dict(ledger_name="Supplier", amount=9, is_debit=False)], invoice_subtype=mode, stock_items=[self.stock()] if mode == "item_invoice" else [])
+            raw = _build_voucher_xml("Test", "Purchase", date(2026, 4, 15), "", [dict(ledger_name="Purchase Account", amount=9, is_debit=True, cost_centre="Operations"), dict(ledger_name="Supplier", amount=9, is_debit=False)], invoice_subtype=mode, stock_items=[self.stock()] if mode == "item_invoice" else [])
             root = ET.fromstring(raw)
             self.assertEqual(root.findtext(".//ISINVOICE") == "Yes", mode != "as_voucher")
             if mode == "item_invoice":
@@ -62,7 +62,7 @@ class TradingRequirementsTests(unittest.TestCase):
 
     def test_readback_rejects_wrong_stock_cost_centre_and_quantity(self):
         item = self.stock()
-        root = ET.fromstring(_build_voucher_xml("Test", "Purchase", date(2026, 4, 15), "", [dict(ledger_name="Purchase Account", amount=9, is_debit=True), dict(ledger_name="Supplier", amount=9, is_debit=False)], invoice_subtype="item_invoice", stock_items=[item]))
+        root = ET.fromstring(_build_voucher_xml("Test", "Purchase", date(2026, 4, 15), "", [dict(ledger_name="Purchase Account", amount=9, is_debit=True, cost_centre="Operations"), dict(ledger_name="Supplier", amount=9, is_debit=False)], invoice_subtype="item_invoice", stock_items=[item]))
         self.assertTrue(verify_stock_readback(root, [item]))
         cc = root.find(".//ALLINVENTORYENTRIES.LIST//COSTCENTREALLOCATIONS.LIST/NAME")
         cc.text = "Wrong department"

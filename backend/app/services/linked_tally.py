@@ -825,11 +825,8 @@ def resolve_inventory_mappings(details, catalog, mappings, *, default_missing_go
 
 
 def _unit_equivalent(source, target):
-    groups = ({"m", "meter", "meters", "metre", "metres"}, {"pc", "pcs", "piece", "pieces", "no", "nos", "number", "numbers"},
-              {"kg", "kgs", "kilogram", "kilograms"}, {"l", "lt", "ltr", "litre", "litres", "liter", "liters"},
-              {"roll", "rolls"}, {"pack", "packs"}, {"bag", "bags"}, {"box", "boxes"}, {"set", "sets"})
-    a, b = inventory_key(source), inventory_key(target)
-    return a == b or any(a in group and b in group for group in groups)
+    from app.services.line_classification import canonical_unit
+    return canonical_unit(source).casefold() == canonical_unit(target).casefold()
 
 
 def apply_inventory_mappings(details, catalog, mappings):

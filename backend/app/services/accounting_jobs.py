@@ -60,11 +60,13 @@ def claim_statement(now):
     other=aliased(AccountingJob)
     busy=select(other.id).where(other.id!=AccountingJob.id,other.tenant_id==AccountingJob.tenant_id,
         func.coalesce(other.client_id,other.target_id)==func.coalesce(AccountingJob.client_id,AccountingJob.target_id),
+        ~or_(and_(AccountingJob.action=='extract',other.action=='master_discovery'),
+             and_(AccountingJob.action=='master_discovery',other.action=='extract')),
         other.state=='running',other.lease_until>now).correlate(AccountingJob).exists()
     return select(AccountingJob).where(~busy,or_(
         and_(AccountingJob.state.in_(['queued','retry']),AccountingJob.available_at<=now),
         and_(AccountingJob.state=='running',AccountingJob.lease_until<now)
-    )).order_by(AccountingJob.available_at,AccountingJob.created_at).with_for_update(skip_locked=True).limit(1)
+    )).order_by((AccountingJob.action != "extract"), AccountingJob.available_at,AccountingJob.created_at).with_for_update(skip_locked=True).limit(1)
 
 async def claim_job():
     async with AsyncSessionLocal() as db:
@@ -260,7 +262,7 @@ async def execute_job(job):
         raise HTTPException(422,'Unknown accounting work action')
 
 async def run_owned_job(job):
-    lock_key=int.from_bytes(hashlib.sha256(f'{job.tenant_id}:{job.client_id or job.target_id}'.encode()).digest()[:8],'big',signed=True)
+    lock_key=int.from_bytes(hashlib.sha256((f'discover:{job.tenant_id}:{job.client_id or job.target_id}' if job.action=='master_discovery' else f'{job.tenant_id}:{job.client_id or job.target_id}').encode()).digest()[:8],'big',signed=True)
     async with engine.connect() as connection:
         locked=await connection.scalar(text('SELECT pg_try_advisory_lock(:key)'),{'key':lock_key})
         if not locked: return {'state':'retry','contention':True,'message':'Company work is already running'}

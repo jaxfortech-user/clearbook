@@ -10,8 +10,8 @@ class InvoiceDirectionAssignmentTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.user = SimpleNamespace(tenant_id='tenant', role='ca_admin', email='ca@example.test')
         self.client = SimpleNamespace(id='buyer', tenant_id='tenant', trn='100000000000001',
-                                      name='Buyer LLC', tally_company='Buyer LLC')
-        self.doc = SimpleNamespace(id='doc', tenant_id='tenant', client_id=None,content_hash=None,
+                                      name='Buyer LLC', tally_company='Buyer LLC', parent_client_id=None)
+        self.doc = SimpleNamespace(id='doc', tenant_id='tenant', client_id=None,content_hash=None,source_document_id=None,
             declared_side='our_sales_invoice', status='extracted', corrections={'invoice_number': 'Reviewed-123'},
             extracted_data={'document_type': 'sales_invoice', 'source_text':
                 'Supplier / issuer\nSupplier LLC\nTRN: 100000000000002\n'
@@ -19,9 +19,10 @@ class InvoiceDirectionAssignmentTests(unittest.IsolatedAsyncioTestCase):
 
     def database(self):
         results = []
-        for row in [self.doc, self.client]:
+        for row in [self.doc, None, self.client]:
             result = MagicMock()
             result.scalar_one_or_none.return_value = row
+            result.first.return_value = None
             results.append(result)
         return SimpleNamespace(execute=AsyncMock(side_effect=results), commit=AsyncMock())
 

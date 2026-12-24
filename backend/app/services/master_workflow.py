@@ -98,8 +98,12 @@ async def locked_setup(db, client, target, guid):
 
 
 async def process(db, work, user):
-    client = (await db.execute(select(Client).where(Client.id == work.client_id,
-        Client.tenant_id == work.tenant_id).with_for_update())).scalar_one_or_none()
+    query = select(Client).where(Client.id == work.client_id, Client.tenant_id == work.tenant_id)
+    # Read-only discovery can wait for a connector without locking out upload
+    # completion. Approved master writes retain the company row lock.
+    if work.action != "master_discovery":
+        query = query.with_for_update()
+    client = (await db.execute(query)).scalar_one_or_none()
     if not client or not client.is_active:
         raise HTTPException(409, "Company is unavailable.")
     if work.action == "master_discovery":

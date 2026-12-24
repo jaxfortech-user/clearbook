@@ -97,7 +97,7 @@ async def run(args, hashes):
     check(0 < len(hashes) == len(set(hashes)) == args.count <= 500 and
           all(re.fullmatch("[a-f0-9]{64}", h) for h in hashes), "Check manifest hashes and count")
     batch = hashlib.sha256((args.client + "".join(sorted(hashes))).encode()).hexdigest()[:24]
-    prefix = ("refresh-dates-v1:" if args.recheck_dates else "refresh-v1:") + batch + ":"
+    prefix = ("refresh-dates-v1:" if getattr(args, "recheck_dates", False) else "refresh-v1:") + batch + ":"
     async with AsyncSessionLocal() as db, db.begin():
         client = (await db.execute(select(Client).filter_by(id=args.client, is_active=True)
                                    .with_for_update())).scalar_one()
@@ -149,7 +149,7 @@ async def run(args, hashes):
                       details=dict(batch=batch, tokens=usage.total_tokens, suggestions=len(categories)))
         for d in docs:
             new = refresh(d.extracted_data, client.trn, d.corrections, categories)
-            if args.recheck_dates:
+            if getattr(args, "recheck_dates", False):
                 new = recheck_dates(new)
             print(d.file_name, "TRN flags", len(new.get("trn_review") or []), "field warnings",
                   len((new.get("intelligence") or {}).get("issues") or []))

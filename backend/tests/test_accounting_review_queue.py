@@ -926,3 +926,102 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('FOR UPDATE SKIP LOCKED',sql)
         self.assertEqual(issue_state('Source delivery notes are missing for DN1'),'waiting_for_documents')
         self.assertEqual(issue_state('Ledger has a conflicting group'),'needs_attention')
+
+
+    async def test_extraction_is_claimable_while_tally_discovery_is_running(self):
+        now = datetime.utcnow()
+        discovery = AccountingJob(id="discovery", tenant_id=self.user.tenant_id,
+            client_id=self.client.id, actor_id=self.user.id, action="master_discovery",
+            target_id=self.client.id, request_key="discover-new", state="running",
+            attempts=1, lease_until=now + timedelta(minutes=10), available_at=now)
+        extraction = AccountingJob(id="extraction", tenant_id=self.user.tenant_id,
+            client_id=self.client.id, actor_id=self.user.id, action="extract",
+            target_id=self.doc.id, request_key="extract-new", state="queued",
+            attempts=0, available_at=now)
+        preparation = AccountingJob(id="preparation", tenant_id=self.user.tenant_id,
+            client_id=self.client.id, actor_id=self.user.id, action="prepare",
+            target_id=self.doc.id, request_key="prepare-new", state="queued",
+            attempts=0, available_at=now)
+        self.session.add_all([discovery, extraction, preparation]); self.session.commit()
+        claimed = (await self.db.execute(jobs.claim_statement(now))).scalar_one_or_none()
+        self.assertEqual(claimed.id, extraction.id)
+        extraction.state = "running"; extraction.lease_until = now + timedelta(minutes=10)
+        self.session.commit()
+        self.assertIsNone((await self.db.execute(jobs.claim_statement(now))).scalar_one_or_none())
+        discovery.state = "done"; self.session.commit()
+        self.assertIsNone((await self.db.execute(jobs.claim_statement(now))).scalar_one_or_none())
+        extraction.state = "done"; self.session.commit()
+        self.assertEqual((await self.db.execute(jobs.claim_statement(now))).scalar_one().id, preparation.id)
+
+
+    async def test_missing_stock_draft_rebuild_is_atomic_idempotent_and_review_safe(self):
+        from app.services.accounting_pipeline import _refresh_missing_stock_draft
+        from app.models.audit_log import AuditLog
+        from app.services.ai_extraction_service import suggest_voucher_entries
+        self.doc.declared_side = 'our_sales_invoice'
+        self.doc.extracted_data = dict(document_type='sales_invoice', invoice_subtype='item_invoice',
+            vendor_name='Company A', buyer_name='External Customer', subtotal=300, total_amount=315,
+            vat_amount=15, vat_rate=5, line_items=[
+                dict(description='Repair kit', unit='Set', quantity=1, unit_price=100, amount=100),
+                dict(description='Installation labour', unit='Job', quantity=1, unit_price=200, amount=200)])
+        self.v.voucher_type = 'Sales'; self.v.invoice_subtype = 'item_invoice'
+        self.v.amount = 315; self.v.party_name = 'External Customer'; self.v.bill_ref = 'INV1'
+        self.db.add(AuditLog(entity_type='voucher', entity_id=self.v.id, action='created_from_document',
+            client_id=self.client.id, tenant_id=self.client.tenant_id))
+        self.session.commit()
+        async def rebuild(doc_id, db, user):
+            suggested = suggest_voucher_entries(self.doc.extracted_data, 'Company A')
+            replacement = Voucher(id='replacement-' + str(create.await_count), document_id=self.doc.id, tenant_id=self.client.tenant_id,
+                client_id=self.client.id, voucher_type='Sales', invoice_subtype='item_invoice',
+                stock_items=suggested['stock_items'], ledger_entries=suggested['entries'],
+                amount=315, party_name=self.v.party_name, bill_ref=self.v.bill_ref, status='draft',
+                voucher_date=self.v.voucher_date)
+            db.add(replacement); await db.flush()
+            return {'voucher_id': replacement.id}
+        with patch('app.api.v1.documents.prepare_document_voucher', new=AsyncMock(side_effect=rebuild)) as create, patch(
+                'app.services.accounting_pipeline.validate_proposal', new=AsyncMock()) as validate:
+            # Every protected state leaves the original untouched.
+            for obj, field, value in [(self.review, 'reviewed_by', 'reviewer'), (self.v, 'status', 'pending_approval'),
+                                     (self.v, 'tally_voucher_id', 'posted'), (self.doc, 'corrections', {'subtotal': 300})]:
+                old = getattr(obj, field); setattr(obj, field, value); self.session.commit()
+                self.assertIsNone(await _refresh_missing_stock_draft(self.db, self.doc, self.v, self.client, self.user))
+                setattr(obj, field, old); self.session.commit()
+            create.assert_not_awaited()
+            validate.side_effect = HTTPException(422, 'Missing stock master')
+            with self.assertRaises(HTTPException):
+                await _refresh_missing_stock_draft(self.db, self.doc, self.v, self.client, self.user)
+            self.assertEqual(self.session.get(Voucher, 'proposal').status, 'draft')
+            self.assertEqual(self.session.query(Voucher).filter(Voucher.id != 'proposal').count(), 0)
+            validate.side_effect = None
+            replacement = await _refresh_missing_stock_draft(self.db, self.doc, self.v, self.client, self.user)
+            self.assertEqual(self.v.status, 'rejected')
+            self.assertEqual(len(replacement.stock_items), 1)
+            self.assertIsNone(await _refresh_missing_stock_draft(self.db, self.doc, replacement, self.client, self.user))
+            self.assertEqual(self.session.query(Voucher).filter_by(status='draft').count(), 1)
+
+
+    async def test_mixed_discounted_invoice_passes_real_source_validation_and_approval(self):
+        from app.services.ai_extraction_service import suggest_voucher_entries
+        from app.services.accounting_pipeline import validate_proposal
+        from app.api.v1.vouchers import record_voucher_approval, VoucherApproveRequest
+        self.client.trn = '100000000000001'
+        self.doc.declared_side = 'our_sales_invoice'
+        self.doc.extracted_data = dict(document_type='sales_invoice', document_number='MIX-1',
+            document_date='2026-05-20', invoice_subtype='item_invoice', expense_type='service',
+            source_text='Company A\nTRN: 100000000000001\nBill to: External Customer\nTRN: 100000000000002',
+            vendor_name='Company A', buyer_name='External Customer', subtotal=350, total_amount=367.5,
+            vat_amount=17.5, vat_rate=5, line_items=[
+                dict(description='Parts', quantity=1, unit='Set', unit_price=160, discount_amount=10, amount=150),
+                dict(description='Installation labour', quantity=1, unit='Job', unit_price=200, amount=200)])
+        proposal = suggest_voucher_entries(self.doc.extracted_data, 'Company A')
+        self.v.voucher_type = 'Sales'; self.v.invoice_subtype = 'item_invoice'
+        self.v.stock_items = proposal['stock_items']; self.v.ledger_entries = proposal['entries']
+        self.v.amount = 367.5; self.v.tax_amount = 17.5; self.v.party_name = 'External Customer'
+        self.v.bill_ref = 'MIX-1'; self.v.status = 'pending_approval'
+        await self.db.flush()
+        await validate_proposal(self.db, self.doc, self.v, self.client, live=False)
+        result = await record_voucher_approval(self.v.id, VoucherApproveRequest(), self.db, self.user)
+        self.assertEqual(result['status'], 'approved')
+        self.assertEqual(len(self.v.stock_items), 1)
+        self.assertEqual(self.v.approved_entries, proposal['entries'])
+        self.assertIsNotNone(self.v.approved_at)

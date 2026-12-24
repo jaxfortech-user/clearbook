@@ -103,9 +103,12 @@ async def live(client, guid):
     return result
 
 
-async def local(db, client):
-    rows = (await db.execute(select(Ledger).where(Ledger.tenant_id == client.tenant_id,
-        Ledger.client_id == client.id, Ledger.is_active.is_(True)).with_for_update())).scalars().all()
+async def local(db, client, *, lock=True):
+    query = select(Ledger).where(Ledger.tenant_id == client.tenant_id,
+        Ledger.client_id == client.id, Ledger.is_active.is_(True))
+    if lock:
+        query = query.with_for_update()
+    rows = (await db.execute(query)).scalars().all()
     result = {}
     for row in rows:
         key = inventory_key(row.tally_name)

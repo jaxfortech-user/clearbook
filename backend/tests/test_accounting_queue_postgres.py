@@ -229,7 +229,7 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
         async def execute(job):
             async with self.sessions() as db: await db.commit()
             entered.set(); await release.wait(); return {'state':'done'}
-        job=SimpleNamespace(tenant_id='tenant',client_id='company',target_id='source')
+        job=SimpleNamespace(tenant_id='tenant',client_id='company',target_id='source',action='prepare')
         with patch.object(jobs,'execute_job',new=execute):
             first=asyncio.create_task(jobs.run_owned_job(job))
             try:
@@ -253,3 +253,38 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             result=await review_queue('company',0,50,db,user,state='ready_for_review')
             self.assertEqual(result['total'],1); self.assertEqual(result['counts']['ready_for_review'],1)
             self.assertEqual(result['items'][0]['document_id'],'source')
+
+
+    async def test_extraction_can_complete_while_company_discovery_waits(self):
+        discovery = await self.enqueue('discovery', action='master_discovery')
+        claimed = await jobs.claim_job()
+        self.assertEqual(claimed.id, discovery.id)
+        extraction = await self.enqueue('extraction', action='extract')
+        current = await jobs.claim_job()
+        self.assertEqual(current.id, extraction.id)
+        await self.enqueue('preparation', action='prepare')
+        self.assertIsNone(await jobs.claim_job())
+        await jobs.finish(current, 'done', {})
+        self.assertIsNone(await jobs.claim_job())
+        await jobs.finish(claimed, 'done', {})
+        self.assertEqual((await jobs.claim_job()).action, 'prepare')
+
+    async def test_discovery_lock_does_not_block_extraction_company_lock(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        async def execute(job):
+            if job.action == 'master_discovery':
+                entered.set()
+                await release.wait()
+            return {'state': 'done'}
+        discovery = SimpleNamespace(tenant_id='tenant', client_id='company', target_id='company', action='master_discovery')
+        extraction = SimpleNamespace(tenant_id='tenant', client_id='company', target_id='source', action='extract')
+        with patch.object(jobs, 'execute_job', new=execute):
+            first = asyncio.create_task(jobs.run_owned_job(discovery))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                result = await asyncio.wait_for(jobs.run_owned_job(extraction), 5)
+                self.assertEqual(result['state'], 'done')
+            finally:
+                release.set()
+                await first

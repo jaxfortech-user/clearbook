@@ -14,10 +14,11 @@ from app.models.document import Document
 from app.models.party import Party
 from app.services import ledger_import as chart
 from app.services.company_setup import requirements
-from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account
+from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account, expense_category
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
-UNITS = ("Pcs", "kg", "L", "m", "Roll", "Pack", "Bag", "Box", "Set", "Ream")
+from app.services.line_classification import line_kind, canonical_unit, physical_unit
+
 AUTO_SCORE = 85
 
 def safe_group(value):
@@ -69,7 +70,7 @@ def category_votes(documents):
     votes = defaultdict(dict)
     for doc in documents:
         data = doc.extracted_data or {}
-        if not isinstance(data, dict) or data.get("invoice_subtype") != "item_invoice" or data.get("expense_type") == "service":
+        if not isinstance(data, dict) or not any(line_kind(line) == "stock" for line in data.get("line_items") or []):
             continue
         checks = data.get("intelligence") or {}
         coverage = data.get("extraction_coverage") or {}
@@ -151,12 +152,7 @@ SIDES = {"our_sales_invoice", "supplier_invoice", "our_credit_note", "supplier_c
 BANK_SIDES = {"our_receipt_voucher", "our_payment_voucher", "contra_voucher",
               "bank_charges_voucher", "bank_interest_received_voucher"}
 JOURNAL_GROUPS = {key(name): group for group, names in STARTERS.items() for name in names}
-PATTERNS = {
-    "Warehouse Rent": r"\bwarehouse rent\b",
-    "Advertising Expense": r"\b(advertising|marketing)\b",
-    "Utilities Expense": r"\b(electricity|utilities|water bill)\b",
-    "Office Equipment": r"\b(office equipment|laptop|printer)\b",
-}
+
 
 
 def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
@@ -192,6 +188,30 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     votes = category_votes(documents)
     indexed = catalog_index(catalog)
 
+    def service_ledger(category, source, score):
+        # Reuse a unique company expense account before proposing a new name.
+        # Multiple plausible accounts require review, not another duplicate.
+        matches, uncertain = {}, []
+        for k, node in nodes.items():
+            name, group = node.get("NAME") or txt(node, "NAME"), txt(node, "PARENT")
+            if expense_category(name) == category and key(group) in {"direct expenses", "indirect expenses"}:
+                matches[k] = (name, group)
+            elif expense_category(name) == category and group not in chart.GROUPS:
+                uncertain.append(name)
+        if not matches:
+            for k, row in saved.items():
+                if expense_category(row.tally_name) == category and key(row.group) in {"direct expenses", "indirect expenses"}:
+                    matches[k] = (row.tally_name, row.group)
+        if uncertain:
+            warnings.append(f"{source} · Review the expense group for " + ", ".join(uncertain) +
+                            " before creating another matching account.")
+        elif len(matches) > 1:
+            warnings.append(f"{source} · Choose one of the matching company expense accounts: " +
+                            ", ".join(name for name, _ in matches.values()))
+        else:
+            account = next(iter(matches.values())) if matches else SERVICE_ACCOUNTS[category]
+            ledger(*account, source, score=score)
+
     def item(name, unit, source, batch=False, quantity=None, score=None):
         k = key(name)
         alias = aliases.get(k)
@@ -207,13 +227,13 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             if k in stock and not stock[k]["existing"]:
                 del stock[k]
             return
-        canonical = next((u for u in UNITS if _unit_equivalent(unit, u)), unit.strip())
+        canonical = canonical_unit(unit)
         unit = units.get(key(unit)) or (matches[0] if matches else canonical)
         try:
             value = Decimal(str(quantity or 0))
             places = max(0, -value.normalize().as_tuple().exponent) if value.is_finite() else 7
             if score is not None and (not value.is_finite() or value <= 0 or
-                                      not any(_unit_equivalent(unit, u) for u in UNITS)):
+                                      not physical_unit(unit)):
                 score = min(score, 60)
         except (InvalidOperation, TypeError):
             places = 7
@@ -362,7 +382,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                              re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(data.get("vat_amount"))) and
                              Decimal(str(data["vat_amount"])) > 0)
             ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, confirmed, score)
-        goods = data.get("invoice_subtype") == "item_invoice" and data.get("expense_type") != "service"
+        goods = any(line_kind(line) == "stock" for line in data.get("line_items") or [])
         lines = [line for line in data.get("line_items") or [] if isinstance(line, dict)]
         if goods and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
             group = "Purchase Accounts" if supplier else "Sales Accounts"
@@ -371,23 +391,31 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if not goods and draft["kind"] == "supplier":
             category = service_category(data)
             if category:
-                ledger(*SERVICE_ACCOUNTS[category], doc.file_name, score=score)
+                service_ledger(category, doc.file_name, score)
         for line in lines:
             label = str(line.get("description") or "").strip()
             account = nonstock_account(line) if supplier else None
             if account:
                 ledger(*account, doc.file_name, score=score)
-            elif goods:
+            elif line_kind(line) == "service":
+                if supplier:
+                    category = service_category({"invoice_subtype": "accounting_invoice", "line_items": [line]})
+                    if category:
+                        service_ledger(category, doc.file_name, score)
+                    else:
+                        warnings.append(f"{doc.file_name} · Confirm the expense account for {label}.")
+                else:
+                    ledger("Sales Account", "Sales Accounts", doc.file_name, score=score)
+            elif line_kind(line) == "asset":
+                warnings.append(f"{doc.file_name} · Review asset accounting for {label}.")
+            elif line_kind(line) == "stock":
                 item(label, str(line.get("per") or line.get("unit") or ""), doc.file_name,
                      bool(line.get("batch")), line.get("quantity"), score)
-            elif draft["kind"] == "supplier":
-                for name, pattern in PATTERNS.items():
-                    if re.search(pattern, label, re.I):
-                        ledger(name, "Fixed Assets" if name == "Office Equipment" else "Indirect Expenses",
-                               doc.file_name, name != "Office Equipment", score)
+            elif line_kind(line) == "unknown":
+                warnings.append(f"{doc.file_name} · Confirm the unit and accounting classification for {label}.")
     # Pending vouchers corroborate units but have no extraction confidence.
     for row in sorted(pending, key=lambda r: (r["name"], r["unit"])):
-        if row["status"] != "matched" and not nonstock_account({"description": row["name"], "unit": row["unit"]}):
+        if row["status"] != "matched" and line_kind({"description": row["name"], "unit": row["unit"]}) == "stock" and not nonstock_account({"description": row["name"], "unit": row["unit"]}):
             item(row["name"], row["unit"], "Pending voucher")
     identity_conflicts(people, nodes, conflicts, warnings)
     for k, person in people.items():
@@ -501,7 +529,7 @@ async def generate(db, client, user, *, discovery=False):
     documents = await scoped(Document, Document.status.in_(["extracted", "needs_review", "reviewed", "verified",
                                                            "voucher_created", "approved"]))
     banks = await scoped(BankReconciliation, BankReconciliation.status != "archived")
-    saved = await chart.local(db, client)
+    saved = await chart.local(db, client, lock=not discovery)
     proposal = propose(client, catalog, nodes, saved, parties, documents,
                        [b.bank_account for b in banks], await requirements(db, client, catalog))
     proposal["source_versions"] = {d.id: d.updated_at.isoformat() for d in documents}

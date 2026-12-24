@@ -54,6 +54,14 @@ class VoucherLedgerSetupTests(unittest.IsolatedAsyncioTestCase):
                 result=exc
         return result,sender,audit
 
+    async def test_mixed_purchase_can_prepare_its_saved_standard_service_account(self):
+        self.voucher.stock_items = [dict(name="Paper", quantity=1, unit_price=100, per="Pcs", amount=100)]
+        self.voucher.approved_entries = [dict(ledger_name="Service Charges", amount=20, is_debit=True)]
+        self.rows = [
+            NS(tally_name="Service Charges", group="Indirect Expenses")]
+        proposals = await ledger_proposals(self.db, self.client, self.voucher)
+        self.assertEqual(proposals['service charges'], dict(name="Service Charges", group="Indirect Expenses"))
+
     async def test_create_reads_back_group_and_never_posts_invoice_or_unrelated_master(self):
         result,sender,audit=await self.invoke()
         self.assertTrue(result['verified'])
