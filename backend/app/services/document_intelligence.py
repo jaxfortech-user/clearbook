@@ -183,6 +183,10 @@ def assess(data, profile, rows, memory=None):
                 try:
                     dt = date.fromisoformat(key)
                     forms += [dt.strftime(f) for f in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d %b %Y", "%d %B %Y")]
+                    # Printed month names often use an unpadded day.
+                    # Construct this explicitly for Windows strftime support.
+                    forms += [f"{dt.day} {dt.strftime(month)} {dt.year}"
+                              for month in ("%b", "%B")]
                 except ValueError:
                     reason = "Invalid date"
             if numeric:

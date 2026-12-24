@@ -10,6 +10,33 @@ from app.services.intelligence_metrics import price, counters, add
 
 
 class DocumentIntelligenceTests(unittest.TestCase):
+    def test_stored_date_refresh_preserves_other_warnings(self):
+        from scripts.refresh_documents import recheck_dates
+        data = dict(document_date="2026-05-03", source_text="Date 3 May 2026",
+                    overall_confidence=.95, intelligence={
+                        "profile": {"format": "scan"},
+                        "fields": [{"field": "document_date", "reason": "No exact source match"},
+                                   {"field": "vendor_trn", "reason": "Check tax number"}],
+                        "issues": ["document_date: No exact source match", "vendor_trn: Check tax number"],
+                        "blocked": True})
+        result = recheck_dates(data)
+        self.assertEqual(result["intelligence"]["issues"], ["vendor_trn: Check tax number"])
+        self.assertTrue(result["intelligence"]["blocked"])
+        self.assertEqual(result["intelligence"]["fields"][0]["strength"], 95)
+        self.assertEqual(data["intelligence"]["fields"][0]["reason"], "No exact source match")
+        self.assertEqual(recheck_dates({**data, "overall_confidence": .5})["intelligence"],
+                         data["intelligence"])
+
+    def test_unpadded_textual_dates_match_only_the_same_day(self):
+        for source, matched in (("Date 3 May 2026", True),
+                                ("Date 03 May 2026", True),
+                                ("Date 3 September 2026", False),
+                                ("Date 13 May 2026", False),
+                                ("Date 3 May 2025", False)):
+            result = assess(dict(source_text=source, document_date="2026-05-03"), {}, [])
+            field = next(row for row in result["fields"] if row["field"] == "document_date")
+            self.assertEqual(bool(field["evidence"]), matched, source)
+
     def test_mixed_script_and_local_digits(self):
         self.assertEqual(normal("\u0967\u0968.\u0969"), "12.3")
         text = "Invoice A-7\n\u0627\u0644\u0645\u062c\u0645\u0648\u0639 \u0661\u0662\u066b\u0665\u0660\n\u092c\u093f\u0932"

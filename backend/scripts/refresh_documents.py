@@ -39,6 +39,33 @@ def refresh(data, trn, corrections, categories):
     return result
 
 
+def recheck_dates(data):
+    """Replace only a missing-match date check when source text now proves it."""
+    import copy
+    from app.services.document_intelligence import assess
+    result = copy.deepcopy(data)
+    prior = result.get("intelligence") or {}
+    old = next((f for f in prior.get("fields", []) if f.get("field") == "document_date"), None)
+    if not old or old.get("reason") != "No exact source match":
+        return result
+    confidence = float(result.get("overall_confidence") or 0)
+    confidence = confidence / 100 if confidence > 1 else confidence
+    if confidence < .85:
+        return result
+    fresh = assess(result, prior.get("profile") or {}, [])
+    new = next((f for f in fresh["fields"] if f["field"] == "document_date"), None)
+    if not new or new.get("reason") or not new.get("evidence"):
+        return result
+    # A text-only reassessment has no recovered page coordinates.
+    new["strength"] = min(new["strength"], int(confidence * 100))
+    new["evidence"]["confidence"] = new["strength"]
+    prior["fields"] = [new if f.get("field") == "document_date" else f for f in prior["fields"]]
+    prior["issues"] = [i for i in prior.get("issues", [])
+                       if i != "document_date: No exact source match"]
+    result["intelligence"] = prior
+    return result
+
+
 def is_goods(data):
     return (data.get("document_type") in ("sales_invoice", "purchase_invoice") and
             data.get("invoice_subtype") == "item_invoice" and data.get("expense_type") != "service")
@@ -70,7 +97,7 @@ async def run(args, hashes):
     check(0 < len(hashes) == len(set(hashes)) == args.count <= 500 and
           all(re.fullmatch("[a-f0-9]{64}", h) for h in hashes), "Check manifest hashes and count")
     batch = hashlib.sha256((args.client + "".join(sorted(hashes))).encode()).hexdigest()[:24]
-    prefix = "refresh-v1:" + batch + ":"
+    prefix = ("refresh-dates-v1:" if args.recheck_dates else "refresh-v1:") + batch + ":"
     async with AsyncSessionLocal() as db, db.begin():
         client = (await db.execute(select(Client).filter_by(id=args.client, is_active=True)
                                    .with_for_update())).scalar_one()
@@ -122,6 +149,8 @@ async def run(args, hashes):
                       details=dict(batch=batch, tokens=usage.total_tokens, suggestions=len(categories)))
         for d in docs:
             new = refresh(d.extracted_data, client.trn, d.corrections, categories)
+            if args.recheck_dates:
+                new = recheck_dates(new)
             print(d.file_name, "TRN flags", len(new.get("trn_review") or []), "field warnings",
                   len((new.get("intelligence") or {}).get("issues") or []))
             if not args.apply:
@@ -145,6 +174,7 @@ if __name__ == "__main__":
     parser.add_argument("--actor", required=True)
     parser.add_argument("--count", required=True, type=int)
     parser.add_argument("--classify", action="store_true", help="One paid category call on apply")
+    parser.add_argument("--recheck-dates", action="store_true", help="Reassess stored date evidence without new extraction")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--status", action="store_true")
