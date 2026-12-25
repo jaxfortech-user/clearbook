@@ -128,7 +128,8 @@ async def _run() -> int:
     metadata = MetaData()
     async with engine.connect() as connection:
         await _load_metadata(metadata, connection)
-        if not {"users", "clients", "documents"}.issubset(metadata.tables):
+        required_tables = {"public.users", "public.clients", "public.documents"}
+        if not required_tables.issubset(metadata.tables):
             raise RuntimeError("Required public database tables are missing")
         users = metadata.tables["public.users"]
         clients = metadata.tables["public.clients"]
