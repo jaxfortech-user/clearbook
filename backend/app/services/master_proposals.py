@@ -18,6 +18,7 @@ from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, n
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
 from app.services.line_classification import line_kind, canonical_unit, physical_unit
+from app.services.party_resolution import classify_invoice_direction
 
 AUTO_SCORE = 85
 
@@ -156,6 +157,20 @@ JOURNAL_GROUPS = {key(name): group for group, names in STARTERS.items() for name
 
 
 def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
+    # Re-evaluate source-backed direction for older extractions as well. This
+    # read-only view never changes a stored declaration or bypasses source holds.
+    normalized = []
+    for doc in documents:
+        data = doc.extracted_data
+        if isinstance(data, dict) and data.get("document_type") in (
+                "sales_invoice", "purchase_invoice", "tax_invoice", "credit_note"):
+            resolved = classify_invoice_direction(data, client.trn, client.tally_company or client.name)
+            doc = SimpleNamespace(id=doc.id, client_id=doc.client_id, file_name=doc.file_name,
+                declared_side=doc.declared_side, document_type=resolved.get("document_type") or doc.document_type,
+                extracted_data=resolved, corrections=getattr(doc, "corrections", None),
+                confidence_score=getattr(doc, "confidence_score", None))
+        normalized.append(doc)
+    documents = normalized
     ledgers, people, stock, warnings = {}, {}, {}, []
     blocked = set()
     terms = defaultdict(set)

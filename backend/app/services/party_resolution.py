@@ -16,11 +16,11 @@ def canonical_digits(text):
     return ''.join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in str(text or ''))
 
 TRN_RE = re.compile(r"(?:TRN|الرقم الضريبي|رقم التسجيل الضريبي)[:\s#.\-]*(\d{15})(?!\d)", re.IGNORECASE)
-BILL_TO_RE = re.compile(r"^\s*(?:فاتورة إلى|المشتري|العميل|bill\s+to|buyer\s*/\s*bill\s+to|customer\s*/\s*recipient|issued\s+to|credit\s+issued\s+to(?:\s+(?:buyer|customer))?)\s*:?\s*(.*)$", re.IGNORECASE)
+BILL_TO_RE = re.compile(r"^\s*(?:فاتورة إلى|المشتري|العميل|bill\s+to|buyer\s*/\s*bill\s+to|(?:to\s*/\s*recipient|customer\s*/\s*recipient)|issued\s+to|credit\s+issued\s+to(?:\s+(?:buyer|customer))?)(?:\s*:\s*|\s{2,}|\s*$)(.*)$", re.IGNORECASE)
 PARTY_LABEL_RE = re.compile(
-    r"^\s*(المورد|البائع|طرف|party|issued\s+by|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|credit\s+note\s+issuer|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
+    r"^\s*(المورد|البائع|طرف|party|issued\s+by|from\s*/\s*issuer|customer(?:\s*/\s*consignee)?|sold\s+to|supplier(?:\s*/\s*(?:invoice\s+)?issuer)?|credit\s+note\s+issuer|vendor|seller|bill\s+from|received\s+from|paid\s+to)(?:\s*:\s*|\s{2,}|(?=\s*$))\s*(.*)$",
     re.IGNORECASE)
-LABEL_WORDS = {"party", "bill to", "buyer / bill to", "customer / recipient", "issued by", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
+LABEL_WORDS = {"party", "bill to", "buyer / bill to", "customer / recipient", "from / issuer", "to / recipient", "issued by", "issued to", "customer", "customer / consignee", "supplier", "supplier / issuer", "vendor", "seller", "sold to", "bill from",
                "supplier / invoice issuer", "received from", "paid to", "tax invoice", "supplier tax invoice", "credit note",
                "credit note issuer", "credit issued to", "credit issued to buyer", "credit issued to customer"}
 MAX_TEXT = 1000000
@@ -68,8 +68,8 @@ def _labelled_blocks(lines: list) -> list:
         # complete label segments; never rewrite a party name or guess a TRN.
         segments=[unicodedata.normalize('NFKC',v).strip().rstrip(':').casefold() for v in line.split('/')]
         if len(segments)>1:
-            if any(v in {'buyer','bill to','customer','المشتري','العميل','فاتورة إلى'} for v in segments):return 'buyer',''
-            if any(v in {'supplier','seller','vendor','المورد','البائع'} for v in segments):return 'party',''
+            if all(v in {'to','recipient','buyer','bill to','customer','المشتري','العميل','فاتورة إلى'} for v in segments):return 'buyer',''
+            if all(v in {'from','issuer','supplier','seller','vendor','المورد','البائع'} for v in segments):return 'party',''
         m = BILL_TO_RE.match(line)
         kind = "buyer" if m else None
         if not m:
@@ -108,6 +108,11 @@ def _labelled_blocks(lines: list) -> list:
                 # An incomplete block cannot justify shifting the remaining
                 # column labels onto a different party.
                 break
+            # Some PDFs print the address after the TRN. Keep those lines
+            # with this party so the next column cannot inherit its address.
+            while cursor < len(lines) and looks_like_address(lines[cursor]):
+                content.append(lines[cursor])
+                cursor += 1
             name = next((_name_from_line(value) for value in content
                          if value.strip() and not _is_label(value) and _name_from_line(value)), "")
             blocks.append({"kind": kind, "trn": found.group(1), "name": name,

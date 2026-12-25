@@ -4,6 +4,31 @@ from app.services.party_resolution import resolve_side, classify_invoice_directi
 
 
 class PartyResolutionTests(unittest.TestCase):
+    def test_from_issuer_and_to_recipient_headings(self):
+        source = ("From / Issuer\nTo / Recipient\n"
+                  "Copper Dune Workshop Supplies LLC\nWarehouse 12, Dubai\n"
+                  "Dubai, UAE\nTRN 100000000004728\n"
+                  "Palm Tools LLC\nOffice 4, Dubai\nDubai, UAE\nTRN 100000000004736")
+        for trn, role, name in (
+            ("100000000004728", "issuer", "Palm Tools LLC"),
+            ("100000000004736", "buyer", "Copper Dune Workshop Supplies LLC"),
+        ):
+            result = resolve_side(source, trn)
+            self.assertEqual((result["role"], result["counterparty_name"]), (role, name))
+
+    def test_unrelated_slash_headings_and_missing_trn_do_not_verify(self):
+        source = ("From / Issuer\nTo / Recipient\nExample LLC\n"
+                  "TRN 100000000000001\nOther LLC")
+        self.assertIsNone(resolve_side(source, "100000000000001")["role"])
+
+    def test_address_after_trn_stays_with_its_own_column(self):
+        source = ("From / Issuer\nTo / Recipient\n"
+                  "Example LLC\nTRN 100000000000001\nWarehouse 12, Dubai, UAE\n"
+                  "Palm Tools LLC\nTRN 100000000000002\nOffice 4, Dubai, UAE")
+        result = resolve_side(source, "100000000000001")
+        self.assertEqual(result["counterparty_name"], "Palm Tools LLC")
+        self.assertNotIn("Warehouse", result["text"] if "text" in result else str(result))
+
     def two_column_text(self, supplier='100000000000201', buyer='100000000000001'):
         return f'''Oasis Pipe & Fittings LLC
 Dubai | TRN {supplier} | accounts@example.test

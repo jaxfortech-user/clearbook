@@ -73,6 +73,23 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["parties"] or result["items"])
         self.assertTrue(result["warnings"])
 
+    def test_stored_invoice_resolves_from_source_without_a_declaration(self):
+        doc = self.invoice()
+        doc.declared_side = None
+        doc.confidence_score = .96
+        doc.extracted_data.update(document_type="sales_invoice",
+            invoice_direction_review="Previously unresolved",
+            source_text=("From / Issuer\nTo / Recipient\nExample\nTRN 100000000000001\n"
+                         "Lemon LLC\nOffice 4, Dubai\nDubai, UAE\nTRN 100000000000002"))
+        result = self.propose(documents=[doc])
+        self.assertEqual(result["parties"][0]["data"]["name"], "Lemon LLC")
+        self.assertEqual(result["items"][0]["name"], "Paper")
+        self.assertIsNone(doc.declared_side)
+        self.assertIn("invoice_direction_review", doc.extracted_data)
+        doc.extracted_data["source_evidence_review"] = "Unreadable source"
+        held = self.propose(documents=[doc])
+        self.assertFalse(held["parties"] or held["items"])
+
     def test_new_industry_and_conflicting_classification(self):
         doc = self.invoice("pieces")
         doc.confidence_score = .96
