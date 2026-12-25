@@ -6,6 +6,7 @@ Features: system tray icon, single-instance, auto-start on login.
 """
 
 import asyncio
+import faulthandler
 from time import monotonic
 import json
 import logging
@@ -37,6 +38,16 @@ logging.basicConfig(
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
+_crash_file = None
+
+
+def _enable_crash_diagnostics():
+    global _crash_file
+    try:
+        _crash_file = (get_config_dir() / "connector-crash.log").open("a", encoding="utf-8")
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except (OSError, RuntimeError):
+        log.warning("Native crash diagnostics could not be enabled.")
 
 # ── Single-instance lock ───────────────────────────────────────────────────────
 _MUTEX_NAME = "Global\\ClearbookConnector_SingleInstance"
@@ -501,6 +512,9 @@ def main():
 
 
 if __name__ == "__main__":
+    _enable_crash_diagnostics()
+    log.info("Starting connector process (pid=%s, mode=%s)", os.getpid(),
+             "wizard" if "--configure" in sys.argv[1:] else "connector")
     if "--configure" in sys.argv[1:]:
         sys.exit(0 if change_credentials() else 1)
     main()

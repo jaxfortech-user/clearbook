@@ -7,7 +7,9 @@ Shows a GUI setup wizard on first run / when credentials are missing.
 
 import json
 import os
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 REQUIRED_KEYS = ["clearbook_host", "api_key"]
@@ -28,6 +30,9 @@ def get_config_dir() -> Path:
 
 
 def _show_setup_wizard(config_path: Path, existing=None) -> dict | None:
+    # Tk must remain on the UI process's main thread.
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("The connection wizard must run on the main thread.")
     from pairing_ui import show_pairing
     result = show_pairing(config_path, DEFAULTS, existing,
                           manual=lambda: _show_key_wizard(config_path, existing))
@@ -137,22 +142,30 @@ def _import_setup_file(config_path: Path) -> bool:
     return True
 
 
+def _run_setup_process() -> bool:
+    """Keep Tcl/Tk out of the long-running connector process.
+
+    Destroying a Tk root does not guarantee its Python objects are collected
+    on the main thread. A separate process also isolates native Tcl crashes.
+    """
+    frozen = getattr(sys, "frozen", False)
+    command = ([sys.executable, "--configure"] if frozen else
+               [sys.executable, str(Path(__file__).with_name("connector.py")), "--configure"])
+    env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"} if frozen else None
+    return subprocess.run(command, env=env, check=False).returncode == 0
+
+
 def load_config() -> dict:
     config_path = get_config_dir() / "config.json"
     _import_setup_file(config_path)
 
-    # First run — show wizard
-    if not config_path.exists():
-        return _show_setup_wizard(config_path)
-
-    with open(config_path, "r", encoding="utf-8-sig") as f:
-        config = json.load(f)
-
-    # Unfilled template — show wizard again
-    unfilled = [k for k in ["api_key"]
-                if not config.get(k) or str(config.get(k, "")).startswith("REPLACE_")]
-    if unfilled:
-        return _show_setup_wizard(config_path)
+    config = json.loads(config_path.read_text(encoding="utf-8-sig")) if config_path.exists() else {}
+    if not config.get("api_key") or str(config["api_key"]).startswith("REPLACE_"):
+        if not _run_setup_process():
+            raise SystemExit("Connection setup was cancelled or failed.")
+        config = json.loads(config_path.read_text(encoding="utf-8-sig")) if config_path.exists() else {}
+        if not config.get("api_key") or str(config["api_key"]).startswith("REPLACE_"):
+            raise RuntimeError("Connection setup did not save a connector key.")
 
     return config
 

@@ -46,7 +46,7 @@ jobs:
         continue-on-error: true
 
       - name: Verify connector recovery
-        run: python -m unittest test_connector
+        run: python -m unittest test_connector test_config_process
 
       - name: Build exe with PyInstaller
         run: pyinstaller ClearbookConnector.spec --clean --noconfirm
