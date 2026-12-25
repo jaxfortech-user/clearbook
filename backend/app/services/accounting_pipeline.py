@@ -410,10 +410,20 @@ async def _refresh_missing_stock_draft(db, doc, v, client, user):
     Retain the original proposal and never replace reviewed, edited or submitted
     accounting. A failed rebuild rolls back both the replacement and rejection.
     """
-    from app.services.line_classification import line_kind
+    from app.services.line_classification import line_kind, split_stock_description
     from app.api.v1.documents import prepare_document_voucher
     from app.services.audit_service import log
-    if v.voucher_type not in ('Sales', 'Purchase') or v.stock_items:
+    def needs_rebuild(voucher):
+        if not voucher.stock_items:
+            return True
+        for row in voucher.stock_items:
+            if isinstance(row, dict):
+                line = {**row, "description": row.get("name")}
+                if split_stock_description(line)["description"] != line["description"]:
+                    return True
+        return False
+
+    if v.voucher_type not in ('Sales', 'Purchase') or not needs_rebuild(v):
         return None
     scope = dict(tenant_id=client.tenant_id, client_id=client.id)
     doc = (await db.execute(select(Document).filter_by(id=doc.id, **scope)
@@ -421,12 +431,13 @@ async def _refresh_missing_stock_draft(db, doc, v, client, user):
     v = (await db.execute(select(Voucher).filter_by(id=v.id, document_id=doc.id, **scope)
         .with_for_update().execution_options(populate_existing=True))).scalar_one()
     if (doc.status != 'voucher_created' or doc.corrections or v.status != 'draft'
-            or v.stock_items or v.delivery_notes or v.receipt_notes or v.approved_entries
+            or not needs_rebuild(v) or v.delivery_notes or v.receipt_notes or v.approved_entries
             or v.approved_at or v.approved_by or v.tally_linked_posting or v.tally_sync_at
             or v.tally_voucher_id or v.tally_verified_at or v.tally_verification
             or v.tally_post_started_at or v.tally_post_attempt_id):
         return None
-    if not any(line_kind(line) == 'stock' for line in (doc.extracted_data or {}).get('line_items') or []):
+    if not any(isinstance(line, dict) and line_kind(split_stock_description(line)) == 'stock'
+               for line in (doc.extracted_data or {}).get('line_items') or []):
         return None
     review = (await db.execute(select(AccountingReview).filter_by(document_id=doc.id, **scope)
         .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()

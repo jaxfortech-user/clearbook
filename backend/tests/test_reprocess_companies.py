@@ -47,7 +47,7 @@ class ReprocessCompaniesTests(unittest.IsolatedAsyncioTestCase):
         self.engine.dispose()
 
     async def run_batch(self, **changes):
-        args = dict(actor=self.actor.email, batch="release-one", apply=False, status=False, retry_extraction=False)
+        args = dict(actor=self.actor.email, batch="release-one", client_id=None, apply=False, status=False, retry_extraction=False)
         args.update(changes)
         with redirect_stdout(StringIO()):
             return await batch.run(NS(**args))
@@ -62,6 +62,14 @@ class ReprocessCompaniesTests(unittest.IsolatedAsyncioTestCase):
                                   action="created_from_document"))
         self.session.commit()
         return v
+
+    async def test_client_filter_scopes_jobs_and_rejects_outside_company(self):
+        with self.assertRaises(ValueError):
+            await self.run_batch(client_id="other", apply=True)
+        for mode in ({}, {"apply": True}, {"status": True}):
+            rows = await self.run_batch(client_id="a", **mode)
+            self.assertEqual([r["client_id"] for r in rows], ["a"])
+        self.assertEqual({job.client_id for job in self.session.query(AccountingJob)}, {"a"})
 
     async def test_preview_is_read_only_and_excludes_other_firms(self):
         results = await self.run_batch()

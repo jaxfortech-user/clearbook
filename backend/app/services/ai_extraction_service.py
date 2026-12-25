@@ -486,6 +486,10 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
         return review(issue)
     try:
         prepared = invoice_amounts(_normalize_gross_invoice_lines(extracted_data))
+        from app.services.line_classification import split_stock_description
+        if prepared.get("line_items"):
+            prepared["line_items"] = [split_stock_description(line) if isinstance(line, dict) else line
+                                      for line in prepared["line_items"]]
         result = _suggest_voucher_entries(prepared, own_company)
         if not result.get('needs_review'):
             entries = result.get('entries') or []
@@ -589,6 +593,7 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
                 "per": li.get("per") or li.get("unit") or "Nos",
                 "amount": float(li.get("amount") or 0),
                 "vat_rate": float(li.get("vat_rate") or vat_rate or 0),
+                **{k: li[k] for k in ("batch", "godown") if li.get(k)},
                 "cost_centre": li.get("cost_centre") or invoice_cost_centre,
             })
 

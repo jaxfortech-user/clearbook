@@ -43,3 +43,35 @@ def line_kind(line):
     if re.search(r"\b(?:labou?r|consulting|consultation|freight|courier|rent|utilities|electricity|maintenance|repair service|service charge|shipping charge|delivery charge)\b", description):
         return "service"
     return "unknown"
+
+# A labelled suffix can appear inside a single description cell in PDF tables.
+_STOCK_SUFFIX = re.compile(
+    r"(?P<name>.+?)\s*/\s*(?P<unit>[\w.]+)\s*/\s*(?:batch|lot)\s*[:#]?\s+(?P<batch>[\w.-]+)$",
+    re.I,
+)
+
+
+def split_stock_description(line):
+    label = " ".join(str(line.get("description") or "").split())
+    match = _STOCK_SUFFIX.fullmatch(label)
+    if not match or not physical_unit(match["unit"]):
+        return line
+    unit = canonical_unit(match["unit"])
+    for field in ("unit", "per"):
+        if line.get(field) and canonical_unit(line[field]).casefold() != unit.casefold():
+            raise ValueError(f"Confirm the unit for {match['name'].strip()}.")
+    if line.get("batch") and str(line["batch"]).strip() != match["batch"]:
+        raise ValueError(f"Confirm the batch for {match['name'].strip()}.")
+    return {**line, "description": match["name"].strip(), "unit": unit, "per": unit,
+            "batch": match["batch"]}
+
+
+def printed_batch(line, source):
+    # Require the product, unit and labelled lot together in the source row.
+    name, unit, batch = (str(line.get(k) or "").strip() for k in ("description", "unit", "batch"))
+    if not all((name, unit, batch)):
+        return False
+    pattern = (re.escape(name) + r"\s*/\s*([\w.]+)\s*/\s*(?:batch|lot)\s*[:#]?\s+"
+               + re.escape(batch) + r"(?![\w.-])")
+    return any(canonical_unit(m).casefold() == canonical_unit(unit).casefold()
+               for m in re.findall(pattern, source, re.I))

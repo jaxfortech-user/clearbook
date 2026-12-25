@@ -65,8 +65,12 @@ async def run(args):
             raise ValueError("Use an active company administrator with a firm tenant")
         actor_id, tenant_id = actor.id, actor.tenant_id
         prefix = batch_prefix(tenant_id, args.batch)
-        clients = (await db.execute(select(Client.id).where(Client.tenant_id == tenant_id,
-            Client.is_active.is_(True)).order_by(Client.name, Client.id))).scalars().all()
+        query = select(Client.id).where(Client.tenant_id == tenant_id, Client.is_active.is_(True))
+        if args.client_id is not None:
+            query = query.where(Client.id == args.client_id)
+        clients = (await db.execute(query.order_by(Client.name, Client.id))).scalars().all()
+        if args.client_id is not None and not clients:
+            raise ValueError("No active client with that ID in the administrator's firm")
 
     results = []
     for client_id in clients:
@@ -157,6 +161,7 @@ async def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--actor", required=True, help="Active ca_admin email, scoped to that firm only")
+    parser.add_argument("--client-id", help="Restrict preview, apply or status to one active client")
     parser.add_argument("--batch", required=True, help="Release SHA. Repeating the same batch is idempotent")
     parser.add_argument("--retry-extraction", action="store_true", help="Retry missing source text from stored files when there is no voucher or manual correction")
     mode = parser.add_mutually_exclusive_group()

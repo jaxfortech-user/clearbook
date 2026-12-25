@@ -17,7 +17,7 @@ from app.services.company_setup import requirements
 from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account, expense_category
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
-from app.services.line_classification import line_kind, canonical_unit, physical_unit
+from app.services.line_classification import line_kind, canonical_unit, physical_unit, split_stock_description, printed_batch
 from app.services.party_resolution import classify_invoice_direction
 
 AUTO_SCORE = 85
@@ -71,7 +71,7 @@ def category_votes(documents):
     votes = defaultdict(dict)
     for doc in documents:
         data = doc.extracted_data or {}
-        if not isinstance(data, dict) or not any(line_kind(line) == "stock" for line in data.get("line_items") or []):
+        if not isinstance(data, dict):
             continue
         checks = data.get("intelligence") or {}
         coverage = data.get("extraction_coverage") or {}
@@ -79,14 +79,18 @@ def category_votes(documents):
                 or data.get("source_evidence_review") or data.get("trn_review") or data.get("invoice_direction_review")
                 or (coverage and (not coverage.get("complete") or coverage.get("processed_pages") != coverage.get("total_pages")))):
             continue
-        products = {key(str(line.get("description") or "")) for line in data.get("line_items") or [] if isinstance(line, dict)}
+        try:
+            products = {key(split_stock_description(line).get("description") or "")
+                        for line in data.get("line_items") or [] if isinstance(line, dict) and line_kind(split_stock_description(line)) == "stock"}
+        except ValueError:
+            continue
         hints = data.get("inventory_categories")
         if not isinstance(hints, list):
             continue
         for hint in hints[:300]:
             if not isinstance(hint, dict) or hint.get("confidence") != "high":
                 continue
-            product = key(str(hint.get("description") or ""))
+            product = key(split_stock_description({"description": hint.get("description")}).get("description") or "")
             group = safe_group(hint.get("group"))
             if product in products and group and key(group) != product:
                 votes[product].setdefault(key(group), group)
@@ -173,6 +177,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     documents = normalized
     ledgers, people, stock, warnings = {}, {}, {}, []
     blocked = set()
+    unverified_batches = set()
+    verified_batches = set()
     terms = defaultdict(set)
     units = {key(u): u for u in catalog["units"]}
     aliases = (client.tally_inventory_mappings or {}).get(catalog["company_guid"], {}).get("stock_items", {})
@@ -370,6 +376,11 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 warnings.append(f"{doc.file_name} · Select the invoice side in Documents.")
             continue
         try:
+            lines = [split_stock_description(line) for line in data.get("line_items") or [] if isinstance(line, dict)]
+        except ValueError as exc:
+            warnings.append(f"{doc.file_name} · {exc}")
+            continue
+        try:
             result = document_party_draft(doc, client)
             draft = result["draft"]
             k = key(draft["name"])
@@ -410,8 +421,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                              re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(data.get("vat_amount"))) and
                              Decimal(str(data["vat_amount"])) > 0)
             ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, confirmed, score)
-        goods = any(line_kind(line) == "stock" for line in data.get("line_items") or [])
-        lines = [line for line in data.get("line_items") or [] if isinstance(line, dict)]
+        goods = any(line_kind(line) == "stock" for line in lines)
         if goods and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
             group = "Purchase Accounts" if supplier else "Sales Accounts"
             if not any(r["group"] == group and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
@@ -437,6 +447,10 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             elif line_kind(line) == "asset":
                 warnings.append(f"{doc.file_name} · Review asset accounting for {label}.")
             elif line_kind(line) == "stock":
+                if line.get("batch") and not printed_batch(line, " ".join((data.get("source_text") or "").split())):
+                    unverified_batches.add(key(label))
+                elif line.get("batch"):
+                    verified_batches.add(key(label))
                 item(label, str(line.get("per") or line.get("unit") or ""), doc.file_name,
                      bool(line.get("batch")), line.get("quantity"), score)
             elif line_kind(line) == "unknown":
@@ -444,7 +458,12 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     # Pending vouchers corroborate units but have no extraction confidence.
     for row in sorted(pending, key=lambda r: (r["name"], r["unit"])):
         if row["status"] != "matched" and line_kind({"description": row["name"], "unit": row["unit"]}) == "stock" and not nonstock_account({"description": row["name"], "unit": row["unit"]}):
-            item(row["name"], row["unit"], "Pending voucher")
+            try:
+                line = split_stock_description({"description": row["name"], "unit": row["unit"]})
+            except ValueError as exc:
+                warnings.append(str(exc))
+                continue
+            item(line["description"], line["unit"], "Pending voucher", bool(line.get("batch")))
     identity_conflicts(people, nodes, conflicts, warnings)
     for k, person in people.items():
         person["invoices"] = invoices[k]
@@ -501,11 +520,16 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     for k, row in stock.items():
         if not row["existing"]:
             row["decimal_places"] = decimals[row["unit"]]
+        batch_ready = not row["batchwise"] or (k in verified_batches and k not in unverified_batches)
         row["selected"] = (not row["existing"] and k not in blocked and row["confidence"] >= AUTO_SCORE
-                           and not row["batchwise"] and row["parent_group"] != "Primary"
-                           and k not in ledgers)
+                           and batch_ready and row["parent_group"] != "Primary" and k not in ledgers)
         if not row["existing"] and not row["selected"]:
-            warnings.append(f"{row['name']} · Check stock classification, quantity, unit and batch settings.")
+            if row["parent_group"] == "Primary":
+                warnings.append(f"{row['name']} - {row['reason']}.")
+            if not batch_ready:
+                warnings.append(f"{row['name']} - Confirm the batch against the source.")
+            if row["confidence"] < AUTO_SCORE and row["parent_group"] != "Primary":
+                warnings.append(f"{row['name']} - Review the source evidence.")
     equivalents = defaultdict(list)
     for row in ledgers.values():
         if row["name"] and row["group"] not in chart.PARTIES:

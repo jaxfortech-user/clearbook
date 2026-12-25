@@ -191,6 +191,11 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
         for item in line_items:
             if not isinstance(item, dict) or not item.get("description"):
                 return [], False, f"A goods line on {note['delivery_note_no']} could not be identified. Review its extraction."
+            from app.services.line_classification import split_stock_description
+            try:
+                item = split_stock_description(item)
+            except ValueError as exc:
+                return [], False, str(exc)
             name_keys = _item_name_keys(item.get("description"),item_aliases)
             matches = [i for i, stock in enumerate(stock_items)
                        if _item_name_keys(stock.get("name"),item_aliases) & name_keys]
