@@ -68,8 +68,8 @@ def _labelled_blocks(lines: list) -> list:
         # complete label segments; never rewrite a party name or guess a TRN.
         segments=[unicodedata.normalize('NFKC',v).strip().rstrip(':').casefold() for v in line.split('/')]
         if len(segments)>1:
-            if all(v in {'to','recipient','buyer','bill to','customer','المشتري','العميل','فاتورة إلى'} for v in segments):return 'buyer',''
-            if all(v in {'from','issuer','supplier','seller','vendor','المورد','البائع'} for v in segments):return 'party',''
+            if any(v in {'to','recipient','buyer','bill to','customer','المشتري','العميل','فاتورة إلى'} for v in segments):return 'buyer',''
+            if any(v in {'from','issuer','supplier','seller','vendor','المورد','البائع'} for v in segments):return 'party',''
         m = BILL_TO_RE.match(line)
         kind = "buyer" if m else None
         if not m:

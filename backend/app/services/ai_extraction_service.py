@@ -43,6 +43,9 @@ Separate the issuer, billing, shipping and recipient blocks. Never use an addres
 Mark mixed_writing for handwritten additions. Flag overwritten, unclear or conflicting values in uncertain_fields.
 Mark multiple_invoices only for distinct invoices. Combine continuation pages without repeating carry-forwards.
 Keep GST and VAT separate. Never assume currency, rate or country. Use null for unreadable digits.
+First classify the document from its printed heading and purpose. Extract only facts visible on this document.
+For every transaction, read the complete page set, including headers, footers, totals, tax summaries, payment terms,
+references, stamps and handwritten additions. Keep a continuation row once and link continuation pages to the same document.
 Extract structured data from this document. Return a JSON object with ALL of these fields (use null if not found):
 {
     "document_type": "purchase_invoice|sales_invoice|receipt|payment_voucher|contra_voucher|journal_voucher|bank_statement|purchase_order|credit_note|debit_note|petty_cash|delivery_note|receipt_note|customer_return_note|supplier_return_note|manufacturing_work_order|other",
@@ -59,6 +62,9 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "sgst_amount": numeric or null,
     "igst_amount": numeric or null,
     "discount_amount": numeric document discount excluded from subtotal or null,
+    "discount_scope": "invoice|line|unknown or null",
+    "price_includes_vat": true|false|null,
+    "deposit_amount": numeric deposit or advance applied to this document, or null,
     "vendor_name": "string or null",
     "vendor_trn": "15-digit UAE TRN or null",
     "vendor_address": "string or null",
@@ -175,6 +181,34 @@ RULES:
 - inventory_categories is a suggestion only. For resale goods infer a reusable product family from business activity and product semantics in the document language. Prefer a shared category for related merchandise. Never use company, brand, SKU, size, instructions or model as a group. Omit services, assets and uncertain goods. Return [] when unclear.
 - Never duplicate UAE TRNs into GSTIN fields or vice versa. Preserve leading zeros and count digits against the original labels.
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
+- For each line, keep description as the product/service name only. Put the printed measure in unit and per, and a
+  printed lot or batch identifier in batch. Never append quantity, unit, SKU, batch, godown, price or table headings
+  to description. Preserve a printed SKU as part of description only when it is inseparable from the product name.
+- If a line wraps across rows or columns, join its fragments into one description and associate quantity, unit, rate,
+  discount, tax rate and net amount from that same visual row. Do not merge adjacent products or copy a header value
+  into a line. Keep exact source labels in batch and godown.
+- Distinguish printed unit price, line discount, net line amount, VAT and gross line amount. Use amount for the net
+  line amount before VAT. Set price_includes_vat only when the document explicitly establishes whether listed prices
+  include VAT. When tax-inclusive figures cannot be separated from net and tax without guessing, flag those fields.
+- Extract each distinct tax rate and each line's applicable rate. Record zero-rated and exempt wording in tax_evidence
+  and tax_treatment only when printed. Do not turn a missing tax line into zero-rated or exempt treatment.
+- Extract invoice-level freight, insurance, customs duty, retention, deposits and other charges into their dedicated
+  fields when printed. Do not hide these amounts in product descriptions or silently allocate them to stock rows.
+- For payment and receipt documents, extract each printed bill allocation and amount into settlement_allocations.
+  Preserve partial and combined allocations separately. Never infer that an unreferenced payment settles one invoice.
+- For credit/debit notes, identify the note's issuer and recipient, note direction, original invoice number, returned
+  goods and values separately. A physical goods return note is not a financial credit/debit note.
+- For bank statements, capture every transaction, exact date, debit/credit direction, amount, currency, reference and
+  running balance when present. Keep statement opening/closing balances separate from transaction rows.
+- For purchase orders, quotes and pro-forma documents, identify the type accurately and do not present them as posted
+  sales or purchase invoices.
+- For asset invoices, extract each asset line and quantity/rate. Do not decide depreciation policy, useful life or
+  capitalisation where the document does not state it.
+- For poor-quality, handwritten or bilingual pages, use visual layout and native script together. Do not complete
+  obscured digits from context. Put each unresolved field path in uncertain_fields and explain the source issue.
+- confidence_scores must reflect each listed field independently. Use low confidence for guessed layout association,
+  poor scans, handwritten amounts and unresolved party identity. overall_confidence must not hide a low-confidence
+  critical amount, TRN, direction, date or line item.
 - For journal_voucher documents, extract every row from the proposed ledger / debit / credit table into journal_entries. Preserve ledger names and debit and credit columns exactly; do not infer a missing side, amount, or ledger. Keep the unused side null (or 0 only if the document explicitly prints 0). Set total_amount to the debit total only when the debit and credit totals agree; otherwise leave total_amount null and explain the mismatch in extraction_notes.
 - Never treat journal_entries as invoice line_items. If a journal has no explicit ledger table, return journal_entries as [] and flag that manual review is required.
 - Manufacturing/assembly work orders are manufacturing_work_order, not a purchase/sale or financial journal. Capture consumed and produced rows separately, including by-products/scrap. Never invent BOM quantities, conversions, valuation or missing lot dates. Keep ordinary line_items empty for these work orders.
