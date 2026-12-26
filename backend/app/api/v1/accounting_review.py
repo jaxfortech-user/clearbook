@@ -80,7 +80,7 @@ def issue_category(message):
         return 'extraction_evidence'
     if 'bank reconciliation' in text:
         return 'bank_reconciliation'
-    if any(term in text for term in ('stock item','unit mapping','stock group','item descriptions')):
+    if any(term in text for term in ('missing stock','stock item','unit mapping','stock group','item descriptions')):
         return 'inventory_decision'
     if 'company master setup' in text:
         return 'tally_setup'

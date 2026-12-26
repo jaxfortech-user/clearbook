@@ -140,6 +140,13 @@ class MasterAutomationRegressions(unittest.IsolatedAsyncioTestCase):
             doc = NS(id=f"doc-{index}", client_id=f"client-{index}", file_name="source.pdf", declared_side="supplier_invoice",
                      document_type="purchase_invoice", confidence_score=.96, extracted_data=data)
             catalog = dict(company_guid=f"guid-{index}", units=[], unit_precision={}, stock_items=[], stock_groups=["Primary"])
+            self.assertFalse(propose(client, catalog, {}, {}, [], [doc], [], [])["items"][0]["selected"])
+            from app.services.document_intelligence import assess
+            printed = "Repair kit 1 Set 160 10 150"
+            data["source_text"] += "\n" + printed
+            data["intelligence"] = assess(data, {}, [
+                dict(page=1, text=line) for line in data["source_text"].splitlines()
+            ])
             result = propose(client, catalog, {}, {}, [], [doc], [], [])
             self.assertEqual([r["name"] for r in result["items"]], ["Repair kit"])
             self.assertEqual(result["items"][0]["parent_group"], group)
