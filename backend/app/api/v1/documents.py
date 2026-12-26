@@ -474,9 +474,10 @@ async def get_document(doc_id: str, db: AsyncSession = Depends(get_db), user: Us
         active=[v for v in linked if v.status not in ('rejected','cancelled_in_tally')]
         response['can_correct']=bool(active) and all(v.status in ('draft','pending_approval') for v in active) and not any(
             v.tally_linked_posting or v.tally_sync_at or v.tally_voucher_id for v in linked)
-    # Existing unposted credit notes also get the corrected suggestion on
-    # refresh. This does not rewrite a declaration, source, or posted voucher.
-    if doc.status in ('extracted', 'needs_review') and (doc.extracted_data or {}).get('document_type') == 'credit_note':
+    # Existing unposted credit notes and purchase orders get source-backed
+    # party corrections on refresh. This is display-only and does not rewrite
+    # a declaration, source, or posted voucher.
+    if doc.status in ('extracted', 'needs_review') and (doc.extracted_data or {}).get('document_type') in ('credit_note', 'purchase_order'):
         client = (await db.execute(select(Client).where(
             Client.id == doc.client_id, Client.tenant_id == doc.tenant_id,
         ))).scalar_one_or_none() if doc.client_id else None
@@ -781,12 +782,20 @@ def _write_back_resolution(doc, client_row) -> bool:
         return False
     _, role = DECLARED_SIDES[doc.declared_side]
     resolved = resolve_side(doc.extracted_data.get("source_text") or "", client_row.trn)
-    if resolved.get("role") != role or not resolved.get("counterparty_name"):
+    purchase_order = doc.declared_side == "purchase_order"
+    if (not purchase_order and resolved.get("role") != role) or not resolved.get("role") or not resolved.get("counterparty_name"):
         return False
     own_name = client_row.tally_company or client_row.name
     counter_name = resolved["counterparty_name"].strip()
     counter_trn = resolved["counterparty_trn"]
-    if role == "issuer":
+    if purchase_order:
+        # The buyer issues a purchase order. The other source-verified party
+        # is its supplier whether the company's TRN is in the issuer or buyer
+        # block in the PDF text layer.
+        verified = {"vendor_name": counter_name, "vendor_trn": counter_trn,
+                    "buyer_name": own_name, "buyer_trn": client_row.trn}
+        role = "buyer"
+    elif role == "issuer":
         verified = {"vendor_name": own_name, "vendor_trn": client_row.trn,
                     "buyer_name": counter_name, "buyer_trn": counter_trn}
     else:

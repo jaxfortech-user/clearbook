@@ -300,7 +300,7 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
     result.pop('verified_declared_side', None)
     result.pop('invoice_direction_review', None)
     kind = str(result.get('document_type') or '').strip().lower().replace(' ', '_')
-    if kind not in ('purchase_invoice', 'sales_invoice', 'tax_invoice', 'credit_note'):
+    if kind not in ('purchase_invoice', 'sales_invoice', 'tax_invoice', 'credit_note', 'purchase_order'):
         return result
     if len(digits(our_trn)) != 15:
         result['invoice_direction_review'] = 'Set a valid company TRN to verify invoice direction'
@@ -321,6 +321,28 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
         originals.setdefault(field, result.get(field))
     result['model_values'] = originals
     buyer = resolved['role'] == 'buyer'
+    if kind == 'purchase_order':
+        # A purchase order is issued by the buyer to its supplier. The company
+        # may therefore appear either in the letterhead/issuer block or in a
+        # buyer block in the source text. In both cases the other verified
+        # party is the supplier and must occupy vendor_name.
+        result['document_type'] = 'purchase_order'
+        result['verified_declared_side'] = 'purchase_order'
+        result.update(vendor_name=counter, vendor_trn=counter_trn,
+                      buyer_trn=digits(our_trn))
+        if own_name:
+            result['buyer_name'] = own_name
+        prefix = 'vendor'
+        for field in ('address', 'city', 'country'):
+            key = f'{prefix}_{field}'
+            originals.setdefault(key, result.get(key))
+            value = resolved.get(f'counterparty_{field}')
+            if not value and digits(data.get(prefix+'_trn')) == counter_trn and str(data.get(prefix+'_name') or '').casefold() == counter.casefold():
+                value = data.get(key)
+            result[key] = value
+        result['model_values'] = originals
+        result['party_resolution'] = resolved
+        return result
     if kind == 'credit_note':
         result['document_type'] = 'credit_note'
         result['verified_declared_side'] = 'supplier_credit_note' if buyer else 'our_credit_note'
