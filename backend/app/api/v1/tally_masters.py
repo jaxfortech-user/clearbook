@@ -35,7 +35,7 @@ STANDARD_LEDGERS = [
     ("Purchase Return",           "Purchase Accounts"),
     # Service expense ledgers
     ("Service Charges",           "Indirect Expenses"),
-    ("Courier Charges",           "Direct Expenses"),
+    ("Courier Charges",           "Indirect Expenses"),
     ("Freight & Forwarding Charges", "Direct Expenses"),
     ("Discount Allowed",          "Indirect Expenses"),
     ("Discount Received",         "Indirect Incomes"),

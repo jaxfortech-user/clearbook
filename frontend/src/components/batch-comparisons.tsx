@@ -3,11 +3,11 @@ import Link from "next/link";
 type Doc = {id:string;file:string};
 type Field = {file:string;field:string;value?:string|null;confidence?:number|null;page?:number|null;text?:string|null};
 type Relationship = {documents:Doc[];kind:string;source_locator?:string;status:string;review_status?:string;evidence:Field[]};
-type Leg = {source:Doc;target:Doc;amount:string|null;state:string;included:boolean;locator:string};
+type Leg = {source:Doc;target:Doc;amount:string|null;state:string;included:boolean;locator:string;reason?:string|null};
 export type Comparisons = {
   settlement_chains?:{invoice:Doc;currency?:string;total:string;remaining:string;legs:Leg[];basis:string;status:string}[];
   bank_movements?:{statement:Doc;locator:string;date?:string;account?:string;currency?:string;reference?:string;
-    amount:string;source?:Doc|null;corroborated:boolean;status:string}[];
+    amount:string;source?:Doc|null;corroborated:boolean;status:string;checks?:string[]}[];
 };
 
 export function CompareFields({rows}:{rows:Field[]}) {
@@ -54,6 +54,7 @@ export function BatchComparisons<T extends Relationship>({data,controls}:{
         {c.legs.map((l,i)=><div className="my-2 rounded bg-slate-50 p-2" key={i}>
           <Source doc={l.source}/> → <Source doc={l.target}/> · {l.amount??"Check amount"} · {l.state} ·
           {l.included?" Counted":" Excluded pending review"}
+          {!l.included && l.reason && <p className="text-amber-800">{l.reason}</p>}
           {review(l.source,l.target,l.locator)}
         </div>)}
       </details>)}
@@ -65,6 +66,7 @@ export function BatchComparisons<T extends Relationship>({data,controls}:{
           {b.corroborated?" · Corroborated":" · Review evidence"}</summary>
         <Source doc={b.statement}/> · {b.account||"Check account"}
         {b.corroborated && <p>Bank, date, currency, reference, direction and amount agree.</p>}
+        {!b.corroborated && !!b.checks?.length && <p className="text-amber-800">Check {b.checks.join(", ")}.</p>}
         {b.source?<><Source doc={b.source}/>{review(b.statement,b.source,b.locator)}</>:
           <p>Review missing or competing sources in the findings below.</p>}
       </details>)}

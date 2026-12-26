@@ -118,12 +118,19 @@ async def local(db, client, *, lock=True):
     return result
 
 
+def provisional_courier(record):
+    """Only the old system-generated draft is eligible for reviewed reclassification."""
+    return (getattr(record, "description", None) == "Prepared service expense account for verified creation on approved posting"
+            and record.tally_name == "Courier Charges" and record.group == "Direct Expenses")
+
+
 def compare(row, nodes, saved):
     from app.services.source_decisions import equivalent_account, named_cash
     name, group = row["name"], row["group"]
     key = inventory_key(name)
     node, record = nodes.get(key), saved.get(key)
-    if record and (record.tally_name != name or record.group != group):
+    migration = provisional_courier(record) and name == record.tally_name and group == "Indirect Expenses"
+    if record and not migration and (record.tally_name != name or record.group != group):
         return "Conflict", f"Ledger Master has {record.tally_name} under {record.group}"
     if node is None:
         if group in PARTIES:
@@ -142,7 +149,7 @@ def compare(row, nodes, saved):
                     return "Conflict", "Review similar company accounts under " + group + ": " + ", ".join(similar)
         if any(k != key and equivalent_account(k) == alias for k in nodes.keys() | saved.keys()):
             return "Conflict", "An equivalent ledger already exists. Review the company chart."
-        return "Create", "Zero opening"
+        return "Create", ("Review the change from the draft Direct Expenses group to Indirect Expenses" if migration else "Zero opening")
     if (node.get("NAME") or txt(node, "NAME")) != name or txt(node, "PARENT") != group:
         return "Conflict", f"Check Tally spelling and group ({txt(node, 'PARENT')})"
     if group in PARTIES and txt(node, "ISBILLWISEON").lower() != "yes":
@@ -274,6 +281,12 @@ async def run_step(db, client, user, job):
 
     # Publish the client chart only after a fresh read verifies every approved row.
     for row in rows:
+        record = saved.get(inventory_key(row["name"]))
+        if provisional_courier(record) and row["group"] == "Indirect Expenses":
+            record.group = row["group"]
+            record.description = "Verified in Tally"
+            await audit(db, client, user, "draft_courier_group_verified",
+                        {"job_id":job.id,"ledger":row["name"],"group":row["group"]})
         if inventory_key(row["name"]) not in saved:
             db.add(Ledger(client_id=client.id, tenant_id=client.tenant_id, name=row["name"],
                           tally_name=row["name"], group=row["group"], description="Verified in Tally"))

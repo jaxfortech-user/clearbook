@@ -311,7 +311,7 @@ export default function AccountingReviewPage(){
                     seen.add(key);
                     return true;
                   }).join("; ");
-                  const issues=row.issues.filter(issue=>!evidenceOnly||issue.message!==evidenceNotice)
+                  const issues=row.issues.filter(issue=>!evidenceOnly||(issue.code!=="supporting_only"&&issue.message!==evidenceNotice))
                     .map(issue=>({...issue,message:distinct(issue.message)})).filter(issue=>issue.message);
                   const jobMessage=distinct(row.latest_job?.message || "");
                   const showJobMessage=jobMessage&&!row.issues.some(issue=>otherIssues(issue.message)===jobMessage)&&(!evidenceOnly||jobMessage!==evidenceNotice);

@@ -10,7 +10,7 @@ from app.services.linked_tally import TallyGateway, txt, inventory_key
 SERVICE_ACCOUNTS = {
     "freight": ("Freight & Delivery Expenses", "Indirect Expenses"),
     "repairs": ("Repairs & Maintenance", "Indirect Expenses"),
-    "courier": ("Courier Charges", "Direct Expenses"),
+    "courier": ("Courier Charges", "Indirect Expenses"),
     "rent": ("Rent Expense", "Indirect Expenses"),
     "utilities": ("Utilities Expense", "Indirect Expenses"),
     "labour": ("Service Charges", "Indirect Expenses"),

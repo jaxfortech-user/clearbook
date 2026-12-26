@@ -231,7 +231,8 @@ def _relationship_evidence(doc, target, locator=""):
         d = _doc_data(item)
         fields = [f for f in (*NUMBERS, *REFS, "purchase_order_number", "delivery_note_number",
                               "receipt_note_number", "party_name", "vendor_name", "buyer_name",
-                              "vendor_trn", "buyer_trn", "party_trn", "total_amount", "amount", "currency")
+                              "vendor_trn", "buyer_trn", "party_trn", "total_amount", "amount", "currency",
+                              "document_date","invoice_date","bank_account","cash_account","transfer_direction")
                   if d.get(f) not in (None, "")]
         fields.extend(f"{locator}.{key}" for key in ("reference", "amount", "date", "description", "debit", "credit", "balance")
                       if locator and _value_at(d, f"{locator}.{key}") not in (None, ""))
@@ -239,7 +240,7 @@ def _relationship_evidence(doc, target, locator=""):
             if isinstance(line, dict):
                 fields.extend(f"line_items.{i}.{key}" for key in ("description", "item_code", "sku", "quantity", "unit")
                               if line.get(key) not in (None, ""))
-        return fields[:16]
+        return fields[:26]
     return (field_evidence(doc, _doc_data(doc), selected_fields(doc)) +
             field_evidence(target, _doc_data(target), selected_fields(target)))
 
@@ -270,6 +271,19 @@ def _summary(doc):
     return {"id": doc.id, "file": doc.file_name, "type": _type(doc)}
 
 
+def _currency_evidence(data):
+    """Accept a single explicit monetary label for a missing currency, never a company default."""
+    from app.services.source_decisions import usable
+    if not usable(data) or data.get("currency") or "currency" in (data.get("uncertain_fields") or []):
+        return None
+    matches = list(re.finditer(
+        r"(?im)^\s*(?:currency|amount|total(?: payable| credit| amount)?|charge)\s*:?[ \t]+([A-Z]{3})\b(?=[ \t]*(?:$|[\d,]))",
+        data["source_text"]))
+    if not matches or len({m[1].upper() for m in matches}) != 1:
+        return None
+    return matches[0][1].upper(), matches[0][0].strip()
+
+
 def _printed_movement(data, tx, bank, movement):
     """A reference substring or a model-supplied amount alone cannot corroborate a movement."""
     from app.services.source_decisions import TABLE_MONEY, amount
@@ -292,14 +306,17 @@ def analyze_batch(documents, decisions=None):
     decisions = decisions or {}
     relationships, findings, allocated = [], [], {}
     chains, movements, pending = [], [], defaultdict(list)
-    def leg(source, target, amount, locator, state, included):
+    def leg(source, target, amount, locator, state, included, reason=None):
         return dict(source=_summary(source), target=_summary(target), amount=f"{amount:.2f}" if amount is not None else None,
-                    locator=locator, state=state, included=included)
+                    locator=locator, state=state, included=included, reason=reason)
     edges = defaultdict(list)
     invoices = [doc for doc in docs if _type(doc) in INVOICES]
     credit_docs = [doc for doc in docs if _type(doc) in CREDITS]
     credit_refs = {_key(_doc_data(doc).get(f)) for doc in credit_docs for f in NUMBERS} - {""}
     invoice_refs = {_key(_doc_data(doc).get(f)) for doc in invoices for f in NUMBERS} - {""}
+    printed_currency = {doc.id:_currency_evidence(_doc_data(doc)) for doc in docs}
+    def currency(doc):
+        return _doc_data(doc).get("currency") or (printed_currency[doc.id] or (None,))[0]
 
     by_party, by_ref, by_amount = defaultdict(set), defaultdict(set), defaultdict(list)
     for target in docs:
@@ -421,7 +438,7 @@ def analyze_batch(documents, decisions=None):
                 conflicts.append("Verified party TRNs differ")
             if name and other and name != other and not same:
                 conflicts.append("Party names differ")
-            if d.get("currency") and data.get("currency") and _key(d["currency"]) != _key(data["currency"]):
+            if currency(doc) and currency(target) and _key(currency(doc)) != _key(currency(target)):
                 conflicts.append("Currencies differ")
             if allocate and (d.get("settlement_reference_review") or d.get("trn_review") or data.get("trn_review")):
                 conflicts.append("Unresolved reference or tax identity check")
@@ -441,6 +458,11 @@ def analyze_batch(documents, decisions=None):
                     score += 3
             state = link(doc, target, kind, locator, 0 if conflicts else score, reasons + conflicts, fields, bool(conflicts))
             relationships[-1]["evidence"].extend(extra_evidence)
+            for item in (doc,target):
+                if printed_currency[item.id]:
+                    code,quote = printed_currency[item.id]
+                    relationships[-1]["evidence"].append(dict(file=item.file_name,field="printed_currency",
+                        value=code,text=quote))
             if state == "rejected":
                 continue
             if conflicts:
@@ -458,10 +480,16 @@ def analyze_batch(documents, decisions=None):
             return
         target, state, exact = chosen[0]
         if allocate:
-            if (not d.get("currency") or not _doc_data(target).get("currency")
-                    or state == "stale" or (state != "confirmed" and not exact)):
-                finding(doc, "pending_link", "pending", "Confirm this invoice candidate before counting the allocation.", fields, [target])
-                pending[target.id].append(leg(doc,target,amount,locator,state,False))
+            hold = None
+            if not currency(doc) or not currency(target) or not (d.get("currency") or _doc_data(target).get("currency")):
+                hold = "Verify the currency against both originals before counting this allocation."
+            elif state == "stale":
+                hold = "Source evidence changed. Review the allocation again."
+            elif state != "confirmed" and not exact:
+                hold = "Verify the party and original reference before counting this allocation."
+            if hold:
+                finding(doc, "pending_link", "pending", hold, fields, [target])
+                pending[target.id].append(leg(doc,target,amount,locator,state,False,hold))
             elif amount is None or amount <= 0:
                 finding(doc, "allocation_amount", "missing", "Check the allocation amount.", fields, [target])
             else:
@@ -535,7 +563,8 @@ def analyze_batch(documents, decisions=None):
         for edge in list(legs):
             if edge["source"]["type"] in CREDITS:
                 cid = edge["source"]["id"]
-                legs.extend({**child, "included":child["included"] and edge["included"]}
+                legs.extend({**child, "included":child["included"] and edge["included"],
+                             "reason":child["reason"] if edge["included"] else "Review the original credit link first."}
                             for child in edges[cid] + pending[cid])
         status = ("credit_balance" if due < -CENT and credits > 0 else "conflict" if due < -CENT else
                   "matched" if abs(due) <= CENT else "partial" if rows else "unmatched")
@@ -543,7 +572,7 @@ def analyze_batch(documents, decisions=None):
         if any(sum(v for _,v,_,_ in allocated.get(c.id, [])) > amount + CENT
                for c,amount,*_ in rows if _type(c) in CREDITS):
             status = "conflict"
-        chains.append(dict(invoice=_summary(invoice),currency=_doc_data(invoice).get("currency"),
+        chains.append(dict(invoice=_summary(invoice),currency=currency(invoice),
                            total=f"{total:.2f}",remaining=f"{due:.2f}",legs=legs,status=status,basis=basis))
         balance_message = (f"Credit balance {abs(due):.2f} remains for refund or future allocation."
                            if status == "credit_balance" else f"remaining {due:.2f}.")
@@ -612,7 +641,7 @@ def analyze_batch(documents, decisions=None):
             options = []
             for target in by_amount[abs(movement)]:
                 td = _doc_data(target)
-                if _type(target) == "contra_voucher":
+                if _type(target) in {"contra_voucher","bank_charges_voucher"}:
                     td = account_table(td)
                 if td.get("account_review") or named_cash(td.get("bank_account")) or (
                         _type(target)!="contra_voucher" and _key(td.get("payment_method")) in {"cash", "pettycash"}):
@@ -651,15 +680,21 @@ def analyze_batch(documents, decisions=None):
                     original = printed_table["transactions"][i] if printed_table and len(printed_table["transactions"])==len(transactions) else {}
                     bank = d.get("bank_account")
                     source_bank = td.get("bank_account") or (bank if internal and legs else None)
-                    corroborated = bool(same_ref and usable(td) and bank and _key(bank)==_key(source_bank)
-                        and _key(bank)==_key(printed_table.get("bank_account") if printed_table else None)
-                        and d.get("currency") and _key(d["currency"])==_key(td.get("currency"))==_key(printed_table["currency"])
-                        and original.get("date") and original["date"]==tx.get("date")== (td.get("document_date") or td.get("invoice_date"))
-                        and ref==_key(original.get("reference"))
-                        and (_amount(original.get("credit")) or 0)-(_amount(original.get("debit")) or 0)==movement
-                        and _printed_movement(td,tx,bank,movement)
-                        and not any(td.get(k) for k in ("trn_review","settlement_reference_review","invoice_direction_review")))
-                    options.append((target,state,corroborated))
+                    if td.get("account_evidence"):
+                        relationships[-1]["evidence"].append(dict(file=target.file_name,field="account_table",
+                            text=td["account_evidence"],value=source_bank))
+                    checks = [
+                        (same_ref and ref==_key(original.get("reference")), "transaction reference"),
+                        (usable(td) and original, "independent source and statement rows"),
+                        (bank and _key(bank)==_key(source_bank)==_key((printed_table or {}).get("bank_account")), "bank account"),
+                        (d.get("currency") and _key(d["currency"])==_key(td.get("currency"))==_key((printed_table or {}).get("currency")), "currency"),
+                        (original.get("date") and original["date"]==tx.get("date")== (td.get("document_date") or td.get("invoice_date")), "date"),
+                        ((_amount(original.get("credit")) or 0)-(_amount(original.get("debit")) or 0)==movement, "signed amount"),
+                        (bank and _printed_movement(td,tx,bank,movement), "printed reference, date, currency, account and amount"),
+                        (not any(td.get(k) for k in ("trn_review","settlement_reference_review","invoice_direction_review")), "party or reference exception"),
+                        (state!="stale","changed source evidence"),
+                    ]
+                    options.append((target,state,[msg for passed,msg in checks if not passed]))
             selected = [r for r in options if r[1]=="confirmed"] or options
             status = "missing" if not selected else "conflict" if len(selected)>1 else "pending"
             if len(selected)==1 and selected[0][1]=="confirmed":
@@ -671,7 +706,8 @@ def analyze_batch(documents, decisions=None):
             movements.append(dict(statement=_summary(doc), locator=loc, date=tx.get("date"), reference=tx.get("reference"),
                 amount=f"{movement:+.2f}",currency=d.get("currency"), account=d.get("bank_account"),
                 source=_summary(selected[0][0]) if len(selected)==1 else None,
-                corroborated=len(options)==1 and options[0][2] and options[0][1]!="stale",index=len(findings)))
+                checks=options[0][2] if len(options)==1 else ["competing sources" if options else "missing source"],
+                corroborated=len(options)==1 and not options[0][2],index=len(findings)))
             finding(doc,"bank_movement",status,f"Movement {i+1} · {movement:+.2f} · {len(selected)} possible source(s).",
                     fields,[r[0] for r in selected],"bank_reconciliation")
         if closing is None and isinstance(transactions,list) and transactions and isinstance(transactions[-1],dict):
@@ -686,9 +722,12 @@ def analyze_batch(documents, decisions=None):
         entry = findings[row.pop("index")]
         if row["source"] and movement_sources[row["source"]["id"]] > 1:
             entry["status"] = "conflict"
+            row["checks"].append("source used by multiple movements")
         row["status"] = entry["status"]
         if row["statement"]["id"] in blocked or (row["source"] and movement_sources[row["source"]["id"]]!=1):
             row["corroborated"] = False
+            if not row["checks"]:
+                row["checks"].append("unresolved statement exceptions")
     relationships.sort(key=lambda r:-r["confidence"])
     return dict(documents=len(docs), relationships=relationships, findings=findings,
                 settlement_chains=chains, bank_movements=movements,

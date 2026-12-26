@@ -147,10 +147,8 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         if v and v.status=='verification_failed': issues=[{'message':'The existing Tally posting needs verification. Recovery checks it before any write.'}]
         if state=='needs_attention' and work and work[0].result.get('message'):
             message=work[0].result['message']
-            existing={part.strip() for issue in issues for part in str(issue.get('message') or '').split('; ')}
-            for part in dict.fromkeys(message.split('; ')):
-                if part.strip() and part.strip() not in existing:
-                    issues.append({'message':part,'category':issue_category(part)})
+            if message not in {issue.get("message") for issue in issues}:
+                issues.append({"message":message})
         failed_post=next((j for j in work if j.action=='post'),None)
         if state=='needs_attention' and failed_post and failed_post.state=='needs_attention' and failed_post.result.get('message'):
             issues=[{'message':failed_post.result['message']}]
@@ -225,8 +223,27 @@ async def refresh_batch_analysis(client_id:str,db=Depends(get_db),user=Depends(g
     existing=(await db.execute(select(DocumentRelationship).where(DocumentRelationship.tenant_id==client.tenant_id,
         DocumentRelationship.client_id==client.id).with_for_update())).scalars().all()
     rows={(row.kind,row.source_document_id,row.related_document_id,row.source_locator):row for row in existing}
-    analysis=_analyze(documents,rows)
+    # Older refreshes marked even untouched suggestions stale and cleared reviewer
+    # metadata. Recover only unreviewed candidates. Human decisions stay version-bound.
+    from app.models.audit_log import AuditLog
+    reviewed = set()
+    if any(row.state == "stale" for row in existing):
+        reviewed = set((await db.execute(select(AuditLog.entity_id).where(
+            AuditLog.tenant_id==client.tenant_id, AuditLog.client_id==client.id,
+            AuditLog.entity_type=="document_relationship",
+            AuditLog.action.in_(["relationship_confirm","relationship_reject"])).distinct())).scalars())
     fingerprints={d.id:_relationship_fingerprint(d) for d in documents}
+    for row in existing:
+        if (row.source_document_id not in fingerprints or row.related_document_id not in fingerprints
+                or row.state not in {"suggested","stale"} or row.reviewed_by or row.reviewed_at
+                or row.id in reviewed):
+            continue
+        current = fingerprints[row.source_document_id], fingerprints[row.related_document_id]
+        if row.state=="stale" or current!=(row.source_fingerprint,row.related_fingerprint):
+            row.state="suggested"
+            row.source_fingerprint,row.related_fingerprint=current
+            row.updated_at=datetime.utcnow()
+    analysis=_analyze(documents,rows)
     present=set()
     for link in analysis['relationships']:
         left,right=link['documents']; source_doc=by_id.get(left['id']); related_doc=by_id.get(right['id'])
@@ -248,7 +265,7 @@ async def refresh_batch_analysis(client_id:str,db=Depends(get_db),user=Depends(g
                 row.state='stale'
                 row.reviewed_by=None
                 row.reviewed_at=None
-            if changed or row.reasons!=link['reasons'] or row.confidence!=link['confidence']:
+            if changed or row.reasons!=link['reasons'] or row.confidence!=link['confidence'] or row.evidence!=link['evidence']:
                 row.confidence=link['confidence']; row.reasons=link['reasons']; row.evidence=link['evidence']
                 row.source_fingerprint=left_fp; row.related_fingerprint=right_fp; row.updated_at=datetime.utcnow()
         link.update(review_id=row.id,review_version=_version(row),reviewed_by=row.reviewed_by,

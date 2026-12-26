@@ -532,7 +532,8 @@ async def prepare_document(db,doc,user):
                 try: await verify_source_quality(db,doc)
                 except HTTPException as exc:
                     return await set_review(db,doc,'needs_attention',[{'code':'source_quality','category':'extraction_evidence','message':str(exc.detail)}])
-            return await set_review(db,doc,'supporting_document',[{'message':'Retained as supporting evidence; it does not post a separate financial voucher.'}])
+            return await set_review(db,doc,'supporting_document',[{'code':'supporting_only','category':'supporting_evidence',
+                'message':'Retained as supporting evidence. No separate voucher is needed.'}])
         if kind=='bank_statement':
             return await set_review(db,doc,'needs_attention',[{'code':'statement_match','category':'bank_reconciliation','message':data.get('statement_review') or 'Open Bank Reconciliation to review and match this statement.'}])
         if kind == 'journal_voucher' and not data.get('journal_entries'):

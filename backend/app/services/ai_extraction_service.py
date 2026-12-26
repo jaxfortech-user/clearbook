@@ -1255,9 +1255,9 @@ COURIER_LEDGER = "Courier Charges"
 
 
 def _courier_ledger(data) -> str | None:
-    """Courier and freight charges use the dedicated courier expense ledger."""
-    text = " ".join(str(data.get(k) or "") for k in ("vendor_name", "description", "line_items"))
-    if re.search(r"\b(courier|freight|shipping|delivery)\b", text, re.I):
+    """Only an unambiguous service description can supply this fallback."""
+    from app.services.expense_selection import service_category
+    if service_category(data) == "courier":
         return COURIER_LEDGER
     return None
 

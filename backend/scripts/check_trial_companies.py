@@ -40,6 +40,29 @@ def replay(sources, journals, statements, controls):
     for name, (row, raw) in sources.items():
         text = " ".join(raw.split())
         route = row["route"]
+        if route in {"bank_reconciliation","contra_review","bank_charge_review","journal_review"}:
+            from app.services.source_decisions import account_table
+            kind = {"bank_reconciliation":"bank_statement","contra_review":"contra_voucher",
+                    "bank_charge_review":"bank_charges_voucher","journal_review":"journal_voucher"}[route]
+            fields = dict(document_type=kind, document_number=name,document_date=row["date"],
+                          source_text_method="pdf_text",source_text=raw)
+            if kind == "bank_statement":
+                fields.update(statement_from_text(raw))
+            elif kind == "journal_voucher":
+                fields["currency"] = re.search(r"Debit ([A-Z]{3})",raw)[1]
+                cells = raw.split("Credit "+fields["currency"]+"\n",1)[1].splitlines()
+                fields["journal_entries"] = [dict(ledger_name=cells[i],debit=cells[i+1].replace(",",""),
+                    credit=cells[i+2].replace(",","")) for i in (0,3)]
+                for entry in fields["journal_entries"]:
+                    for key in ("debit","credit"):
+                        if entry[key] in ("-","–","—","\ufffd"):
+                            entry[key] = "0"
+            else:
+                fields = account_table(fields)
+                if not fields.get("account_evidence"):
+                    raise ValueError(f"Unverified printed account table on {name}")
+            docs.append(SimpleNamespace(id=name,file_name=row["file"],document_type=kind,extracted_data=fields))
+            continue
         if route not in {"purchase_review","sales_review","credit_review","voucher_review"}:
             continue
         trns = set(re.findall(r"TRN:\s*(\d{15})\b",text)) - {controls["fictional_trn"]}
@@ -56,6 +79,8 @@ def replay(sources, journals, statements, controls):
             if not match:
                 raise ValueError(f"Check printed settlement {name}")
             fields.update(settles_invoice_number=match[2],total_amount=match[1].replace(",",""))
+            if "Bank transfer" in text:
+                fields["bank_account"]=re.search(r"Account:\s*([^\n]+)",raw)[1].strip()
         else:
             kind = "sales_invoice" if route=="sales_review" else "purchase_invoice"
             if route=="credit_review":
@@ -71,7 +96,11 @@ def replay(sources, journals, statements, controls):
         docs.append(SimpleNamespace(id=name,file_name=row["file"],document_type=kind,extracted_data=fields))
     review = analyze_batch(docs)
     chains = review["settlement_chains"]
-    if not chains or any(c["status"]!="matched" for c in chains) or review["summary"]["conflicts"]:
+    unverified = [(r["reference"],r["checks"]) for r in review["bank_movements"] if not r["corroborated"]]
+    if unverified or len(review["bank_movements"])!=sum(len(s["transactions"]) for s in statements):
+        raise ValueError(f"Review independent bank evidence {unverified}")
+    print(len(review["bank_movements"]), "bank movements independently corroborated in batch replay.")
+    if not chains or any(c["status"]!="matched" or any(not leg["included"] for leg in c["legs"]) for c in chains) or review["summary"]["conflicts"]:
         raise ValueError(f"Unresolved trial chains: {[(c['invoice']['file'],c['remaining']) for c in chains]}")
     for statement in statements:
         bank = statement["bank_account"]

@@ -8,7 +8,11 @@ def structured_issues(issues, category):
     result = {}
     for raw in issues:
         message = str(raw.get("message") or "")
-        for part in ([message] if raw.get("code") else message.split("; ")):
+        # Only split known composite legacy failures. A semicolon can be prose.
+        parts = [message] if raw.get("code") else re.split(
+            r";\s+(?=(?:Ledger ['\"]|Choose a verified Tally godown|Match or create |Enable delivery/receipt tracking))",
+            message, flags=re.I)
+        for part in parts:
             part = " ".join(part.split())
             if not part:
                 continue
@@ -18,7 +22,9 @@ def structured_issues(issues, category):
             subject = raw.get("subject") or raw.get("item") or raw.get("ledger")
             ledger = re.search(r"""(?i)ledger\s+['"](.+?)['"]\s+(?:is missing|not found|does not exist)""", part)
             path = re.match(r"^([a-z_]+(?:\.\d+\.\w+)?): ", part)
-            if not code and ledger:
+            if part.startswith("Retained as supporting evidence"):
+                code, scope = "supporting_only", "supporting_evidence"
+            elif not code and ledger:
                 code, fields, subject, scope = "ledger_missing", ["ledger_name"], ledger[1], "tally_setup"
             elif not code and path:
                 fields, code, scope = [path[1]], "verify_field", "extraction_evidence"

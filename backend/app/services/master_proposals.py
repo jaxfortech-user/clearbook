@@ -319,6 +319,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 uncertain.append(name)
         if not matches:
             for k, row in saved.items():
+                if chart.provisional_courier(row):
+                    continue
                 if preferred and equivalent_account(row.tally_name)!=equivalent_account(preferred[0]):
                     continue
                 if expense_category(row.tally_name) == category and key(row.group) in {"direct expenses", "indirect expenses"}:
@@ -396,7 +398,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         name, group = n.get("NAME") or txt(n, "NAME"), txt(n, "PARENT")
         if group in chart.GROUPS:
             ledger(name, group, "Tally")
-    for _, record in sorted(saved.items()):
+    for k, record in sorted(saved.items()):
+        if chart.provisional_courier(record) and (k not in nodes or txt(nodes[k],"PARENT")=="Indirect Expenses"):
+            continue
         if record.group in chart.GROUPS:
             ledger(record.tally_name, record.group, "Client ledger", False)
     for bank in banks:
@@ -816,6 +820,10 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if not live and key(row["name"]) in inferred_assets:
             row["selected"] = False
             reasons.append("Confirm the asset classification and ledger before creation")
+        if (not live and chart.provisional_courier(saved.get(key(row["name"])))
+                and group == "Indirect Expenses"):
+            row["selected"] = False
+            reasons.append("Review the indirect expense group before replacing the local courier draft")
         if not live and key(row["name"]) in unverified_journals:
             row["selected"] = False
             reasons.append("Check the printed journal lines, currency and debit and credit totals")

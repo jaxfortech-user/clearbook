@@ -56,9 +56,11 @@ const path=require('node:path');
     body={documents:all.length,relationships:[{kind:"settlement_invoice",documents:[payment,invoice],reasons:["Reference matches"],
       status:"candidate",confidence:85,evidence:[{file:payment.file,field:"reference",value:"INV-20",text:"Original invoice INV-20"}]}],
       settlement_chains:[{invoice,currency:"AED",total:"40.00",remaining:"40.00",basis:"Open",status:"unmatched",
-        legs:[{source:payment,target:invoice,amount:"40.00",locator:"",included:false,state:"suggested"}]}],
+        legs:[{source:payment,target:invoice,amount:"40.00",locator:"",included:false,state:"suggested",reason:"Review the currency on both originals."}]}],
       bank_movements:[{statement:{id:"bank",file:"Statement.pdf"},locator:"transactions.0",source:payment,
-        currency:"AED",amount:"-40.00",status:"pending",corroborated:true}],
+        currency:"AED",amount:"-40.00",status:"pending",corroborated:false,checks:["transaction reference","date"]},
+        {statement:{id:"bank",file:"Statement.pdf"},locator:"transactions.1",source:{id:"fee",file:"Fee.pdf"},
+        currency:"AED",amount:"-15.00",status:"pending",corroborated:true}],
       findings:[],summary:{strong_candidates:0,candidates:1,conflicts:0,missing_support:0}};
    }
    if(url.pathname==='/api/v1/accounting-review/company-one'){
@@ -82,6 +84,9 @@ const path=require('node:path');
   await page.getByText(/1 corroborated by source records/).waitFor();
   await page.getByText(/INV-20.pdf · AED 40.00/).click();
   await page.getByText(/Excluded pending review/).waitFor();
+  await page.getByText("Review the currency on both originals.").waitFor();
+  await page.getByText(/transactions.0 · AED -40.00/).click();
+  await page.getByText("Check transaction reference, date.").waitFor();
   await page.getByText("Compare source fields (1)").first().click();
   await page.getByText("Original invoice INV-20").first().waitFor();
   await page.getByRole('tab',{name:/Awaiting purchase posting/}).click();

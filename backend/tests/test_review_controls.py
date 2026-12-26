@@ -12,6 +12,53 @@ from app.services.bill_ledger import validate_settlement
 
 
 class Controls(unittest.IsolatedAsyncioTestCase):
+    def test_supporting_notice_is_not_split(self):
+        message="Retained as supporting evidence; it does not post a separate financial voucher."
+        self.assertEqual([r["message"] for r in structured_issues([dict(message=message)]*2,lambda _: "workflow_review")],[message])
+
+    def test_local_courier_policy(self):
+        from app.services.expense_selection import SERVICE_ACCOUNTS
+        from app.services.ai_extraction_service import _courier_ledger
+        self.assertEqual(SERVICE_ACCOUNTS["courier"][1],"Indirect Expenses")
+        self.assertIsNone(_courier_ledger(dict(vendor_name="Courier Ltd",line_items=[dict(description="Printer")])))
+        self.assertIsNone(_courier_ledger(dict(description="Inbound freight")))
+        self.assertEqual(_courier_ledger(dict(description="Local courier service")),"Courier Charges")
+        row=dict(name="Courier Charges",group="Indirect Expenses",rate=None)
+        record=NS(tally_name=row["name"],group="Direct Expenses",
+            description="Prepared service expense account for verified creation on approved posting")
+        saved={"courier charges":record}
+        self.assertEqual(compare(row,{},saved)[0],"Create")
+        record.description="Company policy"
+        self.assertEqual(compare(row,{},saved)[0],"Conflict")
+
+    def test_explicit_currency_recovery_and_hold(self):
+        def doc(pk,kind,**fields):
+            return NS(id=pk,file_name=pk,document_type=kind,extracted_data=dict(
+                document_number=pk,total_amount=15,vendor_name="Alpine",**fields))
+        invoice=doc("I-1","purchase_invoice",currency="EUR")
+        payment=doc("P-1","payment_voucher",source_text_method="pdf_text",source_text="Amount EUR\n15.00",
+                    settles_invoice_number="I-1")
+        def chain():
+            return analyze_batch([invoice,payment])["settlement_chains"][0]
+        self.assertEqual(chain()["remaining"],"0.00")
+        self.assertNotIn("currency",payment.extracted_data)
+        payment.extracted_data["source_text"]+="\nCurrency USD"
+        self.assertEqual(chain()["remaining"],"15.00")
+        self.assertIn("currency",chain()["legs"][0]["reason"])
+        payment.extracted_data.update(source_text="Amount EUR\n15.00",corrected_fields=["currency"])
+        self.assertEqual(chain()["remaining"],"15.00")
+
+    def test_bank_fee_requires_matching_printed_table(self):
+        text=("Bank ledger: West Bank\nPeriod: 2026-04-01 to 2026-04-30\nOpening balance EUR 100.00\n"
+              "Date Reference Credit Debit Balance\nApr 02 F-1 0.00 15.00 85.00\nClosing balance EUR 85.00")
+        bank=NS(id="B",file_name="B",extracted_data=dict(document_type="bank_statement",source_text_method="pdf_text",
+                source_text=text,**statement_from_text(text)))
+        fee=NS(id="F",file_name="F",extracted_data=dict(document_type="bank_charges_voucher",document_number="F-1",
+               document_date="2026-04-02",source_text_method="pdf_text",total_amount=15,
+               source_text="Reference: F-1 | Date: 2026-04-02\nAccount\nCharge EUR\nWest Bank\n15.00"))
+        self.assertTrue(analyze_batch([bank,fee])["bank_movements"][0]["corroborated"])
+        fee.extracted_data.update(bank_account="East Bank")
+        self.assertFalse(analyze_batch([bank,fee])["bank_movements"][0]["corroborated"])
     def test_scanned_cell_requires_complete_coverage(self):
         source = "Bench /\nfixed asset\n1\n250.00"
         data = dict(document_type="purchase_invoice",source_text_method="textract",source_text=source,

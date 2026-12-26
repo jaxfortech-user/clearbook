@@ -197,6 +197,41 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self): self.session.close(); self.engine.dispose()
 
+    async def test_refresh_rebuilds_unreviewed_links_but_never_restores_reviewed_decisions(self):
+        from app.api.v1.accounting_review import refresh_batch_analysis
+        from app.models.accounting_work import DocumentRelationship
+        from app.services.audit_service import log
+        self.doc.declared_side = None
+        self.doc.document_type = "purchase_invoice"
+        self.doc.extracted_data = dict(document_type="purchase_invoice",document_number="B-12",
+            vendor_name="Example Ltd",total_amount=90,currency="EUR")
+        payment=Document(id="pay",tenant_id=self.user.tenant_id,client_id=self.client.id,file_name="payment.pdf",
+            s3_key="payment",file_type="pdf",status="extracted",document_type="payment_voucher",
+            uploaded_by=self.user.email,extracted_data=dict(document_type="payment_voucher",total_amount=90,
+                currency="EUR",vendor_name="Example Ltd",settles_invoice_number="B-12"))
+        self.session.add(payment)
+        self.session.commit()
+        async def refresh():
+            result=await refresh_batch_analysis(self.client.id,self.db,self.user)
+            return result["settlement_chains"][0]
+        self.assertEqual((await refresh())["remaining"],"0.00")
+        row=self.session.query(DocumentRelationship).one()
+        old=row.source_fingerprint
+        payment.extracted_data={**payment.extracted_data,"source_recovery":{"date":"printed"}}
+        self.assertEqual((await refresh())["remaining"],"0.00")
+        self.assertNotEqual(row.source_fingerprint,old)
+        row.state="stale"
+        self.assertEqual((await refresh())["remaining"],"0.00")
+        await log(self.db,"document_relationship",row.id,"relationship_reject",
+                  tenant_id=self.user.tenant_id,client_id=self.client.id)
+        row.state="stale"
+        self.assertEqual((await refresh())["remaining"],"90.00")
+        row.state="confirmed"
+        payment.extracted_data={**payment.extracted_data,"document_date":"2026-03-20"}
+        self.assertEqual((await refresh())["remaining"],"90.00")
+        self.assertEqual(row.state,"stale")
+        self.assertEqual((await refresh())["remaining"],"90.00")
+
     async def stale_purchase(self):
         from app.models.audit_log import AuditLog
         self.client.trn='100000000000001'
