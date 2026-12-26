@@ -175,7 +175,9 @@ def _party(doc):
     t = _type(doc)
     prefix = {
         "sales_invoice": "buyer", "tax_invoice": "buyer", "invoice": "buyer",
-        "receipt": "buyer", "receipt_voucher": "buyer",
+        # In our receipt vouchers the extractor labels the external customer
+        # as vendor_name because the voucher is laid out as issuer/recipient.
+        "receipt": "vendor", "receipt_voucher": "vendor",
         "our_credit_note": "buyer", "credit_note": "buyer", "customer_return_note": "vendor",
         "purchase_invoice": "vendor", "payment": "vendor", "payment_voucher": "vendor",
         "cash_payment_voucher": "vendor", "supplier_credit_note": "vendor",

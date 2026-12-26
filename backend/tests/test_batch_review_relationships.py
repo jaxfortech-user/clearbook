@@ -30,6 +30,25 @@ class BatchRelationshipTests(unittest.TestCase):
                             for row in result["findings"]))
         self.assertLessEqual(len(link["evidence"]), 32)
 
+    def test_customer_receipt_uses_external_party_field_from_voucher_layout(self):
+        invoice = document("SI-1", "sales_invoice", {
+            "invoice_number": "SI-1", "vendor_name": "Copper Dune Workshop Supplies LLC",
+            "buyer_name": "North Dune Facilities LLC", "total_amount": 672,
+            "currency": "AED",
+        }, "our_sales_invoice")
+        receipt = document("REC-1", "receipt", {
+            "document_number": "REC-1", "vendor_name": "North Dune Facilities LLC",
+            "buyer_name": "Copper Dune Workshop Supplies LLC", "total_amount": 400,
+            "currency": "AED", "settlement_allocations": [{"reference": "SI-1", "amount": 400}],
+        }, "our_receipt_voucher")
+
+        result = analyze_batch([invoice, receipt])
+        link = next(row for row in result["relationships"] if row["kind"] == "settlement_invoice")
+        self.assertNotEqual(link["status"], "conflict")
+        self.assertNotIn("Party or transaction side differs", link["reasons"])
+        self.assertFalse(any(row["code"] == "supporting_invoice_missing" and
+                             row["document"]["id"] == "REC-1" for row in result["findings"]))
+
     def test_customer_return_note_links_to_customer_credit_note_across_reversed_columns(self):
         returned = document("CRN-1", "customer_return_note", {
             "document_number": "CRN-1", "related_invoice_number": "SI-1",
