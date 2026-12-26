@@ -899,7 +899,7 @@ function DocumentDetailPage() {
         {doc.client_id && extracted && ["our_sales_invoice", "our_credit_note", "our_receipt_voucher", "supplier_invoice", "supplier_credit_note", "our_payment_voucher", "cash_payment_voucher"].includes(doc.declared_side || "") && <DocumentPartyReview key={`${doc.id}:${doc.declared_side}:${JSON.stringify(extracted)}`} clientId={doc.client_id} documentId={doc.id} />}
 
         {extracted?.verified_declared_side && declaredSide === extracted.verified_declared_side && doc.declared_side !== extracted.verified_declared_side && (
-          <p role="status">The company TRN identifies this as {extracted.verified_declared_side === "supplier_invoice" ? "a supplier invoice" : "our sales invoice"}. Click Save to confirm the suggested selection before creating a voucher.</p>
+          <p role="status">The company TRN identifies this as {extracted.verified_declared_side === "supplier_invoice" ? "a supplier invoice" : extracted.verified_declared_side === "purchase_order" ? "a purchase order issued by this company" : "our sales invoice"}. Click Save to confirm the suggested selection{extracted.verified_declared_side === "purchase_order" ? " and then save the memo record" : " before creating a voucher"}.</p>
         )}
         {extracted?.invoice_direction_review && <p role="alert">Invoice direction needs review: {extracted.invoice_direction_review}</p>}
         {extracted?.intelligence && <FieldChecks key={doc.id} id={doc.id} report={extracted.intelligence} url={doc.file_url} allowed={doc.learning_allowed} />}
