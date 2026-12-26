@@ -66,7 +66,7 @@ def field_evidence(doc, data, fields):
         if not check and isinstance(strength,(float,int)) and 0 <= strength <= 1:
             strength = round(strength * 100)
         result.append({
-            "document_id": doc.id,
+            "document_id": getattr(doc, "id", None),
             "file": doc.file_name,
             "field": wanted,
             "value": value,

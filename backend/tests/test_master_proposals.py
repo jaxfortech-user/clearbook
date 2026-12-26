@@ -90,6 +90,26 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         held = self.propose(documents=[doc])
         self.assertFalse(held["parties"] or held["items"])
 
+    def add_printed_evidence(self, doc):
+        data = doc.extracted_data
+        line = data["line_items"][0]
+        printed = f"{line['description']} {line['quantity']} {line.get('unit') or line.get('per')}"
+        data["source_text"] += "\n" + printed
+        fields = data.setdefault("intelligence", {}).setdefault("fields", [])
+        for name, text in (("buyer_name", "Bill to: Lemon LLC"), ("buyer_trn", "TRN: 100000000000002"),
+                           ("line_items.0.description", printed), ("line_items.0.quantity", printed),
+                           ("line_items.0.unit" if line.get("unit") else "line_items.0.per", printed)):
+            if text not in data["source_text"]:
+                continue
+            check = next((r for r in fields if r["field"] == name), None)
+            if check is None:
+                check = dict(field=name, strength=100)
+                fields.append(check)
+            if check["strength"] >= 85:
+                if name.startswith("buyer_"):
+                    check["value"] = text.split(": ", 1)[1]
+                check["evidence"] = dict(page=1, text=text)
+
     def test_new_industry_and_conflicting_classification(self):
         doc = self.invoice("pieces")
         doc.confidence_score = .96
@@ -97,6 +117,8 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         line["description"] = "Optical prism"
         hints = [dict(description="Optical prism", group="Laboratory optics", confidence="high")]
         doc.extracted_data["inventory_categories"] = hints
+        self.assertFalse(self.propose(documents=[doc])["items"][0]["selected"])
+        self.add_printed_evidence(doc)
         row = self.propose(documents=[doc])["items"][0]
         self.assertEqual(row["parent_group"], "Laboratory optics")
         self.assertTrue(row["selected"])
@@ -155,13 +177,15 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         data["line_items"][0]["description"] = "Corrugated carton small"
         data["inventory_categories"] = [dict(description="Corrugated carton small", group="Packaging", confidence="high")]
         pending = [dict(name="Corrugated carton small", unit="Pcs", status="missing")]
+        self.add_printed_evidence(doc)
         result = self.propose(documents=[doc], pending=pending)
         self.assertTrue(result["parties"][0]["selected"])
         self.assertEqual(result["parties"][0]["data"]["credit_days"], 30)
         self.assertTrue(result["items"][0]["selected"])
         self.assertEqual(result["items"][0]["confidence"], 90)
         self.assertEqual({r["name"] for r in result["ledgers"] if r["selected"]},
-                         {"Cash", "Sales Account", "Output VAT 5%"})
+                         {"Cash", "Sales Account"})
+        self.assertFalse(next(r for r in result["ledgers"] if r["name"]=="Output VAT 5%")["selected"])
         self.assertTrue(any("Bank account pending" in w for w in result["warnings"]))
         self.assertFalse(self.propose(pending=pending)["items"][0]["selected"])
         doc.confidence_score = .70
@@ -186,6 +210,7 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
             dict(field="line_items.0.amount", strength=0, reason="No exact source match"),
         ], issues=["line_items.0.amount: No exact source match"])
 
+        self.add_printed_evidence(doc)
         result = self.propose(documents=[doc])
 
         self.assertTrue(result["parties"][0]["selected"])
@@ -208,6 +233,7 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
             dict(field="line_items.0.unit_price", strength=100),
         ], issues=["line_items.0.description: No exact source match"])
 
+        self.add_printed_evidence(doc)
         result = self.propose(documents=[doc])
 
         self.assertTrue(result["parties"][0]["selected"])
@@ -236,6 +262,9 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
             doc.extracted_data.update(source_text="Supplier LLC\nTRN: 100000000000002\nBill to: Example\nTRN: 100000000000001",
                 expense_type="goods" if label == "Office Equipment" else "service",
                 line_items=[dict(description=label, unit="Job", quantity=1)])
+            doc.file_name = label + ".pdf"
+            doc.id = label
+            self.add_printed_evidence(doc)
         name = "Freight & Delivery Expenses"
         result = self.propose(documents=docs, pending=[dict(name="Office Equipment", unit="Job", status="missing")],
                               saved={name.lower(): NS(tally_name=name, group="Indirect Expenses")})

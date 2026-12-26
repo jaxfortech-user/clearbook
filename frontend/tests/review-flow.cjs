@@ -51,6 +51,9 @@ const path=require('node:path');
    if(url.pathname.endsWith('/inventory-operations/work-order')){const posted=request.postDataJSON();if(posted.review_key){stockApproval=posted;body={state:'queued'};}else body={review_key:'stock-version',message:'Preview checked'};}
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
+   if(url.pathname==='/api/v1/accounting-review/company-one/batch-analysis/refresh'){
+    body={documents:all.length,relationships:[],findings:[],summary:{strong_candidates:0,candidates:0,conflicts:0,missing_support:0}};
+   }
    if(url.pathname==='/api/v1/accounting-review/company-one'){
     const state=url.searchParams.get('state')||'all',items=all.filter(i=>state==='all'||i.state===state);
     const counts=Object.fromEntries(all.map(i=>[i.state,all.filter(j=>j.state===i.state).length]));
@@ -68,6 +71,7 @@ const path=require('node:path');
   await page.goto('http://127.0.0.1:3105/review');
   assert.equal(await page.getByRole('button',{name:'Upload a batch'}).isDisabled(),true);
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
+  await page.getByRole('region',{name:'Batch links and reconciliation'}).waitFor();
   await page.getByRole('tab',{name:/Awaiting purchase posting/}).click();
   await page.getByRole('checkbox',{name:'Select reviewed Sale.pdf',exact:true}).check();
   assert.equal(await page.getByRole('checkbox',{name:/I reviewed the source documents/}).isDisabled(),true);

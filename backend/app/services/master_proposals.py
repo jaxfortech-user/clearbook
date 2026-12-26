@@ -681,7 +681,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         matched = defaultdict(set)
         for e in evidence:
             if e.get("text") and (e.get("confidence") or 0) >= AUTO_SCORE:
-                matched[e["file"]].add(e["field"].split(".")[-1])
+                parts = e["field"].split(".")
+                group_key = (e["file"], tuple(parts[:-1]))
+                matched[group_key].add("unit" if parts[-1]=="per" else parts[-1])
         if row["selected"] and not live and not any(set(required) <= names for names in matched.values()):
             row["selected"] = False
             warnings.append(f"{label} - No independent source match at the selection threshold.")

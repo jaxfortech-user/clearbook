@@ -121,7 +121,10 @@ export default function AccountingReviewPage(){
   useEffect(()=>{
     setBatchAnalysis(undefined);if(!client)return;
     let cancelled=false;
-    const load=async()=>{try{const result=await api.post<BatchAnalysis>(`/api/v1/accounting-review/${client}/batch-analysis/refresh`,{});if(!cancelled)setBatchAnalysis(result);}
+    const load=async()=>{try{const result=await api.post<BatchAnalysis>(`/api/v1/accounting-review/${client}/batch-analysis/refresh`,{});if(cancelled)return;
+      if(!result?.summary||!Array.isArray(result.relationships)||!Array.isArray(result.findings))
+        throw new Error("Batch analysis unavailable. Refresh to retry.");
+      setBatchAnalysis(result);}
       catch(e){if(!cancelled)setError(e instanceof Error?e.message:"Could not analyze the company document batch.");}};
     const timer=setTimeout(load,350);
     return()=>{cancelled=true;clearTimeout(timer);};
