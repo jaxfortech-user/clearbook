@@ -170,10 +170,58 @@ def _total(d):
 
 def _party(doc):
     d = _doc_data(doc)
-    prefix = "buyer" if _type(doc) in SALES else "vendor"
-    if _type(doc) in PAYMENTS and d.get("party_name"):
+    # Select the counterparty from the document's direction. A customer return
+    # is issued by the customer, while a supplier return is issued by us.
+    t = _type(doc)
+    prefix = {
+        "sales_invoice": "buyer", "tax_invoice": "buyer", "invoice": "buyer",
+        "receipt": "buyer", "receipt_voucher": "buyer",
+        "our_credit_note": "buyer", "credit_note": "buyer", "customer_return_note": "vendor",
+        "purchase_invoice": "vendor", "payment": "vendor", "payment_voucher": "vendor",
+        "cash_payment_voucher": "vendor", "supplier_credit_note": "vendor",
+        "supplier_return_note": "buyer", "purchase_order": "vendor",
+        "grn": "vendor", "goods_received_note": "vendor", "receipt_note": "vendor",
+        "delivery_note": "buyer",
+    }.get(t, "vendor")
+    if d.get("party_name"):
         return _key(d["party_name"]), _key(d.get("party_trn"))
     return (_key(d.get("party_name") or d.get(prefix + "_name")), _key(d.get(prefix + "_trn")))
+
+
+def _party_values(doc):
+    d = _doc_data(doc)
+    names = {_key(d.get(k)) for k in ("party_name", "vendor_name", "buyer_name")} - {""}
+    trns = {_key(d.get(k)) for k in ("party_trn", "vendor_trn", "buyer_trn")} - {""}
+    return names, trns
+
+
+def _relationship_evidence(doc, target, locator=""):
+    """Keep relationship evidence focused on the fields that establish the link."""
+    def selected_fields(item):
+        d = _doc_data(item)
+        fields = [f for f in (*NUMBERS, *REFS, "purchase_order_number", "delivery_note_number",
+                              "receipt_note_number", "party_name", "vendor_name", "buyer_name",
+                              "vendor_trn", "buyer_trn", "party_trn", "total_amount", "amount", "currency")
+                  if d.get(f) not in (None, "")]
+        fields.extend(f"{locator}.{key}" for key in ("reference", "amount")
+                      if locator and _value_at(d, f"{locator}.{key}") not in (None, ""))
+        for i, line in enumerate(d.get("line_items") or []):
+            if isinstance(line, dict):
+                fields.extend(f"line_items.{i}.{key}" for key in ("description", "item_code", "sku", "quantity", "unit")
+                              if line.get(key) not in (None, ""))
+        return fields[:16]
+    return (field_evidence(doc, _doc_data(doc), selected_fields(doc)) +
+            field_evidence(target, _doc_data(target), selected_fields(target)))
+
+
+def _value_at(data, path):
+    value = data
+    for part in path.split("."):
+        if isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            value = value.get(part) if isinstance(value, dict) else None
+    return value
 
 
 def _lines(d):
@@ -226,8 +274,7 @@ def analyze_batch(documents, decisions=None):
         relationships.append(dict(kind=kind, source_locator=locator, confidence=max(0,min(score, 100)),
             status="conflict" if conflict else "strong_candidate" if score >= 90 else "candidate",
             review_status=state, documents=[_summary(doc), _summary(target)], reasons=reasons,
-            evidence=field_evidence(doc, _doc_data(doc), fields) +
-                     field_evidence(target, _doc_data(target), _fields(_doc_data(target)))))
+            evidence=_relationship_evidence(doc, target, locator)))
         return state
 
     def support(doc, targets, kind, refs, amount, locator="", allocate=False):
@@ -249,7 +296,17 @@ def analyze_batch(documents, decisions=None):
             target=targets_by_id[target_id]
             data = _doc_data(target)
             other, tax = _party(target)
-            same = bool(name and name == other or trn and trn == tax)
+            names_a, trns_a = _party_values(doc)
+            names_b, trns_b = _party_values(target)
+            # Return notes and generic credit notes often reverse issuer and
+            # recipient columns. Their source reference plus any shared party
+            # identity is the useful check; comparing only one side is wrong.
+            if kind == "return_credit":
+                # The return note's direction tells us which external party to
+                # compare. The credit note's vendor/buyer columns may be reversed.
+                same = bool(name and name in names_b or trn and trn in trns_b)
+            else:
+                same = bool(name and name == other or trn and trn == tax)
             originals = {_key(data.get(f)) for f in NUMBERS} - {""}
             if kind.startswith("order_") and not data.get("purchase_order_number") and refs and not refs & originals:
                 # An order number on the order itself does not establish an
@@ -283,6 +340,11 @@ def analyze_batch(documents, decisions=None):
             if kind == "refund_credit":
                 wrong_side = (_type(target) == "supplier_credit_note" and _type(doc) not in {"receipt","receipt_voucher"} or
                               _type(target) == "our_credit_note" and _type(doc) in {"receipt","receipt_voucher"})
+            if kind == "return_credit":
+                expected = {"customer_return_note": {"our_credit_note", "credit_note"},
+                            "supplier_return_note": {"supplier_credit_note", "credit_note"}}
+                compatible = expected.get(_type(doc))
+                wrong_side = bool(compatible and _type(target) not in compatible)
             if wrong_side and not exact:
                 continue
             reasons = []

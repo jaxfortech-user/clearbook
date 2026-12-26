@@ -1,0 +1,53 @@
+from types import SimpleNamespace
+import unittest
+
+from app.services.batch_review import analyze_batch
+
+
+def document(identity, document_type, data, side=None):
+    return SimpleNamespace(id=identity, file_name=f"{identity}.pdf", document_type=document_type,
+                           declared_side=side, extracted_data=data)
+
+
+class BatchRelationshipTests(unittest.TestCase):
+    def test_supplier_payment_allocation_matches_purchase_invoice_counterparty(self):
+        invoice = document("PI-1", "purchase_invoice", {
+            "invoice_number": "PI-1", "vendor_name": "Falcon Bridge Components LLC",
+            "buyer_name": "Copper Dune Workshop Supplies LLC", "total_amount": 1680,
+            "currency": "AED", "line_items": [{"item_code": "CD-C40", "quantity": 20, "unit": "Pcs"}],
+        }, "supplier_invoice")
+        payment = document("PAY-1", "payment_voucher", {
+            "document_number": "PAY-1", "vendor_name": "Falcon Bridge Components LLC",
+            "buyer_name": "Copper Dune Workshop Supplies LLC", "total_amount": 1000,
+            "currency": "AED", "settlement_allocations": [{"reference": "PI-1", "amount": 1000}],
+        }, "our_payment_voucher")
+
+        result = analyze_batch([invoice, payment])
+        link = next(row for row in result["relationships"] if row["kind"] == "settlement_invoice")
+        self.assertEqual(link["status"], "candidate")
+        self.assertNotIn("Party or transaction side differs", link["reasons"])
+        self.assertTrue(any(row["code"] == "invoice_settlement" and "payments 1000.00" in row["message"]
+                            for row in result["findings"]))
+        self.assertLessEqual(len(link["evidence"]), 32)
+
+    def test_customer_return_note_links_to_customer_credit_note_across_reversed_columns(self):
+        returned = document("CRN-1", "customer_return_note", {
+            "document_number": "CRN-1", "related_invoice_number": "SI-1",
+            "vendor_name": "North Dune Facilities LLC", "buyer_name": "Copper Dune Workshop Supplies LLC",
+            "line_items": [{"item_code": "CD-C40", "quantity": 1, "unit": "Pcs"}],
+        })
+        credit = document("CN-1", "credit_note", {
+            "document_number": "CN-1", "related_invoice_number": "SI-1",
+            "vendor_name": "Copper Dune Workshop Supplies LLC", "buyer_name": "North Dune Facilities LLC",
+            "total_amount": 68.25, "currency": "AED",
+            "line_items": [{"item_code": "CD-C40", "quantity": 1, "unit": "Pcs"}],
+        })
+
+        result = analyze_batch([returned, credit])
+        link = next(row for row in result["relationships"] if row["kind"] == "return_credit")
+        self.assertNotEqual(link["status"], "conflict")
+        self.assertNotIn("Party or transaction side differs", link["reasons"])
+
+
+if __name__ == "__main__":
+    unittest.main()
