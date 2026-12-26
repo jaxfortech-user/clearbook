@@ -61,6 +61,9 @@ def field_evidence(doc, data, fields):
         if value is None or isinstance(value, (dict, list)):
             continue
         quote = evidence.get("text") if isinstance(evidence, dict) else None
+        if (not quote and wanted.startswith("transactions.") and
+                (data.get("source_recovery") or {}).get("transactions")):
+            quote = _value_at(data, wanted.rsplit(".", 1)[0] + ".source_row")
         scores = data.get("confidence_scores") if isinstance(data.get("confidence_scores"), dict) else {}
         strength = check.get("strength") if check else scores.get(wanted)
         if not check and isinstance(strength,(float,int)) and 0 <= strength <= 1:
@@ -230,7 +233,7 @@ def _relationship_evidence(doc, target, locator=""):
                               "receipt_note_number", "party_name", "vendor_name", "buyer_name",
                               "vendor_trn", "buyer_trn", "party_trn", "total_amount", "amount", "currency")
                   if d.get(f) not in (None, "")]
-        fields.extend(f"{locator}.{key}" for key in ("reference", "amount")
+        fields.extend(f"{locator}.{key}" for key in ("reference", "amount", "date", "description", "debit", "credit", "balance")
                       if locator and _value_at(d, f"{locator}.{key}") not in (None, ""))
         for i, line in enumerate(d.get("line_items") or []):
             if isinstance(line, dict):
@@ -519,6 +522,10 @@ def analyze_batch(documents, decisions=None):
         balance = _amount(d.get("opening_balance"))
         closing = _amount(d.get("closing_balance"))
         transactions = d.get("transactions") or []
+        if d.get("statement_review") or not isinstance(transactions, list):
+            finding(doc, "statement_review", "conflict", d.get("statement_review") or "Review statement rows.",
+                    ["opening_balance","closing_balance"], category="bank_reconciliation")
+            continue
         for i, tx in enumerate(transactions):
             loc = f"transactions.{i}"
             fields = [loc + "." + k for k in ("date","description","reference","debit","credit","amount","balance")]
@@ -540,6 +547,8 @@ def analyze_batch(documents, decisions=None):
             options = []
             for target in by_amount[abs(movement)]:
                 td = _doc_data(target)
+                if _key(td.get("payment_method")) in {"cash", "pettycash"} or _key(td.get("bank_account")).startswith("pettycash"):
+                    continue
                 internal = _type(target) in {"journal_voucher","contra_voucher"}
                 if not internal and _type(target) not in ({"receipt","receipt_voucher","bank_interest_received_voucher"} if movement > 0 else
                                          {"payment","payment_voucher","bank_charges_voucher"}):

@@ -207,6 +207,9 @@ async def _run_extraction(doc_id: str):
             result_data = classify_named_supporting_document(doc.file_name, result_data)
             from app.services.document_classification import classify_source_heading
             result_data = classify_source_heading(result_data)
+            if not doc.corrections:
+                from app.services.source_recovery import recover_source
+                result_data = recover_source(result_data, _client.trn if _client else None)
             from app.services.bookkeeping_policy import source_amounts
             result_data = source_amounts(result_data)
             from app.services.party_resolution import reconcile_note
@@ -236,7 +239,9 @@ async def _run_extraction(doc_id: str):
             doc.is_handwritten = is_handwritten
             doc.document_type = result_data.get("document_type")
             trn_flags = result_data.get("trn_review") or []
-            doc.status = "extracted" if (confidence >= threshold and not report["issues"] and not trn_flags and not result_data.get('invoice_direction_review') and not result_data.get('source_evidence_review')) else "needs_review"
+            held = any(result_data.get(k) for k in ("invoice_direction_review", "source_evidence_review",
+                                                     "statement_review", "settlement_reference_review"))
+            doc.status = "extracted" if confidence >= threshold and not report["issues"] and not trn_flags and not held else "needs_review"
             doc.updated_at = datetime.utcnow()
 
             await meter(db, doc.tenant_id, doc.id, event="used", tokens=tokens)
@@ -614,7 +619,8 @@ async def update_extracted_data(
     previous = doc.extracted_data or {}
     updated = dict(payload.get("extracted_data") or previous)
     for k in ("source_text","source_text_method","source_text_coverage","source_evidence_review",
-              "extraction_coverage","intelligence","multiple_invoices","corrected_fields","uncertain_fields"):
+              "extraction_coverage","intelligence","multiple_invoices","corrected_fields","uncertain_fields",
+              "source_recovery","model_values","statement_review","petty_cash_verified"):
         updated.pop(k, None)
         if k in previous:
             updated[k] = previous[k]

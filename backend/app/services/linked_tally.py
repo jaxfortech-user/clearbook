@@ -714,6 +714,14 @@ def _inventory_signature(value, kind):
 
 def _unique_inventory_match(source, choices, kind):
     """Return only an exact/strong, unique candidate; never choose a default."""
+    if kind == "stock_items":
+        from app.services.line_classification import same_stock_code, stock_identity
+        codes, _ = stock_identity({"name": source})
+        if codes:
+            coded = [c for c in choices if codes == stock_identity({"name": c})[0]]
+            if coded:
+                return coded[0] if len(coded) == 1 and same_stock_code({"name": source}, {"name": coded[0]}) else None
+            choices = [c for c in choices if not stock_identity({"name": c})[0]]
     # A slash can separate an SKU from its description ("BV15 / Valve"),
     # but it is also part of common dimensions such as "1/2 inch". Only
     # split a stock name on a slash when it is spaced like a delimiter; keep
@@ -742,6 +750,16 @@ def _unique_inventory_match(source, choices, kind):
     if len(ranked) > 1 and (ranked[0][0] == ranked[1][0] or ranked[0][0] - ranked[1][0] < 0.12):
         return None
     return ranked[0][1]
+
+
+def _quantity_fits(quantity, precision):
+    from decimal import InvalidOperation
+    try:
+        value = Decimal(str(quantity))
+        return value.is_finite() and value > 0 and (
+            precision is None or value.normalize().as_tuple().exponent >= -int(precision))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
 
 
 def resolve_inventory_mappings(details, catalog, mappings, *, default_missing_godown=False):
@@ -783,8 +801,14 @@ def resolve_inventory_mappings(details, catalog, mappings, *, default_missing_go
                 # Tally stores the same human-readable item description. Learn
                 # only a unique strong name match whose base unit is compatible.
                 compatible = [master["name"] for master in catalog.get("stock_items", [])
-                              if _unit_equivalent(source_unit, master.get("unit", ""))]
+                              if _unit_equivalent(source_unit, master.get("unit", ""))
+                              and _quantity_fits(row.quantity, catalog.get("unit_precision", {}).get(master.get("unit")))]
                 candidate = _unique_inventory_match(source_name, compatible, "stock_items")
+                if candidate:
+                    from app.services.line_classification import stock_identity
+                    codes, _ = stock_identity({"name": source_name})
+                    if codes and sum(stock_identity(master)[0] == codes for master in catalog["stock_items"]) > 1:
+                        candidate = None
                 match = items.get(inventory_key(candidate)) if candidate else None
                 if match:
                     target = {"name": match["name"], "unit": match["unit"]}

@@ -227,11 +227,12 @@ def reconcile_note(data, our_trn):
     return reconcile_tax_fields({**data, **expected, "model_values": original, "trn_review": []}, our_trn)
 
 
-def recheck_tax_evidence(original, trn):
+def recheck_tax_evidence(original, trn, recovered=None):
     """Re-evaluate only source-backed tax corrections on previously assessed records."""
     from app.services.document_intelligence import assess
-    result = dict(reconcile_note(original, trn))
-    changed = {k for k in ("vendor_trn", "buyer_trn", "vendor_gstin", "buyer_gstin")
+    result = dict(reconcile_note(recovered if recovered is not None else original, trn))
+    changed = {k for k in ("vendor_trn", "buyer_trn", "vendor_gstin", "buyer_gstin", "vendor_name",
+                            "buyer_name", "total_amount", "currency", "settles_invoice_number", "bank_account")
                if result.get(k) != original.get(k)}
     prior = original.get("intelligence")
     if changed and prior and "profile" in prior and "fields" in prior and "issues" in prior:

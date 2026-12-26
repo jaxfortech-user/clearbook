@@ -107,6 +107,47 @@ async def finish(job,state,result,delay=0):
         owned.updated_at=datetime.utcnow()
         await db.commit()
 
+async def recover_pending_source(db, doc, user):
+    """Persist verified source repairs independently of downstream setup failures."""
+    from app.models.accounting_work import AccountingReview
+    from app.services.audit_service import log
+    from app.services.source_recovery import recover_source
+    from app.services.party_resolution import recheck_tax_evidence
+
+    if (doc.tenant_id != user.tenant_id or doc.status not in ("needs_review", "extracted") or doc.corrections
+            or (doc.extracted_data or {}).get("source_text_method") != "pdf_text"):
+        return
+    client_id = doc.client_id
+    company = (await db.execute(select(Client).where(
+        Client.id == client_id, Client.tenant_id == doc.tenant_id))).scalar_one_or_none()
+    if not company:
+        return
+    original = doc.extracted_data
+    result = recover_source(original, company.trn)
+    if result == original or (doc.declared_side and result.get("petty_cash_verified")
+                              and doc.declared_side not in ("our_payment_voucher", "cash_payment_voucher")):
+        return
+    prior_side = doc.declared_side
+    await db.refresh(doc, with_for_update=True)
+    if (doc.client_id != client_id or doc.tenant_id != user.tenant_id or doc.extracted_data != original
+            or doc.declared_side != prior_side or doc.corrections or doc.status not in ("needs_review", "extracted")):
+        raise HTTPException(409, "Source changed during recovery. Refresh checks.")
+    if (await db.execute(select(Voucher.id).where(Voucher.document_id == doc.id))).first():
+        return
+    if (await db.execute(select(AccountingReview.document_id).where(
+            AccountingReview.document_id == doc.id, or_(AccountingReview.reviewed_by.is_not(None),
+            AccountingReview.source_reviewed_by.is_not(None), AccountingReview.confirmed_source_hash.is_not(None))))).first():
+        return
+    doc.extracted_data = recheck_tax_evidence(original, company.trn, result)
+    doc.document_type = result.get("document_type") or doc.document_type
+    if result.get("statement_review") or result.get("settlement_reference_review"):
+        doc.status = "needs_review"
+    doc.updated_at = datetime.utcnow()
+    await log(db, "document", doc.id, "source_recovered", client_id=client_id, tenant_id=doc.tenant_id,
+              actor=user.email, details={"fields": sorted(k for k in result if original.get(k) != result[k])})
+    await db.commit()
+
+
 async def execute_job(job):
     from app.services.accounting_pipeline import prepare_document,set_review,issue_state
     async with AsyncSessionLocal() as db:
@@ -157,6 +198,7 @@ async def execute_job(job):
                     await db.commit()
             else:
                 try:
+                    await recover_pending_source(db, doc, user)
                     await prepare_document(db,doc,user)
                 except Exception as exc:
                     await db.rollback()

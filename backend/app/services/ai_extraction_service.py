@@ -129,6 +129,7 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "line_items": [
         {
             "description": "item or service name including any printed SKU",
+            "item_code": "exact printed product code or SKU, otherwise null",
             "item_code": "exact printed product code or null",
             "vat_amount": "numeric line VAT only if printed, else null",
             "quantity": numeric or null,
@@ -177,7 +178,9 @@ RULES:
   - payment_voucher: a payment voucher confirming money PAID OUT to a supplier/payee (shows "Payment Voucher", "BPV", "Paid to [Supplier]", "Cheque payment to")
   - contra_voucher: a bank-to-cash or cash-to-bank transfer within the same entity (shows "Contra Voucher", "Cash Withdrawal", "Cash Deposit")
   - journal_voucher: an internal accounting entry (depreciation, write-offs, provisions, adjustments; shows "Journal Voucher", "JV")
-  - petty_cash: small cash expense reimbursement
+  - petty_cash: small cash expense reimbursement. For a petty cash payment against an invoice use
+    payment_voucher, vendor_name for the payee, buyer_name for the payer, payment_method cash,
+    bank_account for the exact printed cash ledger, and settles_invoice_number for the printed reference.
   - receipt_note: a goods-receipt/GRN document listing goods actually received; capture receipt_note_number and received quantities; not a payment receipt
   - delivery_note: a dispatch/delivery document listing goods and delivered quantities; capture its own goods quantities and any related invoice number
   - customer_return_note: a physical goods return from a customer, titled Customer Return Note or Customer Goods Return Note; do not treat it as a credit note
@@ -306,7 +309,8 @@ def finish_extraction(result):
     from app.services.document_intelligence import ExtractedDocument
     result = ExtractedDocument.model_validate(result).model_dump(exclude_unset=True)
     for field in ("intelligence", "corrected_fields", "verified_declared_side", "source_text", "source_text_method",
-                  '_reviewed_tax','_reviewed_allocations','accounting_review','accounting_context'):
+                  '_reviewed_tax','_reviewed_allocations','accounting_review','accounting_context',
+                  'source_recovery','statement_review','petty_cash_verified'):
         result.pop(field, None)
     result = _normalize_gross_invoice_lines(result)
     problems = _trn_problems(result)
@@ -514,7 +518,7 @@ def _pdf_to_image(pdf_path: str) -> tuple[bytes, str]:
 
 # -- Voucher suggestion (called by POST /documents/{id}/create-voucher) -------
 
-from app.services.line_classification import physical_unit, line_kind
+from app.services.line_classification import physical_unit, line_kind, stock_label
 from app.services.expense_selection import nonstock_account, expense_category, SERVICE_ACCOUNTS
 
 def _is_physical_unit(unit) -> bool:
@@ -635,7 +639,7 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
             if qty is None:
                 continue
             stock_items.append({
-                "name": li.get("description") or "Item",
+                "name": stock_label(li, extracted_data.get("source_text")) or "Item",
                 "quantity": float(qty),
                 "unit": li.get("unit") or li.get("per") or "Nos",
                 "unit_price": float(li.get("unit_price") or 0),
@@ -700,7 +704,11 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
             _ba = match.group(1).strip().rstrip(" .,")
         bank_account = _ba
     else:
-        bank_account = "Cash" if _is_cash else _ba
+        petty = re.fullmatch(r"petty cash(?: [\w -]+)?", _ba, re.I)
+        bank_account = "Cash" if _is_cash and not petty else _ba
+        if doc_type in {"petty_cash", "payment_voucher"} and extracted_data.get("settlement_reference_review"):
+            return {"needs_review": True, "review_reason": extracted_data["settlement_reference_review"],
+                    "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
     if doc_type in {'receipt', 'payment_voucher', 'bank_charges_voucher', 'bank_interest_received_voucher'} and not bank_account:
         return {'needs_review': True, 'review_reason': 'Confirm the actual bank or cash account before preparing this transaction.',
                 'voucher_type': None, 'entries': [], 'stock_items': [], 'total_amount': total}
@@ -1060,6 +1068,17 @@ def extract_bank_statement(file_path: str) -> dict:
 
     # PDF or image Ã¢â‚¬â€ use Vision API
     if ext == ".pdf":
+        from app.services.source_recovery import statement_from_text
+        from app.services.party_resolution import extract_text
+        text = extract_text(file_path)
+        parsed = statement_from_text(text)
+        if parsed:
+            import pymupdf
+            with pymupdf.open(file_path) as pdf:
+                count = len(pdf)
+            if count == 1:
+                parsed["extraction_coverage"] = {"total_pages": count, "processed_pages": count, "complete": True}
+                return parsed
         pages = _pdf_to_images(file_path)
         result = _extract_from_multi_page_pdf(pages, _BANK_STATEMENT_PROMPT)
         result["extraction_coverage"] = {"total_pages":len(pages), "processed_pages":len(pages), "complete":True}

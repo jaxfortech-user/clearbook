@@ -17,7 +17,7 @@ from app.services.company_setup import requirements
 from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account, expense_category
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
-from app.services.line_classification import line_kind, canonical_unit, physical_unit, split_stock_description, printed_batch
+from app.services.line_classification import line_kind, canonical_unit, physical_unit, split_stock_description, printed_batch, stock_label
 from app.services.party_resolution import classify_invoice_direction
 
 AUTO_SCORE = 85
@@ -145,7 +145,7 @@ def equivalent_account(name):
 
 def item_code(name):
     """Extract only a visibly delimited alphanumeric SKU from a source label."""
-    match = re.match(r"^\s*([A-Z]{1,8}[-_][A-Z0-9]{1,16})\s+(?=\S)", str(name or ""), re.I)
+    match = re.match(r"^\s*([A-Z]{1,8}[-_][A-Z0-9]{1,16})(?:\s+|$)", str(name or ""), re.I)
     return match.group(1).replace("_", "-").upper() if match else ""
 
 
@@ -440,7 +440,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             bank = str(data.get("bank_account") or "").strip()
             if statement and data.get("bank_name") and data.get("account_number"):
                 bank = f"{data['bank_name']} - {data['account_number']}"
-            if bank and key(bank) not in {"cash", "bank", "bank account"}:
+            if not statement and re.fullmatch(r"petty cash(?: [\w -]+)?", bank, re.I):
+                ledger(bank, "Cash-in-Hand", doc.file_name, False)
+            elif bank and key(bank) not in {"cash", "bank", "bank account"}:
                 if re.search(r"\bbank\b", bank, re.I) or key(bank) in nodes:
                     ledger(bank, "Bank Accounts", doc.file_name, False)
                 else:
@@ -546,6 +548,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             elif line_kind(line) == "asset":
                 warnings.append(f"{doc.file_name} · Review asset accounting for {label}.")
             elif line_kind(line) == "stock":
+                label = stock_label(line, data.get("source_text"))
                 if line.get("batch") and not printed_batch(line, " ".join((data.get("source_text") or "").split())):
                     unverified_batches.add(key(label))
                 elif line.get("batch"):
@@ -695,7 +698,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         def relevant(data):
             return [f"line_items.{i}.{field}" for i,line in enumerate(data.get("line_items") or [])
                     if isinstance(line,dict) and (key(line.get("description") or "") == key(row["name"]) or
-                        item_code(row["name"]) and item_code(line.get("description")) == item_code(row["name"]))
+                        item_code(row["name"]) and (item_code(line.get("description")) or
+                            item_code(line.get("item_code") or line.get("sku"))) == item_code(row["name"]))
                     for field in ("description","quantity","unit","per","sku","item_code")]
         attach(row, relevant, f"{row['name']} / {row['unit']} / {row['parent_group']}", row["existing"], ["description","quantity","unit"])
     for row in ledgers.values():

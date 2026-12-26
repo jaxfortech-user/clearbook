@@ -15,6 +15,44 @@ UNIT_GROUPS = (
 SERVICE_UNITS = {"job", "jobs", "service", "services", "month", "months", "hour", "hours", "hr", "hrs", "visit", "visits", "day", "days", "week", "weeks"}
 
 
+def stock_identity(line):
+    """Separate printed identifiers from product words without splitting dimensions."""
+    label = str(line.get("description") or line.get("name") or "").strip().casefold()
+    codes = {str(line[k]).strip().casefold().replace("_", "-")
+             for k in ("sku", "item_code", "product_code") if line.get(k)}
+    match = re.fullmatch(r"([a-z]{1,8}[-_]?[a-z0-9]{1,16})(?:\s+(?:[/|]\s*)?(.+))?", label)
+    if match and re.search(r"\d", match[1]):
+        codes.add(match[1].replace("_", "-"))
+        label = match[2] or ""
+    return codes, tuple(re.findall(r"\w+(?:[./]\d+)?", label))
+
+
+def same_stock_code(left, right):
+    """A shared SKU needs compatible descriptions or a code-only label."""
+    codes, words = stock_identity(left)
+    other, target = stock_identity(right)
+    if len(codes) != 1 or codes != other:
+        return False
+    short, long = sorted((words, target), key=len)
+    return (not short or short == long or
+            (len(short) >= 2 and long[-len(short):] == short
+             and len(long) == len(short)+1 and long[0].isalpha()))
+
+
+def stock_label(line, source_text):
+    """Carry a separate SKU into setup and voucher matching only if printed beside the item."""
+    name = str(line.get("description") or "").strip()
+    codes, _ = stock_identity(line)
+    if not name or len(codes) != 1 or stock_identity({"name": name})[0]:
+        return name
+    code = str(line.get("item_code") or line.get("product_code") or line.get("sku") or "").strip()
+    if not re.fullmatch(r"[a-zA-Z]{1,8}[-_]?[a-zA-Z0-9]{1,16}", code) or not re.search(r"\d", code):
+        return name
+    printed = " ".join(str(source_text or "").split())
+    pattern = r"(?<![\w-])" + re.escape(code) + r" (?:[/|] )?" + re.escape(" ".join(name.split())) + r"(?!\w)"
+    return f"{code} {name}" if re.search(pattern, printed, re.I) else name
+
+
 def canonical_unit(value):
     value = str(value or "").strip()
     return next((group[0] for group in UNIT_GROUPS if value.casefold() in {v.casefold() for v in group}), value)

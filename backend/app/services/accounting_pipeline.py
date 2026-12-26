@@ -531,7 +531,7 @@ async def prepare_document(db,doc,user):
                     return await set_review(db,doc,'needs_attention',[{'code':'source_quality','category':'extraction_evidence','message':str(exc.detail)}])
             return await set_review(db,doc,'supporting_document',[{'message':'Retained as supporting evidence; it does not post a separate financial voucher.'}])
         if kind=='bank_statement':
-            return await set_review(db,doc,'needs_attention',[{'code':'statement_match','category':'bank_reconciliation','message':'Open Bank Reconciliation to review and match this statement.'}])
+            return await set_review(db,doc,'needs_attention',[{'code':'statement_match','category':'bank_reconciliation','message':data.get('statement_review') or 'Open Bank Reconciliation to review and match this statement.'}])
         if kind == 'journal_voucher' and not data.get('journal_entries'):
             raise HTTPException(422,'Review and create this internal voucher with explicit ledger and debit/credit choices before batch approval')
         side=data.get('verified_declared_side')

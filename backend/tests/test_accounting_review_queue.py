@@ -38,13 +38,38 @@ class Adapter:
     async def commit(self): self.session.commit()
     async def rollback(self): self.session.rollback()
     async def flush(self): self.session.flush()
-    async def refresh(self,obj): self.session.refresh(obj)
+    async def refresh(self,obj,**kwargs): self.session.refresh(obj,**kwargs)
     def add(self,obj): self.session.add(obj)
     @asynccontextmanager
     async def begin_nested(self):
         with self.session.begin_nested(): yield
 
 class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_recovery_refresh_preserves_reviewed_sources_and_existing_vouchers(self):
+        from app.services.accounting_jobs import recover_pending_source
+        from app.models.audit_log import AuditLog
+        self.client.trn = "123456789012345"
+        self.doc.status = "needs_review"
+        self.doc.extracted_data = dict(document_type="receipt", vendor_name="Other Inc", buyer_name="Company A",
+            vendor_trn="987654321098765", buyer_trn="1234567890123455", source_text_method="pdf_text",
+            source_text="Other Inc\nTRN: 987654321098765\nCompany A\nTRN: 123456789012345",
+            trn_review=[{"field": "buyer_trn"}])
+        self.session.commit()
+        await recover_pending_source(self.db, self.doc, self.user)
+        self.assertTrue(self.doc.extracted_data["trn_review"])
+        self.review.voucher_id = None
+        self.review.source_reviewed_by = "accountant"
+        self.session.delete(self.v)
+        self.session.commit()
+        await recover_pending_source(self.db, self.doc, self.user)
+        self.assertTrue(self.doc.extracted_data["trn_review"])
+        self.review.source_reviewed_by = None
+        self.session.commit()
+        await recover_pending_source(self.db, self.doc, self.user)
+        await recover_pending_source(self.db, self.doc, self.user)
+        self.assertEqual(self.doc.extracted_data["buyer_trn"], self.client.trn)
+        self.assertEqual(self.session.query(AuditLog).filter_by(action="source_recovered").count(), 1)
+
     async def test_scoped_refresh_is_dry_by_default_and_idempotent(self):
         from scripts import refresh_documents as batch
         @asynccontextmanager

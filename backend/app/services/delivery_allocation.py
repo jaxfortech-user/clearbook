@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.models.document import Document
 from app.services.logistics_extraction import normalize_logistics_locations
+from app.services.line_classification import canonical_unit, physical_unit, same_stock_code, stock_identity
 
 
 def _key(value):
@@ -19,15 +20,9 @@ def _item_name_keys(value,item_aliases=None):
     only on explicit separators; do not fuzzy-match arbitrary descriptions.
     """
     text = str(value or "").strip()
-    parts = re.split(r"\s*(?:/|\\\\|\||\n|\r|;)\s*", text)
-    keys={_key(part) for part in [text, *parts] if _key(part)}
-    # A delimited SKU plus the same final product words can survive extra
-    # qualifiers. The caller still requires one line, unit and quantity checks.
-    sku = re.fullmatch(r"([A-Za-z]{1,8}[-_][A-Za-z0-9]*[0-9][A-Za-z0-9]*)\s+(.+)", text)
-    if sku:
-        words = re.findall(r"\w+", sku[2].casefold())
-        if len(words) >= 2:
-            keys.add("sku:" + sku[1].casefold() + ":" + " ".join(words[-2:]))
+    parts = re.split(r"\s+/\s+|[|\n\r;]", text)
+    keys = {_key(part) for part in [text, *parts] if _key(part) and not physical_unit(part)
+            and not re.match(r"^\s*(?:batch|lot)\b", part, re.I)}
     for source,target in (item_aliases or {}).items():
         if _key(source) in keys:
             name=target.get('name') if isinstance(target,dict) else target
@@ -35,8 +30,23 @@ def _item_name_keys(value,item_aliases=None):
     return keys
 
 
+def _matches_stock(item, stock, aliases):
+    left, _ = stock_identity(item)
+    right, _ = stock_identity(stock)
+    if len(left) > 1 or len(right) > 1:
+        return False
+    for source, target in (aliases or {}).items():
+        name = target.get("name") if isinstance(target, dict) else target
+        if (str(source).strip().casefold() == str(item["description"]).strip().casefold()
+                and str(name).strip().casefold() == str(stock.get("name")).strip().casefold()):
+            return True
+    if left and right:
+        return same_stock_code(item, stock)
+    return bool(_item_name_keys(item["description"], aliases) & _item_name_keys(stock.get("name"), aliases))
+
+
 def _unit_key(value):
-    key = _key(value)
+    key = _key(canonical_unit(value))
     return {"metres": "metre", "meters": "metre", "meter": "metre",
             "pieces": "pcs", "piece": "pcs", "nos": "pcs", "number": "pcs"}.get(key, key)
 
@@ -203,9 +213,8 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
                 item = split_stock_description(item)
             except ValueError as exc:
                 return [], False, str(exc)
-            name_keys = _item_name_keys(item.get("description"),item_aliases)
             matches = [i for i, stock in enumerate(stock_items)
-                       if _item_name_keys(stock.get("name"),item_aliases) & name_keys]
+                       if _matches_stock(item, stock, item_aliases)]
             if len(matches) != 1:
                 return [], False, f"Could not match '{item.get('description')}' on {note['delivery_note_no']} to one invoice item. Review the item descriptions."
             index = matches[0]
@@ -217,11 +226,14 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
                 quantity = Decimal(str(item.get("quantity")))
             except (InvalidOperation, TypeError):
                 quantity = Decimal("0")
-            if quantity <= 0:
+            if not quantity.is_finite() or quantity <= 0:
                 return [], False, f"A delivered quantity on {note['delivery_note_no']} is missing or invalid. Review its extraction."
             prior = existing_allocations.get((number_key, index), {})
             godown = item.get("godown") or data.get("godown") or prior.get("godown")
             batch = item.get("batch") or data.get("batch") or prior.get("batch")
+            invoice_batch = stock_items[index].get("batch")
+            if invoice_batch and batch and str(invoice_batch).strip().casefold() != str(batch).strip().casefold():
+                return [], False, f"Check the batch on {note['delivery_note_no']} against the invoice."
             allocations.append({"stock_line_index": index, "quantity": str(quantity),
                                 "godown": str(godown or "").strip(), "batch": str(batch or "").strip()})
             totals[index] += quantity
@@ -235,7 +247,7 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
             expected = Decimal(str(stock.get("quantity")))
         except (InvalidOperation, TypeError):
             expected = Decimal("0")
-        if totals[index] != expected:
+        if not expected.is_finite() or expected <= 0 or totals[index] != expected:
             return [], False, (f"{note_label.title()} quantities for {stock.get('name')} total {totals[index]} "
                                f"but the invoice has {expected}. Review the source documents; quantities were not auto-filled.")
     if purchase:
