@@ -321,6 +321,8 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
         originals.setdefault(field, result.get(field))
     result['model_values'] = originals
     buyer = resolved['role'] == 'buyer'
+    counter = resolved['counterparty_name']
+    counter_trn = resolved['counterparty_trn']
     if kind == 'purchase_order':
         # A purchase order is issued by the buyer to its supplier. The company
         # may therefore appear either in the letterhead/issuer block or in a
@@ -350,8 +352,6 @@ def classify_invoice_direction(data: dict, our_trn, own_name: str = "") -> dict:
         result['document_type'] = 'purchase_invoice' if buyer else 'sales_invoice'
         result['verified_declared_side'] = 'supplier_invoice' if buyer else 'our_sales_invoice'
     result['party_resolution'] = resolved
-    counter = resolved['counterparty_name']
-    counter_trn = resolved['counterparty_trn']
     if buyer:
         result.update(vendor_name=counter, vendor_trn=counter_trn, buyer_trn=digits(our_trn))
         if own_name: result['buyer_name'] = own_name

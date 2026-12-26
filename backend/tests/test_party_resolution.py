@@ -127,7 +127,7 @@ Description
 
     def test_non_invoice_documents_keep_their_meaning(self):
         for kind in ['receipt_note', 'delivery_note', 'debit_note',
-                     'payment_voucher', 'receipt', 'purchase_order', 'other']:
+                     'payment_voucher', 'receipt', 'other']:
             with self.subTest(kind=kind):
                 result = classify_invoice_direction({'document_type': kind,
                     'source_text': self.two_column_text(), 'verified_declared_side': 'supplier_invoice'},
@@ -135,6 +135,35 @@ Description
                 self.assertEqual(result['document_type'], kind)
                 self.assertNotIn('verified_declared_side', result)
                 self.assertNotIn('invoice_direction_review', result)
+
+    def test_purchase_order_issued_by_our_company_resolves_supplier_from_source(self):
+        source = '''From / Issuer
+Saffron Gate Workshop Supplies LLC
+TRN 100000000000091
+To / Recipient
+Falcon Bridge Components LLC
+TRN 100000000000002
+'''
+        result = classify_invoice_direction({'document_type': 'purchase_order',
+            'vendor_name': 'Saffron Gate Workshop Supplies LLC',
+            'vendor_trn': '100000000000091', 'source_text': source},
+            '100000000000091', 'Saffron Gate Workshop Supplies LLC')
+        self.assertEqual(result['document_type'], 'purchase_order')
+        self.assertEqual(result['verified_declared_side'], 'purchase_order')
+        self.assertEqual(result['vendor_name'], 'Falcon Bridge Components LLC')
+        self.assertEqual(result['vendor_trn'], '100000000000002')
+        self.assertEqual(result['buyer_name'], 'Saffron Gate Workshop Supplies LLC')
+        self.assertEqual(result['buyer_trn'], '100000000000091')
+
+    def test_purchase_order_with_our_trn_in_buyer_block_resolves_supplier(self):
+        result = classify_invoice_direction({'document_type': 'purchase_order',
+            'source_text': self.two_column_text()}, '100000000000001',
+            'Meridian Coast Plumbing Trading LLC')
+        self.assertEqual(result['document_type'], 'purchase_order')
+        self.assertEqual(result['verified_declared_side'], 'purchase_order')
+        self.assertEqual(result['vendor_name'], 'Oasis Pipe & Fittings LLC')
+        self.assertEqual(result['vendor_trn'], '100000000000201')
+        self.assertEqual(result['buyer_name'], 'Meridian Coast Plumbing Trading LLC')
 
     def test_existing_raw_model_values_are_preserved(self):
         result = classify_invoice_direction({'document_type': 'purchase_invoice',
