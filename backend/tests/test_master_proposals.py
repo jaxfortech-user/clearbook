@@ -170,6 +170,50 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["items"][0]["selected"])
         self.assertEqual([r["name"] for r in result["ledgers"] if r["selected"]], ["Cash"])
 
+    def test_unrelated_line_amount_warning_does_not_hold_verified_party_or_item(self):
+        doc = self.invoice("pieces")
+        doc.confidence_score = .95
+        data = doc.extracted_data
+        data.update(buyer_address="Shop 4", buyer_city="Dubai", buyer_country="UAE")
+        data["line_items"][0]["description"] = "Corrugated carton small"
+        data["inventory_categories"] = [dict(description="Corrugated carton small", group="Packaging", confidence="high")]
+        data["intelligence"] = dict(fields=[
+            dict(field="buyer_name", strength=100),
+            dict(field="buyer_trn", strength=100),
+            dict(field="line_items.0.description", strength=100),
+            dict(field="line_items.0.quantity", strength=100),
+            dict(field="line_items.0.unit_price", strength=100),
+            dict(field="line_items.0.amount", strength=0, reason="No exact source match"),
+        ], issues=["line_items.0.amount: No exact source match"])
+
+        result = self.propose(documents=[doc])
+
+        self.assertTrue(result["parties"][0]["selected"])
+        self.assertTrue(result["items"][0]["selected"])
+        self.assertTrue(next(row for row in result["ledgers"] if row["name"] == "Sales Account")["selected"])
+        self.assertTrue(any("Review source field checks" in warning for warning in result["warnings"]))
+
+    def test_unresolved_line_description_holds_only_line_dependent_masters(self):
+        doc = self.invoice("pieces")
+        doc.confidence_score = .95
+        data = doc.extracted_data
+        data.update(buyer_address="Shop 4", buyer_city="Dubai", buyer_country="UAE")
+        data["line_items"][0]["description"] = "Corrugated carton small"
+        data["inventory_categories"] = [dict(description="Corrugated carton small", group="Packaging", confidence="high")]
+        data["intelligence"] = dict(fields=[
+            dict(field="buyer_name", strength=100),
+            dict(field="buyer_trn", strength=100),
+            dict(field="line_items.0.description", strength=0, reason="No exact source match"),
+            dict(field="line_items.0.quantity", strength=100),
+            dict(field="line_items.0.unit_price", strength=100),
+        ], issues=["line_items.0.description: No exact source match"])
+
+        result = self.propose(documents=[doc])
+
+        self.assertTrue(result["parties"][0]["selected"])
+        self.assertFalse(result["items"][0]["selected"])
+        self.assertFalse(next(row for row in result["ledgers"] if row["name"] == "Sales Account")["selected"])
+
     def test_conflicting_terms_and_unknown_or_batch_units_are_not_selected(self):
         docs = [self.invoice() for _ in range(2)]
         for index, doc in enumerate(docs):

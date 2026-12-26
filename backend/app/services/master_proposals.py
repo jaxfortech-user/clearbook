@@ -75,13 +75,16 @@ def category_votes(documents):
             continue
         checks = data.get("intelligence") or {}
         coverage = data.get("extraction_coverage") or {}
-        if (checks.get("blocked") or checks.get("issues") or quality(doc) < AUTO_SCORE
+        if (checks.get("blocked") or quality(doc) < AUTO_SCORE
                 or data.get("source_evidence_review") or data.get("trn_review") or data.get("invoice_direction_review")
                 or (coverage and (not coverage.get("complete") or coverage.get("processed_pages") != coverage.get("total_pages")))):
             continue
         try:
-            products = {key(split_stock_description(line).get("description") or "")
-                        for line in data.get("line_items") or [] if isinstance(line, dict) and line_kind(split_stock_description(line)) == "stock"}
+            products = set()
+            for i, line in enumerate(data.get("line_items") or []):
+                if isinstance(line, dict) and line_kind(split_stock_description(line)) == "stock" and scoped_quality(
+                        data, quality(doc), (f"line_items.{i}.description",)) >= AUTO_SCORE:
+                    products.add(key(split_stock_description(line).get("description") or ""))
         except ValueError:
             continue
         hints = data.get("inventory_categories")
@@ -102,6 +105,29 @@ def quality(doc):
     if score is None:
         return 60
     return round((score * 100 if score <= 1 else score)) if 0 <= score <= 100 else 0
+
+
+def scoped_quality(data, base, fields):
+    """Apply source-field evidence only to the master that depends on it."""
+    checks = data.get("intelligence") or {}
+    fields = tuple(fields)
+    score = base
+    for check in checks.get("fields") or []:
+        if not isinstance(check, dict):
+            continue
+        name = str(check.get("field") or "")
+        if any(name == prefix or name.startswith(prefix) for prefix in fields):
+            strength = check.get("strength")
+            if isinstance(strength, (int, float)):
+                score = min(score, max(0, min(100, int(strength))))
+    for issue in checks.get("issues") or []:
+        match = re.match(r"\s*([\w.]+)\s*:", str(issue))
+        if match and any(match[1] == prefix or match[1].startswith(prefix) for prefix in fields):
+            # Older extractions may have issues without a matching field record.
+            if not any(isinstance(row, dict) and row.get("field") == match[1]
+                       for row in checks.get("fields") or []):
+                score = min(score, 60)
+    return score
 
 
 def equivalent_account(name):
@@ -336,7 +362,6 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             continue
         score = quality(doc)
         if checks.get("issues"):
-            score = min(score, 60)
             warnings.append(f"{doc.file_name} - Review source field checks before approving masters.")
         if score < AUTO_SCORE:
             warnings.append(f"{doc.file_name} · Low extraction confidence ({score}/100). Check the source.")
@@ -389,6 +414,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         except (HTTPException, ValueError, TypeError):
             warnings.append(f"{doc.file_name} · Check invoice identity and declared side before setup.")
             continue
+        party_prefix = "buyer" if draft["kind"] == "customer" else "vendor"
+        party_score = scoped_quality(data, score, (f"{party_prefix}_name", f"{party_prefix}_trn"))
         for field in ("trn", "email", "phone"):
             draft[field] = draft[field] or None
         if doc.declared_side in {"our_sales_invoice", "supplier_invoice"}:
@@ -398,7 +425,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if previous:
             old = previous["data"]
             previous["sources"].append(doc.file_name)
-            previous["confidence"] = min(previous["confidence"], score)
+            previous["confidence"] = min(previous["confidence"], party_score)
             if old["kind"] != draft["kind"] or old["trn"] != draft["trn"]:
                 conflicts.add(k)
                 warnings.append(f"{doc.file_name} · Resolve conflicting role or TRN for {draft['name']}.")
@@ -412,38 +439,45 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                         previous["confidence"] = min(previous["confidence"], 60)
         else:
             people[k] = dict(data=draft, source=doc.file_name, saved=False,
-                             sources=[doc.file_name], confidence=score,
+                             sources=[doc.file_name], confidence=party_score,
                              document_id=doc.id, source_hash=result["source_hash"])
         supplier = draft["kind"] == "supplier"
         if str(data.get("vat_rate")) in {"5", "5.0", "5.00"}:
+            tax_score = scoped_quality(data, score, ("vat_rate", "vat_amount", "total_amount", "subtotal"))
             confirmed = bool(re.fullmatch(r"[0-9]{15}", client.trn or "") and
                              re.fullmatch(r"[0-9]{15}", draft["trn"] or "") and
                              re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(data.get("vat_amount"))) and
                              Decimal(str(data["vat_amount"])) > 0)
-            ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, confirmed, score)
+            ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, confirmed, tax_score)
         goods = any(line_kind(line) == "stock" for line in lines)
+        goods_score = min((scoped_quality(data, score, tuple(
+            f"line_items.{i}.{field}" for field in ("description", "quantity", "unit_price")
+        )) for i, line in enumerate(lines) if line_kind(line) == "stock"), default=score)
         if goods and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
             group = "Purchase Accounts" if supplier else "Sales Accounts"
             if not any(r["group"] == group and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
-                ledger(STARTERS[group][0], group, doc.file_name, score=score)
+                ledger(STARTERS[group][0], group, doc.file_name, score=goods_score)
         if not goods and draft["kind"] == "supplier":
             category = service_category(data)
             if category:
                 service_ledger(category, doc.file_name, score)
-        for line in lines:
+        for line_index, line in enumerate(lines):
             label = str(line.get("description") or "").strip()
+            line_score = scoped_quality(data, score, tuple(
+                f"line_items.{line_index}.{field}" for field in ("description", "quantity", "unit_price")
+            ))
             account = nonstock_account(line) if supplier else None
             if account:
-                ledger(*account, doc.file_name, score=score)
+                ledger(*account, doc.file_name, score=line_score)
             elif line_kind(line) == "service":
                 if supplier:
                     category = service_category({"invoice_subtype": "accounting_invoice", "line_items": [line]})
                     if category:
-                        service_ledger(category, doc.file_name, score)
+                        service_ledger(category, doc.file_name, line_score)
                     else:
                         warnings.append(f"{doc.file_name} · Confirm the expense account for {label}.")
                 else:
-                    ledger("Sales Account", "Sales Accounts", doc.file_name, score=score)
+                    ledger("Sales Account", "Sales Accounts", doc.file_name, score=line_score)
             elif line_kind(line) == "asset":
                 warnings.append(f"{doc.file_name} · Review asset accounting for {label}.")
             elif line_kind(line) == "stock":
@@ -452,7 +486,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 elif line.get("batch"):
                     verified_batches.add(key(label))
                 item(label, str(line.get("per") or line.get("unit") or ""), doc.file_name,
-                     bool(line.get("batch")), line.get("quantity"), score)
+                     bool(line.get("batch")), line.get("quantity"), line_score)
             elif line_kind(line) == "unknown":
                 warnings.append(f"{doc.file_name} · Confirm the unit and accounting classification for {label}.")
     # Pending vouchers corroborate units but have no extraction confidence.
