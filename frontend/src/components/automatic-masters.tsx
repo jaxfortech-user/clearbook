@@ -6,19 +6,28 @@ import { api } from "@/lib/api";
 import { MasterImport } from "./master-import";
 
 type Props = Pick<ComponentProps<typeof MasterImport>, "busy" | "request" | "perform" | "load">;
-type Party = {
+type Proof = {file:string;field:string;value:unknown;text?:string;page?:number;confidence?:number};
+function SourceProof({rows}:{rows?:Proof[]}) {
+  return <details className="ml-6 text-xs"><summary>Selection evidence ({rows?.length ?? 0})</summary>
+    {!rows?.length && <p>No field evidence available. Check the source before selecting.</p>}
+    {rows?.map((e,i)=><p key={i}>{e.file} {e.page ? "p. "+e.page : ""} · {e.field} · {String(e.value ?? "")}
+      {e.confidence!=null && " · "+e.confidence+"/100"} {e.text && <q>{e.text}</q>}</p>)}
+  </details>;
+}
+type Party = { evidence?:Proof[];
   invoices?: { id: string; file: string }[];
   confidence: number; sources: string[]; missing: string[];
   data: { name: string; kind: string; address: string; city: string; country: string; trn?: string | null;
     phone?: string | null; email?: string | null; credit_days: number; maintain_billwise: boolean };
   source: string; saved: boolean; existing: boolean; conflict: boolean; selected?: boolean;
 };
-type Item = {
+type Item = { evidence?:Proof[];
   confidence: number; reason: string; sources?: string[];
   name: string; unit: string; decimal_places: number; parent_group: string; batchwise: boolean;
   source: string; existing: boolean; selected?: boolean;
+  match_candidates?: {name:string;unit:string;confidence:number;reasons:string[];compatible:boolean}[];
 };
-type Ledger = { name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
+type Ledger = { evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
 type Work = { id: string; state: string; message?: string; updated: string };
 type Status = { master_discovery?: Work; master_setup?: Work };
 type Preview = {
@@ -96,6 +105,7 @@ export function AutomaticMasters(props: Props) {
   const { parties, items, ledgers } = selection;
   const count = parties.length + items.length + ledgers.length;
   const [retry, setRetry] = useState(0);
+  const [mappingChoices, setMappingChoices] = useState<Record<string,string>>({});
   useEffect(() => {
     if (!count || running || discovering || busy || preview || error) return;
     let cancelled = false;
@@ -139,6 +149,7 @@ export function AutomaticMasters(props: Props) {
       setStatus({ ...status, master_setup: result as Work });
       setPreview(undefined);
       setPlan(undefined);
+      setMappingChoices({});
     });
   }
 
@@ -177,6 +188,7 @@ export function AutomaticMasters(props: Props) {
             <label><input type="checkbox" checked={!!p.selected} disabled={p.conflict}
               onChange={e => change({ selected: e.target.checked })} />
               {p.data.name} · {p.data.kind} · {p.conflict ? "Conflict" : p.existing ? "In Tally" : "New"} · {p.confidence}/100 · {p.data.trn || "No TRN"}</label>
+            <SourceProof rows={p.evidence}/>
             <div className="ml-6 text-xs">{p.sources.join(", ") || p.source}{p.missing.length > 0 && " · Check " + p.missing.join(", ")}</div>
             {!p.saved && p.invoices?.map(invoice => <details key={invoice.id} className="ml-6 my-2 text-sm">
               <summary>Correct identity on {invoice.file}</summary>
@@ -221,7 +233,27 @@ export function AutomaticMasters(props: Props) {
             <label><input type="checkbox" checked={!!item.selected} disabled={item.existing && item.decimal_places == null}
               onChange={e => change({ selected: e.target.checked })} />
               {item.name} · {item.unit} · {item.parent_group} · {item.confidence}/100 · {item.reason}</label>
+            <SourceProof rows={item.evidence}/>
             <div className="ml-6 text-xs">{item.sources?.join(", ") || item.source}</div>
+            {!!item.match_candidates?.length&&<div className="ml-6 my-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm">
+              <strong>Possible matches in this Tally company</strong>
+              {item.match_candidates.map(candidate=><p key={candidate.name}>
+                {candidate.name} · {candidate.unit} · {candidate.confidence}/100 · {candidate.reasons.join("; ")}
+              </p>)}
+              <label>Confirm item mapping <select value={mappingChoices[item.name]||""} onChange={e=>setMappingChoices(old=>({...old,[item.name]:e.target.value}))}>
+                <option value="">Choose after checking the source</option>
+                {item.match_candidates.filter(candidate=>candidate.compatible).map(candidate=><option key={candidate.name} value={candidate.name}>{candidate.name} · {candidate.unit}</option>)}
+              </select></label>
+              <Button type="button" variant="outline" disabled={busy||running||discovering||!mappingChoices[item.name]} onClick={()=>void run(async()=>{
+                const target=item.match_candidates!.find(candidate=>candidate.name===mappingChoices[item.name]);
+                if(!target||!target.compatible)throw new Error("Choose a Tally item with a compatible unit.");
+                await request("/mappings",{source_name:item.name,source_unit:item.unit,tally_name:target.name,company_guid:plan!.company_guid});
+                setPreview(undefined);setMappingChoices({});
+                setPlan(await request("/generate-masters",{}) as Proposal);
+                setMessage(`Verified mapping saved for ${item.name}. Master suggestions refreshed.`);
+              })}>Save verified mapping</Button>
+              <small className="block">This saves a company-specific alias after your confirmation. It does not create or post a voucher.</small>
+            </div>}
             {!item.existing && <details><summary>Edit inventory settings</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
               <label>Stock group<input value={item.parent_group} onChange={e => change({ parent_group: e.target.value })} /></label>
               <label>Unit decimals<input type="number" min={0} max={6} value={item.decimal_places}
@@ -247,7 +279,7 @@ export function AutomaticMasters(props: Props) {
               <input aria-label={"Edit " + (r.name || "bank ledger")}
                 placeholder={r.group === "Bank Accounts" ? "Bank name and account reference" : "Tally ledger name"} value={r.name}
                 onChange={e => change({ name: e.target.value, selected: !!e.target.value.trim() })} /></details>}</td>
-              <td>{r.group}</td><td>{r.source} · {r.confidence}/100</td><td>{r.action}{r.action === "Conflict" && <p className="text-amber-800">{r.note}</p>}</td></tr>;
+              <td>{r.group}</td><td>{r.source} · {r.confidence}/100<SourceProof rows={r.evidence}/>{["Bank Accounts","Duties & Taxes"].includes(r.group)&&<p className="text-amber-800">High-impact choice: verify this exact account and source evidence before selection.</p>}</td><td>{r.action}{r.action === "Conflict" && <p className="text-amber-800">{r.note}</p>}</td></tr>;
           })}</tbody>
         </table></div>
       </fieldset>

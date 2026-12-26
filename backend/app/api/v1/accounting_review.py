@@ -1,6 +1,8 @@
 """Company review queue and version-bound batch approval."""
 import uuid
 import logging
+import hashlib
+import json
 from datetime import datetime
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel,Field
@@ -10,7 +12,7 @@ from app.core.deps import get_current_user,tenant_filter
 from app.models.client import Client
 from app.models.document import Document
 from app.models.voucher import Voucher
-from app.models.accounting_work import AccountingReview,AccountingJob
+from app.models.accounting_work import AccountingReview,AccountingJob,DocumentRelationship
 from app.services.accounting_jobs import enqueue,enqueue_company_preparation
 from app.services.accounting_pipeline import proposal_fingerprint,source_fingerprint,validate_proposal,POSTED,REVIEWABLE
 from app.services.audit_service import log as audit_log
@@ -71,6 +73,25 @@ def public_state(doc,voucher,review,jobs):
     if jobs and jobs[0].state=='needs_attention': return 'needs_attention'
     return review.state if review else 'unprepared'
 
+def issue_category(message):
+    """Route a queue issue by the kind of decision it asks the reviewer to make."""
+    text=str(message or '').casefold()
+    if any(term in text for term in ('trn','document date','field review','reference mismatch','total mismatch','document type')):
+        return 'extraction_evidence'
+    if 'bank reconciliation' in text:
+        return 'bank_reconciliation'
+    if any(term in text for term in ('stock item','unit mapping','stock group','item descriptions')):
+        return 'inventory_decision'
+    if 'company master setup' in text:
+        return 'tally_setup'
+    if any(term in text for term in ('supporting document','original invoice','supporting evidence','physical return needs')):
+        return 'supporting_evidence'
+    if any(term in text for term in ('extraction','source field','trn','source text','source company','counterparty')):
+        return 'extraction_evidence'
+    if any(term in text for term in ('ledger','stock item','stock group','unit mapping','account','vat','bank reconciliation','tally setup')):
+        return 'accounting_decision'
+    return 'workflow_review'
+
 @router.get('/{client_id}')
 async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100),
                        db=Depends(get_db),user=Depends(get_current_user),state:str='all'):
@@ -114,9 +135,11 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         state=states[doc.id]
         fingerprint=proposal_fingerprint(doc,v,client) if v else None
         if state in REVIEWABLE and (not review or review.fingerprint!=fingerprint): state='needs_attention'
-        issues=list(review.issues or []) if review else []
+        issues=[{**issue,'category':issue.get('category') or issue_category(issue.get('message'))}
+                for issue in (review.issues or []) if isinstance(issue,dict)] if review else []
         if review and review.state in REVIEWABLE and state=='needs_attention':
-            issues=[{'message':'The proposal changed. Refresh checks and review the latest version.'}]
+            issues=[{'message':'The proposal changed. Refresh checks and review the latest version.',
+                     'category':'workflow_review'}]
         if state=='posting' and v and v.purchase_jobs:
             post=next((j for j in work if j.action=='post'),None)
             if post and post.result.get('waiting_for_receipts'):
@@ -132,7 +155,10 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         items.append({'document_id':doc.id,'file_name':doc.file_name,'document_type':doc.document_type,
             'filing_month':str(v.voucher_date)[:7] if v else str((doc.extracted_data or {}).get('invoice_date') or (doc.extracted_data or {}).get('document_date') or '')[:7] or 'undated',
             'source_fingerprint':source_fingerprint(doc),'confidence':doc.confidence_score,
+            'source_version':doc.updated_at.isoformat() if doc.updated_at else None,
             'source_checks':((doc.extracted_data or {}).get('intelligence') or {}).get('issues',[])[:20],
+            'source_fields':[((row if isinstance(row,dict) else {})) for row in
+                (((doc.extracted_data or {}).get('intelligence') or {}).get('fields') or []) if isinstance(row,dict) and (row.get("reason") or (row.get("strength") or 0)<85)],
             'state':state,'issues':issues,'fingerprint':review.fingerprint if review and state in REVIEWABLE else None,
             'reviewed':bool(review and state in REVIEWABLE and review.reviewed_fingerprint==fingerprint),
             'prepared_at':review.updated_at.isoformat() if review else None,
@@ -147,6 +173,132 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
                            'message':work[0].result.get('message')} if work else None)})
     return {'items':items,'total':total,'offset':offset,'limit':limit,'company':client.name,
         'counts':{**counts,'all':all_total},'has_unprepared':bool(unprepared)}
+
+@router.get('/{client_id}/batch-analysis')
+async def batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_current_user)):
+    """Read-only evidence-backed links, review decisions and arithmetic checks."""
+    client=await company_for(db,user,client_id)
+    documents=(await db.execute(select(Document).where(
+        Document.tenant_id==client.tenant_id,Document.client_id==client.id,
+        Document.status!='archived').order_by(Document.created_at,Document.id))).scalars().all()
+    decisions=(await db.execute(select(DocumentRelationship).where(
+        DocumentRelationship.tenant_id==client.tenant_id,DocumentRelationship.client_id==client.id))).scalars().all()
+    by_key={(row.kind,row.source_document_id,row.related_document_id,row.source_locator):row for row in decisions}
+    analysis=_analyze(documents,by_key)
+    for link in analysis['relationships']:
+        source,related=link['documents']
+        row=by_key.get((link['kind'],source['id'],related['id'],link.get('source_locator') or ''))
+        if row:
+            link.update(review_id=row.id,review_version=_version(row),reviewed_by=row.reviewed_by,
+                        reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None)
+    return analysis
+
+def _version(row):
+    return hashlib.sha256(f"{row.id}:{row.updated_at}:{row.source_fingerprint}:{row.related_fingerprint}".encode()).hexdigest()
+
+
+def _analyze(documents,rows):
+    from app.services.batch_review import analyze_batch
+    versions={d.id:_relationship_fingerprint(d) for d in documents}
+    states={k:r.state if versions.get(k[1])==r.source_fingerprint and versions.get(k[2])==r.related_fingerprint
+            else 'stale' for k,r in rows.items()}
+    return analyze_batch(documents,states)
+
+
+def _relationship_fingerprint(doc):
+    value={'file':doc.file_name,'type':doc.document_type,'source':doc.extracted_data,
+           'corrections':doc.corrections,'declared_side':doc.declared_side}
+    return hashlib.sha256(json.dumps(value,sort_keys=True,default=str,separators=(',',':')).encode()).hexdigest()
+
+@router.post('/{client_id}/batch-analysis/refresh')
+async def refresh_batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_current_user)):
+    """Refresh candidate links while preserving explicit reviewer decisions."""
+    client=await company_for(db,user,client_id)
+    await db.execute(select(Client.id).where(Client.id==client.id).with_for_update())
+    documents=(await db.execute(select(Document).where(Document.tenant_id==client.tenant_id,
+        Document.client_id==client.id,Document.status!='archived').order_by(Document.created_at,Document.id))).scalars().all()
+    by_id={doc.id:doc for doc in documents}
+    existing=(await db.execute(select(DocumentRelationship).where(DocumentRelationship.tenant_id==client.tenant_id,
+        DocumentRelationship.client_id==client.id).with_for_update())).scalars().all()
+    rows={(row.kind,row.source_document_id,row.related_document_id,row.source_locator):row for row in existing}
+    analysis=_analyze(documents,rows)
+    fingerprints={d.id:_relationship_fingerprint(d) for d in documents}
+    present=set()
+    for link in analysis['relationships']:
+        left,right=link['documents']; source_doc=by_id.get(left['id']); related_doc=by_id.get(right['id'])
+        if not source_doc or not related_doc: continue
+        locator=link.get('source_locator') or ''
+        identity=(link['kind'],source_doc.id,related_doc.id,locator); present.add(identity)
+        left_fp,right_fp=fingerprints[source_doc.id],fingerprints[related_doc.id]
+        row=rows.get(identity)
+        if row is None:
+            row=DocumentRelationship(id=str(uuid.uuid4()),tenant_id=client.tenant_id,client_id=client.id,
+                kind=link['kind'],source_document_id=source_doc.id,related_document_id=related_doc.id,
+                source_locator=locator,state='suggested',confidence=link['confidence'],reasons=link['reasons'],
+                evidence=link['evidence'],source_fingerprint=left_fp,related_fingerprint=right_fp,
+                created_at=datetime.utcnow(),updated_at=datetime.utcnow())
+            db.add(row); rows[identity]=row
+        else:
+            changed=row.source_fingerprint!=left_fp or row.related_fingerprint!=right_fp
+            if changed:
+                row.state='stale'
+                row.reviewed_by=None
+                row.reviewed_at=None
+            if changed or row.reasons!=link['reasons'] or row.confidence!=link['confidence']:
+                row.confidence=link['confidence']; row.reasons=link['reasons']; row.evidence=link['evidence']
+                row.source_fingerprint=left_fp; row.related_fingerprint=right_fp; row.updated_at=datetime.utcnow()
+        link.update(review_id=row.id,review_version=_version(row),reviewed_by=row.reviewed_by,
+                    reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None)
+    for identity,row in rows.items():
+        if identity not in present and row.state!='stale':
+            row.state='stale'; row.reasons=[*(row.reasons or []),'Candidate no longer matches the current batch evidence.']
+            row.updated_at=datetime.utcnow()
+    await db.commit()
+    return analysis
+
+class RelationshipDecision(BaseModel):
+    version:str=Field(min_length=64,max_length=64)
+    action:str=Field(pattern='^(confirm|reject)$')
+
+@router.post('/{client_id}/batch-analysis/relationships/{relationship_id}')
+async def decide_batch_relationship(client_id:str,relationship_id:str,body:RelationshipDecision,
+        db=Depends(get_db),user=Depends(get_current_user)):
+    """Confirm or reject a link only while both reviewed sources are unchanged."""
+    client=await company_for(db,user,client_id)
+    await db.execute(select(Client.id).where(Client.id==client.id).with_for_update())
+    row=(await db.execute(select(DocumentRelationship).where(DocumentRelationship.id==relationship_id,
+        DocumentRelationship.tenant_id==client.tenant_id,DocumentRelationship.client_id==client.id).with_for_update())).scalar_one_or_none()
+    if not row: raise HTTPException(404,'Document relationship not found')
+    if body.version!=_version(row):
+        raise HTTPException(409,'This link changed. Refresh the review before deciding.')
+    if body.action=='confirm' and row.confidence==0:
+        raise HTTPException(409,'Correct the conflicting sources before confirming this link.')
+    if body.action=='confirm' and row.kind in ('settlement_invoice','refund_credit','credit_invoice','debit_note_invoice','bank_transaction'):
+        duplicate=await db.scalar(select(DocumentRelationship.id).where(
+            DocumentRelationship.tenant_id==client.tenant_id,DocumentRelationship.client_id==client.id,
+            DocumentRelationship.kind==row.kind,DocumentRelationship.state=='confirmed',DocumentRelationship.id!=row.id,
+            or_(and_(DocumentRelationship.source_document_id==row.source_document_id,
+                     DocumentRelationship.source_locator==row.source_locator),
+                and_(DocumentRelationship.related_document_id==row.related_document_id,row.kind=='bank_transaction'))))
+        if duplicate:
+            raise HTTPException(409,'Reject the existing confirmed allocation before replacing it.')
+    docs=(await db.execute(select(Document).where(Document.id.in_([row.source_document_id,row.related_document_id]),
+        Document.tenant_id==client.tenant_id,Document.client_id==client.id,Document.status!='archived').with_for_update())).scalars().all()
+    by_id={doc.id:doc for doc in docs}
+    source,related=by_id.get(row.source_document_id),by_id.get(row.related_document_id)
+    if not source or not related: raise HTTPException(409,'A linked source is no longer available in this company batch.')
+    if (_relationship_fingerprint(source)!=row.source_fingerprint or
+            _relationship_fingerprint(related)!=row.related_fingerprint):
+        row.state='stale'; row.updated_at=datetime.utcnow(); await db.commit()
+        raise HTTPException(409,'A source changed after this suggestion. Refresh batch analysis before deciding.')
+    row.state='confirmed' if body.action=='confirm' else 'rejected'
+    row.reviewed_by=user.email; row.reviewed_at=datetime.utcnow(); row.updated_at=row.reviewed_at
+    from app.services.audit_service import log as audit_log
+    await audit_log(db,'document_relationship',row.id,'relationship_'+body.action,client_id=client.id,
+        tenant_id=client.tenant_id,actor=user.email,details={'kind':row.kind,'source':source.file_name,
+        'related':related.file_name,'confidence':row.confidence,'evidence':row.evidence})
+    await db.commit()
+    return {'id':row.id,'state':row.state,'message':'Link decision saved. No voucher or Tally entry was changed.'}
 
 @router.post('/{client_id}/prepare',status_code=202)
 async def prepare_company(client_id:str,db=Depends(get_db),user=Depends(get_current_user)):

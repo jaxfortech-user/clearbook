@@ -98,6 +98,13 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "consignee_address": "consignee address exactly as printed, or null",
     "consignee_state": "consignee emirate/state exactly as printed, or null",
     "consignee_country": "consignee country exactly as printed, or null",
+    "purchase_order_number": "exact printed purchase order reference, otherwise null",
+    "payment_reference": "exact bank transfer identifier or cheque number, otherwise null",
+    "bank_name": "statement bank name only, otherwise null",
+    "account_number": "statement account identifier as printed, otherwise null",
+    "opening_balance": "numeric statement opening balance or null",
+    "closing_balance": "numeric statement closing balance or null",
+    "transactions": [{"date":"YYYY-MM-DD", "description":"printed transaction description", "debit":"numeric outflow or 0", "credit":"numeric inflow or 0", "balance":"numeric running balance or null", "reference":"exact transaction reference or null"}],
     "settles_invoice_number": "for receipts and payments: the invoice or bill number this payment settles, as written (e.g. from 'Received on account of ...', 'Full settlement of ...', 'per invoice ...'), else null",
     "reference_invoice_number": "string or null (for credit or debit notes: copy the Original invoice or Original supplier invoice number being reversed, not this note's own number or its physical return note number)",
     "delivery_notes": "array of objects with keys delivery_note_no, date, dispatch_doc_no, dispatched_through, destination, carrier_name, bill_of_lading_no, bill_of_lading_date, motor_vehicle_no, consignee_name, consignee_address, consignee_state, consignee_country, notes (null when absent), one per delivery note; dates YYYY-MM-DD; [] if none; never infer missing details",
@@ -121,7 +128,9 @@ Extract structured data from this document. Return a JSON object with ALL of the
     "inventory_categories": [{"description":"exact line description", "group":"concise stock category", "confidence":"high or uncertain"}],
     "line_items": [
         {
-            "description": "item or service name",
+            "description": "item or service name including any printed SKU",
+            "item_code": "exact printed product code or null",
+            "vat_amount": "numeric line VAT only if printed, else null",
             "quantity": numeric or null,
             "unit": "pcs|kg|hrs|nos|box|set or null",
             "unit_price": numeric or null,
@@ -212,7 +221,9 @@ RULES:
 - For journal_voucher documents, extract every row from the proposed ledger / debit / credit table into journal_entries. Preserve ledger names and debit and credit columns exactly; do not infer a missing side, amount, or ledger. Keep the unused side null (or 0 only if the document explicitly prints 0). Set total_amount to the debit total only when the debit and credit totals agree; otherwise leave total_amount null and explain the mismatch in extraction_notes.
 - Never treat journal_entries as invoice line_items. If a journal has no explicit ledger table, return journal_entries as [] and flag that manual review is required.
 - Manufacturing/assembly work orders are manufacturing_work_order, not a purchase/sale or financial journal. Capture consumed and produced rows separately, including by-products/scrap. Never invent BOM quantities, conversions, valuation or missing lot dates. Keep ordinary line_items empty for these work orders.
+- For bank_statement extract every movement exactly once in transactions, in printed order. Do not include summary, opening or closing rows. For every other document return transactions as [].
 - On a delivery_note or receipt_note, line_items are the goods on THIS delivery note only; capture each delivered quantity and unit, not the original invoice quantity
+- For bank_statement extract every movement exactly once in transactions, in printed order. Do not include summary, opening or closing rows. For every other document return transactions as [].
 - On a delivery_note or receipt_note, extract related_invoice_number only when explicitly printed. For each goods line, extract its godown and batch when explicitly printed; use the document-level godown/batch only when clearly applying to all goods lines. Never infer quantities, godowns or batches
 - For item invoices: always capture quantity, unit_price, per, and amount for each line
 - For invoice line items, "amount" means the net line amount before VAT. If the document shows net, VAT and gross totals, do not put the gross invoice total into the line amount.
@@ -411,6 +422,11 @@ def merge_page_chunks(chunks,*,bank_statement=False):
     import copy
     if not chunks:raise ValueError('No complete page groups were extracted')
     result=copy.deepcopy(chunks[0]);conflicts=[]
+    if not bank_statement and any(c.get("document_type")=="bank_statement" for c in chunks):
+        if any(c.get("document_type") not in (None,"bank_statement") for c in chunks):
+            raise ValueError("Separate the statement from other documents before review")
+        bank_statement=True
+        result["document_type"]="bank_statement"
     keys=('bank_name','account_number','currency','account_holder') if bank_statement else (
         'document_number','document_date','currency','vendor_name','buyer_name','vendor_trn','buyer_trn',
         'subtotal','vat_amount','total_amount','discount_amount')

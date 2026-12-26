@@ -299,7 +299,11 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
         from app.services.company_setup import accounting_issues
         issues=await accounting_issues(db,client,v,party_preflight=True)
         blockers=[i['message'] for i in issues if not i.get('automatic')]
-        if blockers: raise HTTPException(422,'; '.join(blockers))
+        if blockers:
+            error=HTTPException(422,'; '.join(blockers))
+            error.review_issues=[dict(code=i['code'],message=i['message'],category='tally_setup')
+                                 for i in issues if not i.get('automatic')]
+            raise error
     for check in (_check_credit_note_reference,_check_bank_statement_match):
         message=await check(db,v)
         if message: raise HTTPException(422,message)
@@ -326,11 +330,11 @@ async def _prepare_review(db, doc, v, client, user):
                 needed = purchase_dependencies(purchases, {v.id: snapshot})[v.id]
             except HTTPException as exc:
                 return await set_review(db, doc, 'needs_attention',
-                    [{'message': exc.detail}], v, client, stock_snapshot=snapshot)
+                    [{'code':'stock_shortfall','category':'inventory_decision','message': exc.detail}], v, client, stock_snapshot=snapshot)
             refs = sorted(p.bill_ref or p.id for p in purchases if p.id in needed)
             return await set_review(db, doc, 'awaiting_purchase', [{
                 'message': 'Include these purchases in the batch: ' + ', '.join(refs),
-                'purchase_documents': [p.document_id for p in purchases if p.id in needed],
+                'code':'purchase_dependency','category':'inventory_decision','purchase_documents': [p.document_id for p in purchases if p.id in needed],
             }], v, client, stock_snapshot=snapshot)
     if v.voucher_type == 'Purchase' and v.logistics_mode == 'linked_notes':
         # Sales can finish preparation before their receipt drafts. Recheck
@@ -524,10 +528,10 @@ async def prepare_document(db,doc,user):
             if kind!='supporting_file':
                 try: await verify_source_quality(db,doc)
                 except HTTPException as exc:
-                    return await set_review(db,doc,'needs_attention',[{'message':str(exc.detail)}])
+                    return await set_review(db,doc,'needs_attention',[{'code':'source_quality','category':'extraction_evidence','message':str(exc.detail)}])
             return await set_review(db,doc,'supporting_document',[{'message':'Retained as supporting evidence; it does not post a separate financial voucher.'}])
         if kind=='bank_statement':
-            return await set_review(db,doc,'needs_attention',[{'message':'Open Bank Reconciliation to review and match this statement.'}])
+            return await set_review(db,doc,'needs_attention',[{'code':'statement_match','category':'bank_reconciliation','message':'Open Bank Reconciliation to review and match this statement.'}])
         if kind == 'journal_voucher' and not data.get('journal_entries'):
             raise HTTPException(422,'Review and create this internal voucher with explicit ledger and debit/credit choices before batch approval')
         side=data.get('verified_declared_side')

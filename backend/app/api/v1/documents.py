@@ -826,7 +826,8 @@ def _write_back_resolution(doc, client_row) -> bool:
 CORRECTABLE_FIELDS = {"vendor_name", "vendor_trn", "buyer_name", "buyer_trn", "invoice_number",
                       "invoice_date", "due_date", "subtotal", "vat_amount", "total_amount","line_items",
                       "journal_entries",
-                      'reference_invoice_number','related_invoice_number','delivery_notes','receipt_notes','currency','vat_rate'}
+                      'reference_invoice_number','related_invoice_number','settles_invoice_number','purchase_order_number','payment_reference',
+                      'delivery_note_number','receipt_note_number','delivery_notes','receipt_notes','currency','vat_rate'}
 AMOUNT_FIELDS = {"subtotal", "vat_amount", "total_amount"}
 DATE_FIELDS = {"invoice_date", "due_date"}
 
@@ -1008,6 +1009,7 @@ async def correct_document_fields(
 ):
     from app.services.audit_service import log as audit_log
     fields = (payload or {}).get("fields") or {}
+    line_edit = payload.get("line_edit")
     unknown = sorted(set(fields) - CORRECTABLE_FIELDS)
     if unknown:
         raise HTTPException(400, f"These fields cannot be corrected: {', '.join(unknown)}")
@@ -1043,6 +1045,17 @@ async def correct_document_fields(
     if not doc.extracted_data:
         raise HTTPException(400, "No extracted data to correct. Run extraction first.")
 
+    if line_edit is not None:
+        import copy
+        lines = copy.deepcopy(doc.extracted_data.get("line_items") or [])
+        if not isinstance(line_edit,dict) or fields or not payload.get("expected_updated_at"):
+            raise HTTPException(422,"A single versioned line correction is required")
+        index, column = line_edit.get("index"), line_edit.get("column")
+        if type(index) is not int or not 0 <= index < len(lines) or column not in (
+                "description","quantity","unit","unit_price","amount","discount_amount","vat_rate","sku","item_code","per"):
+            raise HTTPException(422,"Unknown source line or column")
+        lines[index][column] = line_edit.get("value")
+        fields = {"line_items":lines}
     clean = {}
     for field, raw in fields.items():
         if field in ('delivery_notes','receipt_notes'):

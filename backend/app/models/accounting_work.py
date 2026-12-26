@@ -50,3 +50,30 @@ class AccountingReview(Base):
     reviewed_by: Mapped[str] = mapped_column(String(255),nullable=True)
     reviewed_at: Mapped[datetime] = mapped_column(DateTime,nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime,nullable=False,default=datetime.utcnow)
+
+
+class DocumentRelationship(Base):
+    """Reviewable cross-document link, bound to the exact source versions."""
+    __tablename__ = 'document_relationships'
+    __table_args__ = (
+        UniqueConstraint('tenant_id','client_id','kind','source_document_id','related_document_id','source_locator',
+                         name='uq_document_relationship_pair'),
+        Index('ix_document_relationship_company_state','tenant_id','client_id','state'),
+    )
+    id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36),nullable=False,index=True)
+    client_id: Mapped[str] = mapped_column(String(36),nullable=False,index=True)
+    kind: Mapped[str] = mapped_column(String(40),nullable=False)
+    source_document_id: Mapped[str] = mapped_column(String(36),nullable=False,index=True)
+    related_document_id: Mapped[str] = mapped_column(String(36),nullable=False,index=True)
+    source_locator: Mapped[str] = mapped_column(String(128),nullable=False,default='')
+    state: Mapped[str] = mapped_column(String(20),nullable=False,default='suggested')
+    confidence: Mapped[int] = mapped_column(Integer,nullable=False,default=0)
+    reasons: Mapped[list] = mapped_column(JSON,nullable=False,default=list)
+    evidence: Mapped[list] = mapped_column(JSON,nullable=False,default=list)
+    source_fingerprint: Mapped[str] = mapped_column(String(64),nullable=False)
+    related_fingerprint: Mapped[str] = mapped_column(String(64),nullable=False)
+    reviewed_by: Mapped[str] = mapped_column(String(255),nullable=True)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime,nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime,nullable=False,default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime,nullable=False,default=datetime.utcnow)

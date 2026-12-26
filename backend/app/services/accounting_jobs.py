@@ -163,7 +163,11 @@ async def execute_job(job):
                     doc=(await db.execute(select(Document).where(Document.id==job.target_id,
                         Document.tenant_id==job.tenant_id))).scalar_one()
                     message=str(exc.detail) if isinstance(exc,HTTPException) else 'Preparation could not complete. Retry or open this document for review.'
-                    await set_review(db,doc,issue_state(message),[{'message':message}])
+                    state=issue_state(message)
+                    issues=getattr(exc,'review_issues',None)
+                    if not issues and state=='waiting_for_documents':
+                        issues=[{'code':'missing_support','category':'supporting_evidence','message':message}]
+                    await set_review(db,doc,state,issues or [{'message':message}])
                     if not isinstance(exc,HTTPException): logger.exception('Accounting preparation failed job=%s',job.id)
                     return {'state':'needs_attention','message':message}
             return {'state':'done'}

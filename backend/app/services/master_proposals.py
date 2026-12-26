@@ -143,6 +143,69 @@ def equivalent_account(name):
     }.get(normalized, key(name))
 
 
+def item_code(name):
+    """Extract only a visibly delimited alphanumeric SKU from a source label."""
+    match = re.match(r"^\s*([A-Z]{1,8}[-_][A-Z0-9]{1,16})\s+(?=\S)", str(name or ""), re.I)
+    return match.group(1).replace("_", "-").upper() if match else ""
+
+
+def item_match_candidates(name, unit, catalog, aliases, quantity=None):
+    """Rank read-only Tally item candidates using code, alias, text and unit evidence."""
+    source_key = key(name)
+    code = item_code(name)
+    words = product_words(re.sub(r"^[A-Z]{1,8}[-_][A-Z0-9]{1,16}\s+", "", str(name or ""), flags=re.I))
+    mapped = aliases.get(source_key)
+    mapped_name = mapped.get("name") if isinstance(mapped, dict) else mapped
+    ranked = []
+    for master in catalog.get("stock_items", []):
+        target_name = str(master.get("name") or "")
+        target_key = key(target_name)
+        target_words = product_words(target_name)
+        compatible = _unit_equivalent(unit, master.get("unit", ""))
+        reasons, score = [], 0
+        if mapped_name and target_key == key(mapped_name):
+            score += 100
+            reasons.append("saved company mapping")
+        if code and re.search(r"(?<![A-Z0-9_-])" + re.escape(code) + r"(?![A-Z0-9_-])", target_name.upper()):
+            score = max(score, 100)
+            reasons.append("exact printed item code")
+        if target_key == source_key:
+            score = max(score, 100)
+            reasons.append("exact item name")
+        overlap = len(words & target_words) / len(words | target_words) if words and target_words else 0
+        if overlap and (len(words & target_words) >= 2 or overlap == 1):
+            score = max(score, round(overlap * 80))
+            if overlap >= .5:
+                reasons.append(f"description token overlap {overlap:.0%}")
+        target_code = item_code(target_name)
+        if code and target_code and code != target_code and not mapped_name:
+            continue
+        if not score:
+            continue
+        precision = catalog.get("unit_precision", {}).get(master.get("unit"))
+        if quantity is not None and precision is not None:
+            try:
+                places = max(0, -Decimal(str(quantity)).normalize().as_tuple().exponent)
+                if places > precision:
+                    compatible = False
+                    reasons.append("quantity requires more decimal places than this unit permits")
+                else:
+                    reasons.append(f"quantity {quantity} fits the Tally unit precision")
+            except (TypeError, InvalidOperation):
+                compatible = False
+        if compatible:
+            score = min(100, score + 10)
+            reasons.append("compatible unit")
+        else:
+            score = max(0, score - 40)
+            reasons.append("unit mismatch")
+        if score:
+            ranked.append({"name": target_name, "unit": master.get("unit", ""),
+                           "confidence": min(score, 100), "reasons": reasons,
+                           "compatible": compatible})
+    return sorted(ranked, key=lambda row: (-row["confidence"], row["name"].casefold()))[:3]
+
+
 def invoice_terms(data):
     return {int(days) for days in re.findall(
         r"(?im)^\s*(?:payment\s+)?terms\s*:\s*(?:net\s+)?([0-9]{1,4})\s+days?\b",
@@ -311,9 +374,11 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             return
         unit = units.setdefault(key(unit), unit.strip())
         group, reason = group_hint(name, catalog, votes[k].values(), indexed)
+        candidates = item_match_candidates(name, unit, catalog, aliases, quantity)
         stock[k] = dict(name=name.strip(), unit=unit, parent_group=group, reason=reason,
                         decimal_places=catalog["unit_precision"].get(unit, places), batchwise=batch,
                         existing=False, source=source, sources=[source],
+                        match_candidates=candidates,
                         confidence=min(score if score is not None else 60, 65 if group == "Primary" else 90))
 
     for _, n in sorted(nodes.items()):
@@ -557,6 +622,13 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         batch_ready = not row["batchwise"] or (k in verified_batches and k not in unverified_batches)
         row["selected"] = (not row["existing"] and k not in blocked and row["confidence"] >= AUTO_SCORE
                            and batch_ready and row["parent_group"] != "Primary" and k not in ledgers)
+        if not row["existing"] and row.get("match_candidates"):
+            best = row["match_candidates"][0]
+            if best["confidence"] >= 50 or "exact printed item code" in best["reasons"]:
+                # A suggested alias is never silently learned here. The company
+                # mapping endpoint records it only after an explicit reviewer action.
+                row["selected"] = False
+                warnings.append(f"{row['name']} · Possible Tally item match: {best['name']} ({best['confidence']}/100). Confirm the mapping.")
         if not row["existing"] and not row["selected"]:
             if row["parent_group"] == "Primary":
                 warnings.append(f"{row['name']} - {row['reason']}.")
@@ -587,6 +659,60 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 row["selected"] = False
             warnings.append("Possible equivalent ledgers. Choose one after review: " +
                             ", ".join(r["name"] for r in rows))
+    from app.services.batch_review import field_evidence
+    sources = defaultdict(list)
+    for doc in documents:
+        if isinstance(doc.extracted_data, dict):
+            sources[doc.file_name].append(doc)
+
+    def attach(row, fields, label, live=False, required=()):
+        evidence = []
+        if live:
+            evidence.append(dict(file="Connected Tally", field="company_guid", value=catalog["company_guid"],
+                                 text=label, confidence=100))
+        for source in row.get("sources") or [row.get("source")]:
+            for doc in sources.get(source, []):
+                data = doc.extracted_data
+                evidence.extend(field_evidence(doc, data, fields(data) if callable(fields) else fields))
+            if len(sources.get(source, [])) > 1 and not live:
+                row["selected"] = False
+                warnings.append(f"{source} - Multiple files share this name. Verify the source for {label}.")
+        row["evidence"] = evidence
+        matched = defaultdict(set)
+        for e in evidence:
+            if e.get("text") and (e.get("confidence") or 0) >= AUTO_SCORE:
+                matched[e["file"]].add(e["field"].split(".")[-1])
+        if row["selected"] and not live and not any(set(required) <= names for names in matched.values()):
+            row["selected"] = False
+            warnings.append(f"{label} - No independent source match at the selection threshold.")
+
+    for person in people.values():
+        prefix = "vendor" if person["data"]["kind"] == "supplier" else "buyer"
+        attach(person, [prefix + "_name", prefix + "_trn"], person["data"]["name"], person.get("existing"), [prefix+"_name", prefix+"_trn"])
+    for row in stock.values():
+        def relevant(data):
+            return [f"line_items.{i}.{field}" for i,line in enumerate(data.get("line_items") or [])
+                    if isinstance(line,dict) and (key(line.get("description") or "") == key(row["name"]) or
+                        item_code(row["name"]) and item_code(line.get("description")) == item_code(row["name"]))
+                    for field in ("description","quantity","unit","per","sku","item_code")]
+        attach(row, relevant, f"{row['name']} / {row['unit']} / {row['parent_group']}", row["existing"], ["description","quantity","unit"])
+    for row in ledgers.values():
+        group = row["group"]
+        live = row["source"] == "Tally" and row["action"] == "Verify"
+        if group in ("Bank Accounts", "Duties & Taxes") and (not live or group=="Duties & Taxes" and not row.get("rate")):
+            row["selected"] = False
+            if row["name"]:
+                warnings.append(f"{row['name']} - Verify the account and company settings before selection.")
+        def ledger_fields(data):
+            if group == "Bank Accounts":
+                return ["bank_account","bank_name","bank_ledger","account_number","payment_account"]
+            if group == "Duties & Taxes":
+                return ["vat_amount","vat_rate","buyer_trn","vendor_trn"]
+            return ["account_name","ledger_name","expense_account",
+                    *(f"line_items.{i}.description" for i in range(len(data.get("line_items") or []))),
+                    *(f"journal_entries.{i}.ledger_name" for i in range(len(data.get("journal_entries") or [])))]
+        attach(row, ledger_fields, f"{row['name']} / {group}", live)
+
     return dict(company=client.tally_company, company_guid=catalog["company_guid"], client_id=client.id,
                 ledgers=list(ledgers.values()), parties=list(people.values()), items=list(stock.values()),
                 warnings=list(dict.fromkeys(warnings)), documents=len(documents))

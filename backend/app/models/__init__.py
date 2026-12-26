@@ -15,6 +15,6 @@ from app.models.party import Party
 from app.models.tally_stock_note import TallyStockNote
 
 from app.models.tally_setup_job import TallySetupJob
-from app.models.accounting_work import AccountingJob, AccountingReview
+from app.models.accounting_work import AccountingJob, AccountingReview, DocumentRelationship
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.subscription import Subscription, Usage, Challenge, Notice, Bill

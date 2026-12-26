@@ -222,6 +222,24 @@ def assess(data, profile, rows, memory=None):
             value = data.get(field.replace("document_", "invoice_"))
         if value is not None or (invoice and field in ("document_number", "document_date", "currency", "total_amount", "buyer_name" if kind == "sales_invoice" else "vendor_name")):
             check(field, value, field.endswith("_amount") or field == "subtotal")
+    # Record corroboration separately from required posting checks. A missing
+    # optional account or logistics reference does not block unrelated fields.
+    def corroborate(field, value):
+        if not isinstance(value, str) or not value.strip() or len(value)>256:
+            return
+        pattern = re.compile(r"(?<!\w)" + re.escape(normal(value)) + r"(?!\w)")
+        matches = [row for line,row in indexed if pattern.search(line)]
+        if len(matches)==1:
+            found=matches[0]
+            checks.append(FieldCheck(field=field,value=value,evidence=found,
+                                     strength=min(60 if field in uncertain else 100,int(found.get("confidence",100)))))
+    for field in ("bank_account","bank_name","account_number","payment_reference","purchase_order_number",
+                  "reference_invoice_number","related_invoice_number","settles_invoice_number",
+                  "delivery_note_number","receipt_note_number"):
+        corroborate(field,data.get(field))
+    for i,entry in enumerate(data.get("journal_entries") or []):
+        if isinstance(entry,dict):
+            corroborate(f"journal_entries.{i}.ledger_name",entry.get("ledger_name"))
     lines = data.get("line_items") or []
     if not isinstance(lines, list) or len(lines) > 500:
         issues.append("Check the complete item table.")
@@ -267,6 +285,15 @@ def assess(data, profile, rows, memory=None):
                            abs(q*price-amount*(1+rate/100)) <= Decimal('.01'))
             if not gross_match:
                 issues.append(f"Line {i+1}: quantity, price and discount do not reconcile.")
+        for k in ("unit","item_code","sku"):
+            value = item.get(k)
+            if isinstance(value,str) and value.strip() and item.get("description"):
+                pattern = re.compile(r"(?<!\w)" + re.escape(normal(value)) + r"(?!\w)")
+                hits = [row for line,row in indexed if normal(item["description"]) in line and pattern.search(line)]
+                if len(hits)==1:
+                    path=f"line_items.{i}.{k}"
+                    checks.append(FieldCheck(field=path, value=value, evidence=hits[0],
+                        strength=min(60 if path in uncertain else 100,int(hits[0].get("confidence",100)))))
         for k in ("description", "quantity", "unit_price", "discount_amount", "amount"):
             if item.get(k) is not None:
                 check(f"line_items.{i}.{k}", item[k], k != "description")

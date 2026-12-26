@@ -21,6 +21,13 @@ def _item_name_keys(value,item_aliases=None):
     text = str(value or "").strip()
     parts = re.split(r"\s*(?:/|\\\\|\||\n|\r|;)\s*", text)
     keys={_key(part) for part in [text, *parts] if _key(part)}
+    # A delimited SKU plus the same final product words can survive extra
+    # qualifiers. The caller still requires one line, unit and quantity checks.
+    sku = re.fullmatch(r"([A-Za-z]{1,8}[-_][A-Za-z0-9]*[0-9][A-Za-z0-9]*)\s+(.+)", text)
+    if sku:
+        words = re.findall(r"\w+", sku[2].casefold())
+        if len(words) >= 2:
+            keys.add("sku:" + sku[1].casefold() + ":" + " ".join(words[-2:]))
     for source,target in (item_aliases or {}).items():
         if _key(source) in keys:
             name=target.get('name') if isinstance(target,dict) else target

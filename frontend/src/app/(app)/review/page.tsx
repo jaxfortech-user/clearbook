@@ -16,12 +16,18 @@ import { getAuthUser } from "@/lib/auth";
 import styles from './review.module.css';
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
-type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;source_checks?:string[];confidence:number|null;
-  prepared_at:string|null;filing_month:string;issues:{message:string;purchase_documents?:string[]}[];latest_job?:{message?:string;state:string;attempts:number};
+type SourceFieldEvidence = {field:string;value?:string;strength?:number;reason?:string;evidence?:{page?:number;text?:string;box?:number[];confidence?:number}|null};
+type IssueCategory="bank_reconciliation"|"inventory_decision"|"tally_setup"|"extraction_evidence"|"accounting_decision"|"supporting_evidence"|"workflow_review";
+type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;source_version?:string;source_checks?:string[];source_fields?:SourceFieldEvidence[];confidence:number|null;
+  prepared_at:string|null;filing_month:string;issues:{message:string;category?:IssueCategory;purchase_documents?:string[]}[];latest_job?:{message?:string;state:string;attempts:number};
   voucher:null|{id:string;type:string;status:string;party:string;date:string;amount:string;vat:string;currency:string;
     accounting_context?:{source_currency?:string;source_total?:string;aed_per_unit?:string;terms?:{rate_evidence?:string;tax_treatment?:string;retention_amount?:string;advance_reference?:string;transaction_kind?:string}};reference:string;original_invoice?:string;narration:string;entries:Entry[];stock_items:Record<string,unknown>[];
     delivery_notes:Record<string,unknown>[];receipt_notes:Record<string,unknown>[];verification?:{verified:boolean}}};
 type Queue = {items:Item[];total:number;company:string;has_unprepared?:boolean;counts?:Record<string,number>};
+type BatchEvidence = {file:string;field:string;value?:string|null;confidence?:number|null;page?:number|null;text?:string|null};
+type BatchRelationship = {kind:string;status:string;confidence:number;documents:{id:string;file:string;type:string}[];reasons:string[];evidence:BatchEvidence[];review_id?:string;review_version?:string;review_status?:string;reviewed_by?:string|null};
+type BatchFinding = {category:IssueCategory;code:string;status:string;message:string;document:{id:string;file:string};related_documents?:{id:string;file:string}[];evidence:BatchEvidence[]};
+type BatchAnalysis = {documents:number;relationships:BatchRelationship[];findings:BatchFinding[];summary:{strong_candidates:number;candidates:number;conflicts:number;missing_support:number}};
 const reviewable=(row:Item)=>!!row.fingerprint&&["ready_for_review","awaiting_purchase"].includes(row.state);
 const labels:Record<string,string>={ready_for_review:"Ready for review",awaiting_purchase:"Awaiting purchase posting",needs_attention:"Needs attention",
   waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
@@ -30,12 +36,18 @@ const button:React.CSSProperties={padding:"9px 14px",border:"1px solid var(--col
 const queueFilters=["all","ready_for_review","awaiting_purchase","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"];
 const evidenceNotice="Retained as supporting evidence; it does not post a separate financial voucher.";
 const primary:React.CSSProperties={...button,background:"var(--color-accent)",color:"white",borderColor:"var(--color-accent)"};
+const issueLabel:Record<IssueCategory,string>={bank_reconciliation:"Bank reconciliation",inventory_decision:"Inventory mapping",tally_setup:"Company masters",extraction_evidence:"Extraction evidence",accounting_decision:"Accounting decision",supporting_evidence:"Supporting document",workflow_review:"Workflow review"};
+const lineField=/^line_items\.(\d+)\.(description|quantity|unit|unit_price|amount|discount_amount|vat_rate|sku|item_code|per)$/;
+const editable=new Set(["invoice_number","invoice_date","due_date","subtotal","vat_amount","total_amount","reference_invoice_number","related_invoice_number","settles_invoice_number","purchase_order_number","payment_reference","delivery_note_number","receipt_note_number","currency","vat_rate","vendor_name","vendor_trn","buyer_name","buyer_trn"]);
 
 export default function AccountingReviewPage(){
   const [clients,setClients]=useState<Client[]>([]),[client,setClient]=useState("");
   const [company,setCompany]=useState(""),[workspaces,setWorkspaces]=useState<TallyWorkspace[]>([]);
   const workspaceGeneration=useRef(0);
   const [queue,setQueue]=useState<Queue>({items:[],total:0,company:""}),[offset,setOffset]=useState(0);
+  const batchVersions=queue.items.map(row=>row.document_id+"@"+row.source_version).join("|");
+  const [analysisRequest,setAnalysisRequest]=useState(0);
+  const [batchAnalysis,setBatchAnalysis]=useState<BatchAnalysis>();
   const [filter,setFilter]=useState("all"),[active,setActive]=useState<string|null>(null);
   const [selected,setSelected]=useState<Record<string,Item>>({}),[attestedKey,setAttestedKey]=useState("");
   const batch=Object.values(selected);
@@ -106,6 +118,14 @@ export default function AccountingReviewPage(){
     }catch(e){if(!cancelled){setLoading(false);setError(e instanceof Error?e.message:"Could not load the queue");}}};
     void poll();const timer=setInterval(poll,5000);return()=>{cancelled=true;clearInterval(timer);};
   },[client,offset,filter]);
+  useEffect(()=>{
+    setBatchAnalysis(undefined);if(!client)return;
+    let cancelled=false;
+    const load=async()=>{try{const result=await api.post<BatchAnalysis>(`/api/v1/accounting-review/${client}/batch-analysis/refresh`,{});if(!cancelled)setBatchAnalysis(result);}
+      catch(e){if(!cancelled)setError(e instanceof Error?e.message:"Could not analyze the company document batch.");}};
+    const timer=setTimeout(load,350);
+    return()=>{cancelled=true;clearTimeout(timer);};
+  },[client,queue.total,queue.counts?.preparing,analysisRequest,batchVersions]);
   const item=queue.items.find(i=>i.document_id===active);
   useEffect(()=>{
     if(active){
@@ -146,6 +166,26 @@ export default function AccountingReviewPage(){
   async function recover(id:string){setBusy(true);setError("");try{
     await api.post(`/api/v1/accounting-review/${client}/recover/${id}`,{});setMessage("Recovery queued. The existing posting will be checked before any write.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Recovery failed");}finally{setBusy(false);}}
+  async function decideRelationship(row:BatchRelationship,action:"confirm"|"reject"){
+    if(!row.review_id)return;setBusy(true);setError("");try{
+      await api.post(`/api/v1/accounting-review/${client}/batch-analysis/relationships/${row.review_id}`,{action,version:row.review_version});
+      setAnalysisRequest(n=>n+1);
+      setMessage(action==="confirm"?"Document link confirmed and retained for this company batch. No voucher was posted.":"Document link rejected and retained for review history.");
+    }catch(e){setError(e instanceof Error?e.message:"Could not save the relationship decision.");}finally{setBusy(false);}
+  }
+  async function correctSourceField(row:Item,field:SourceFieldEvidence,value:string){
+    if(!row.source_version)return;const aliases:Record<string,string>={document_number:"invoice_number",document_date:"invoice_date"};
+    const correctionField=aliases[field.field]||field.field;
+
+    const line=lineField.exec(correctionField);
+    if(!line&&!editable.has(correctionField)){setError("Edit this identity or line item in the full source editor so its supporting checks can run.");return;}
+    setBusy(true);setError("");try{
+      await api.put(`/api/v1/documents/${row.document_id}/corrections`,{...(line?{line_edit:{index:Number(line[1]),column:line[2],value}}:{fields:{[correctionField]:value}}),expected_updated_at:row.source_version});
+      setMessage(`${field.field.replaceAll("_"," ")} correction saved. Voucher preparation and batch checks will refresh from the corrected source.`);
+      setSelected({});setAttested(false);await refresh();
+      setAnalysisRequest(n=>n+1);
+    }catch(e){setError(e instanceof Error?e.message:"Could not save source correction.");}finally{setBusy(false);}
+  }
   async function confirmFields(row:Item){setBusy(true);setError("");try{
     await api.post(`/api/v1/accounting-review/${client}/source-review/${row.document_id}`,{reviewed:true,fingerprint:row.source_fingerprint});
     setMessage("Source field review recorded. Readiness checks are running again.");await refresh();
@@ -195,6 +235,29 @@ export default function AccountingReviewPage(){
         <Link className="underline" href={`/clients/${client}?tab=tally`}>Open company settings</Link>
       </div>}
       {canApprove && masterClient===client && <CompanyTallySetup key={client} clientId={client} mastersOnly />}
+      {batchAnalysis&&<section aria-label="Batch links and reconciliation" className={styles.panel}>
+        <h2 className={styles.detailTitle}>Batch links and reconciliation</h2>
+        <button style={button} disabled={busy} onClick={()=>setAnalysisRequest(n=>n+1)}>Refresh batch evidence</button><p>{batchAnalysis.documents} extracted documents · {batchAnalysis.summary.strong_candidates} strong link candidates · {batchAnalysis.summary.candidates} other candidates · {batchAnalysis.summary.conflicts} conflicts · {batchAnalysis.summary.missing_support} missing invoice links</p>
+        <p>These totals use uploaded sources. Confirming a link records your review. Voucher preparation still requires verified originals, and posting requires separate approval.</p>
+        {!!batchAnalysis.relationships.length&&<details><summary>Review document relationship candidates ({batchAnalysis.relationships.length})</summary>
+          <ul>{batchAnalysis.relationships.map((link,index)=><li key={index} style={{padding:"10px 0",borderBottom:"1px solid #dbe3ef"}}>
+            <strong>{link.documents.map((d,documentIndex)=><span key={d.id}>{documentIndex>0?" ↔ ":""}<Link href={`/documents/${d.id}`} className="underline">{d.file}</Link></span>)}</strong>
+            <span> · {link.kind.replaceAll("_"," ")} · {link.review_status} · {link.status} · {link.confidence}/100</span><p>{link.reasons.join("; ")}</p>
+            {link.evidence.filter(e=>e.value||e.text).map((e,i)=><small key={i} style={{display:"block"}}>{e.file} · {e.field.replaceAll("_"," ")} · {e.value??""}{e.page?` · page ${e.page}`:""}{e.text?` · “${e.text.slice(0,240)}”`:""}{e.confidence!=null?` · ${e.confidence}/100`:""}</small>)}
+            {link.review_status==="confirmed"?<small>Confirmed by {link.reviewed_by||"reviewer"}. Sources remain version-bound. <button disabled={busy} onClick={()=>void decideRelationship(link,"reject")}>Revoke link</button></small>:link.review_status==="rejected"?<small>Rejected by reviewer. {link.status!=="conflict"&&<button disabled={busy} onClick={()=>void decideRelationship(link,"confirm")}>Restore link</button>}</small>:<div className="mt-2 flex gap-2">
+              <button style={button} disabled={busy||!link.review_id||link.status==="conflict"} onClick={()=>void decideRelationship(link,"confirm")}>Confirm link</button>
+              <button style={button} disabled={busy||!link.review_id} onClick={()=>void decideRelationship(link,"reject")}>Reject</button>
+            </div>}
+          </li>)}</ul>
+        </details>}
+        {!!batchAnalysis.findings.length&&<details open><summary>Review arithmetic and missing-link findings ({batchAnalysis.findings.length})</summary>
+          <ul>{batchAnalysis.findings.map((finding,index)=><li key={index} style={{padding:"10px 0",borderBottom:"1px solid #dbe3ef"}}>
+            <Link href={`/documents/${finding.document.id}`} className="underline">{finding.document.file}</Link> · {issueLabel[finding.category]} · {finding.status} · {finding.message}
+            {finding.related_documents?.map(row=><span key={row.id}> · <Link href={`/documents/${row.id}`} className="underline">{row.file}</Link></span>)}
+            {finding.evidence.map((e,i)=><small key={i} style={{display:"block"}}>{e.file} · {e.field.replaceAll("_"," ")} · {e.value??""}{e.page?` · page ${e.page}`:""}{e.text?` · “${e.text.slice(0,240)}”`:""}{e.confidence!=null?` · ${e.confidence}/100`:""}</small>)}
+          </li>)}</ul>
+        </details>}
+      </section>}
       <section aria-label="Document queue" className={styles.queue}>
         <header className={styles.queueHeader}><h2><List size={19} aria-hidden /> Review queue</h2></header>
         <div className={styles.queueBody}>
@@ -270,7 +333,11 @@ export default function AccountingReviewPage(){
                       </button>
                     </div>
                     {(issues.length>0||showJobMessage)&&<div className={styles.rowNotes}>
-                      {issues.map((issue,index)=>otherIssues(issue.message) && <p key={index}>{otherIssues(issue.message)}</p>)}
+                      {issues.map((issue,index)=>otherIssues(issue.message) && <p key={index}><strong>{issueLabel[issue.category||"workflow_review"]}:</strong> {otherIssues(issue.message)}{" "}
+                        {issue.category==="bank_reconciliation" && <Link href="/bank-rec" className="underline">Match statement</Link>}
+                        {issue.category==="extraction_evidence" && <Link href={`/documents/${row.document_id}`} className="underline">Check source</Link>}
+                        {["inventory_decision","tally_setup"].includes(issue.category||"") && <button onClick={()=>setMasterClient(client)}>Review masters</button>}
+                      </p>)}
                       {showJobMessage&&<p className={styles.jobMessage}>{jobMessage}</p>}
                     </div>}
                   </li>;
@@ -301,6 +368,25 @@ export default function AccountingReviewPage(){
               {item.source_checks.map((issue,i)=><p key={i}>{issue.replaceAll("_"," ")}</p>)}
               <p>Open source fields for all checks and page evidence.</p>
             </div>}
+            {!!item.source_fields?.some(field=>field.reason||typeof field.strength==="number"&&field.strength<85)&&<section style={{padding:12,marginTop:12,border:"1px solid #f2d08b",background:"#fffaf0",borderRadius:8}}>
+              <strong>Extraction evidence to review</strong>
+              <ul>{item.source_fields.filter(field=>field.reason||typeof field.strength==="number"&&field.strength<85).map((field,index)=>{
+                const aliases:Record<string,string>={document_number:"invoice_number",document_date:"invoice_date"};
+                const correctionField=aliases[field.field]||field.field;
+
+                return <li key={index} style={{padding:"8px 0",borderBottom:"1px solid #f1dfb7"}}>
+                <strong>{field.field.replaceAll("_"," ")}</strong> · extracted “{field.value||"blank"}” · {field.strength??"—"}/100
+                {preview&&previewType==="pdf"&&<details><summary>Compare PDF page</summary>
+                  <iframe title={"Source for "+field.field} loading="lazy" src={preview+"#page="+(field.evidence?.page||1)} style={{width:"100%",height:360}}/>
+                </details>}
+                {field.reason&&<span> · {field.reason}</span>}
+                {field.evidence&&<small style={{display:"block"}}>Source{field.evidence.page?` · page ${field.evidence.page}`:""}{field.evidence.text?` · “${field.evidence.text.slice(0,300)}”`:" · no matching source text recorded"}{field.evidence.confidence!=null?` · ${field.evidence.confidence}/100`:""}</small>}
+                {(editable.has(correctionField)||lineField.test(correctionField))?<form key={(item.source_version||"")+":"+field.field} className="mt-2 flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();const value=String(new FormData(event.currentTarget).get("corrected_value")||"");void correctSourceField(item,field,value);}}>
+                  <label className="grid gap-1 text-sm">Correct value<input name="corrected_value" required defaultValue={field.value||""} type={correctionField.endsWith("date")?"date":(["subtotal","vat_amount","total_amount","vat_rate"].includes(correctionField)?"number":"text")} step="any" /></label>
+                  <button style={button} disabled={busy||!item.source_version}>Save correction</button>
+                </form>:<Link href={`/documents/${item.document_id}`} className="underline">Correct this field in the source editor</Link>}
+              </li>})}</ul>
+            </section>}
             <div className={styles.detailLinks}><Link href={`/documents/${item.document_id}`}>Review / correct source fields</Link>{item.voucher&&<Link href={`/vouchers/${item.voucher.id}`}>Review full voucher</Link>}</div>
             {item.voucher&&!['posted','posting'].includes(item.state)&&<p role="status" style={{padding:10,borderRadius:8,color:item.reviewed?"#166534":"#92400e",background:item.reviewed?"#dcfce7":"#fef3c7"}}>{item.reviewed?"Reviewed and saved for the later batch approval.":"Not yet marked reviewed. Marking it reviewed keeps the voucher in Draft; it does not approve or post it."}{reviewable(item)&&<span> <button style={button} disabled={busy||!!item.reviewed||!item.fingerprint} onClick={()=>void markReviewed(item)}>{item.reviewed?"Review saved":"Mark proposal reviewed"}</button></span>}</p>}
             <div className={styles.comparison}><div>
