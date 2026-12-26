@@ -130,6 +130,18 @@ def recover_payment(data, company):
 def _movement_date(raw, start, end):
     if re.fullmatch(ISO, raw):
         return date.fromisoformat(raw)
+    if "/" in raw:
+        candidates = set()
+        for fmt in ("%d/%m/%Y", "%m/%d/%Y"):
+            try:
+                value = datetime.strptime(raw, fmt).date()
+                if start <= value <= end:
+                    candidates.add(value)
+            except ValueError:
+                pass
+        if len(candidates) != 1:
+            raise ValueError
+        return candidates.pop()
     if end.year - start.year > 1:
         raise ValueError
     choices = []
@@ -157,21 +169,23 @@ def statement_from_text(text):
         if matches:
             metadata[field] = matches[0].strip()
     text = " ".join(text.split())
-    headers = list(re.finditer(r"\bDate Reference (Credit(?: in)?|Debit(?: out)?) (Credit(?: in)?|Debit(?: out)?) Balance\b", text, re.I))
+    text = re.sub(r"\b(?:Transaction |Posting )?Date (?:Ref(?:erence)?\.?|Transaction ID) ", "Date Reference ", text, flags=re.I)
+    text = re.sub(r"\bDate Reference Withdrawals? Deposits? (?:Running )?Balance\b", "Date Reference Debit Credit Balance", text, flags=re.I)
+    headers = list(re.finditer(r"\bDate Reference (?:(Credit(?: in)?|Debit(?: out)?) (Credit(?: in)?|Debit(?: out)?)|(?:Signed )?Amount) (?:Running )?Balance\b", text, re.I))
     periods = re.findall(r"\b(?:Statement )?period\s*:?\s*("+ISO+r")\s+to\s+("+ISO+r")", text, re.I)
     opening, closing = [list(re.finditer(r"\b"+kind+r" balance\s*:?\s*([A-Z]{3})\s+("+MONEY+r")(?![\d,])", text, re.I))
                         for kind in ("opening","closing")]
     if not (len(headers) == len(periods) == len(opening) == len(closing) == 1):
         return None
     header, first, last = headers[0], opening[0], closing[0]
-    if first[1].upper() != last[1].upper() or header[1][0].lower() == header[2][0].lower():
+    if first[1].upper() != last[1].upper() or (header[1] and header[1][0].lower() == header[2][0].lower()):
         return None
     def number(s):
         return Decimal(s.replace(",", ""))
     balance = number(first[2])
     table = text[header.end():last.start()].strip()
-    row = re.compile(r"("+ISO+r"|[A-Za-z]{3} \d{1,2}|\d{1,2} [A-Za-z]{3}) ([\w./-]{1,100})"
-                     + (r" ("+MONEY+r")")*3 + r"(?: |$)")
+    row = re.compile(r"("+ISO+r"|\d{1,2}/\d{1,2}/\d{4}|[A-Za-z]{3} \d{1,2}|\d{1,2} [A-Za-z]{3}) ([\w./-]{1,100})"
+                     + (r" ("+MONEY+r")")*(3 if header[1] else 2) + r"(?: |$)")
     transactions = []
     pos = 0
     try:
@@ -182,13 +196,14 @@ def statement_from_text(text):
                 return None
             pos = match.end()
             day = _movement_date(match[1], start, end)
-            credit, debit = number(match[3]), number(match[4])
-            if header[1].lower().startswith("debit"):
+            value = number(match[3])
+            credit, debit = (value, number(match[4])) if header[1] else (max(value,0),max(-value,0))
+            if header[1] and header[1].lower().startswith("debit"):
                 debit, credit = credit, debit
             if min(credit, debit) < 0 or bool(credit) == bool(debit) or not start <= day <= end:
                 return None
             balance += credit - debit
-            if balance != number(match[5]):
+            if balance != number(match[5 if header[1] else 4]):
                 return None
             transactions.append(dict(date=day.isoformat(), reference=match[2], description=match[2],
                                      source_row=match[0].strip(),
@@ -248,7 +263,8 @@ def recover_source(data, company):
             or coverage and (not isinstance(coverage, dict) or not coverage.get("complete")
                              or coverage.get("processed_pages") != coverage.get("total_pages"))):
         return data
-    result = recover_tax(data, company)
+    from app.services.document_intelligence import repair_wrapped_fields
+    result = recover_tax(repair_wrapped_fields(data), company)
     if result.get("petty_cash_verified"):
         result = {k: v for k, v in result.items() if k != "petty_cash_verified"}
     result = recover_payment(result, company)

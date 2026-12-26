@@ -131,6 +131,15 @@ def compare(row, nodes, saved):
         if group == "Cash-in-Hand" and not named_cash(name):
             return "Conflict", "Verify Cash in Tally or specify a separate named cash ledger."
         alias = equivalent_account(name)
+        if group in {"Direct Expenses","Indirect Expenses"}:
+            from app.services.source_decisions import expense_signature
+            signature = expense_signature(name)
+            if signature:
+                candidates = {k for k,n in nodes.items() if txt(n,"PARENT")==group}
+                candidates.update(k for k,r in saved.items() if r.group==group)
+                similar = sorted(k for k in candidates if k != key and expense_signature(k)==signature)
+                if similar:
+                    return "Conflict", "Review similar company accounts under " + group + ": " + ", ".join(similar)
         if any(k != key and equivalent_account(k) == alias for k in nodes.keys() | saved.keys()):
             return "Conflict", "An equivalent ledger already exists. Review the company chart."
         return "Create", "Zero opening"
@@ -157,10 +166,14 @@ def plan(client, guid, rows, nodes, saved):
     from app.services.source_decisions import equivalent_account
     from collections import Counter
     counts = Counter(equivalent_account(r["name"]) for r in rows)
+    from app.services.source_decisions import expense_signature
+    meanings = Counter((r["group"],expense_signature(r["name"])) for r in rows
+                       if r["group"] in {"Direct Expenses","Indirect Expenses"} and expense_signature(r["name"]))
     details = []
     for row in rows:
         action, note = compare(row, nodes, saved)
-        if action == "Create" and counts[equivalent_account(row["name"])] > 1:
+        if action == "Create" and (counts[equivalent_account(row["name"])] > 1 or
+                                  meanings[row["group"],expense_signature(row["name"])] > 1):
             action, note = "Conflict", "Select only one equivalent ledger."
         details.append({**row, "action": action, "note": note})
     return dict(kind="ledger_import", client_id=client.id, company=client.tally_company,

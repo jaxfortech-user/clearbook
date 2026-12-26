@@ -7,12 +7,16 @@ from types import SimpleNamespace
 import pymupdf
 from app.services.ai_extraction_service import suggest_voucher_entries
 from app.services.master_proposals import propose
+from app.services.document_intelligence import assess, inspect_source
 from app.services.party_resolution import classify_invoice_direction
 
 
 class CopperDuneStockTests(unittest.TestCase):
     def test_existing_stock_documents(self):
         folder = Path(__file__).resolve().parents[2] / "output/pdf/Copper_Dune_June_2026_Trial/02_Individual_Documents"
+        if not folder.exists():
+            corrected = folder.parents[1] / "Copper_Dune_June_2026_Trial_Corrected"
+            folder = next(corrected.rglob("02_Individual_Documents"), folder)
         if not folder.exists():
             self.skipTest("Copper Dune trial pack unavailable")
         company = "Copper Dune Workshop Supplies LLC"
@@ -24,7 +28,7 @@ class CopperDuneStockTests(unittest.TestCase):
             with pymupdf.open(path) as pdf:
                 raw = pdf[0].get_text()
             text = " ".join(raw.split())
-            rows = [dict(description=label, quantity=int(q), unit_price=float(rate), vat_rate=int(vat),
+            rows = [dict(description=label, unit="Pcs", quantity=int(q), unit_price=float(rate), vat_rate=int(vat),
                          amount=float(net.replace(",", ""))) for label, q, rate, vat, net in re.findall(
                 r"(CD-(?:C40 cable reel|K80 tool kit) / Pcs / batch [\w-]+) (\d+) ([\d.]+) (\d+) ([\d,.]+)", text)]
             def money(label):
@@ -32,6 +36,8 @@ class CopperDuneStockTests(unittest.TestCase):
             data = classify_invoice_direction(dict(document_type="credit_note" if "CN" in num else "tax_invoice",
                 source_text=raw, line_items=rows, subtotal=money("Subtotal"), vat_amount=money("VAT"),
                 total_amount=money("Total (?:payable|credit)"), currency="AED"), client.trn, company)
+            data["source_text_method"] = "pdf_text"
+            data["intelligence"] = assess(data, *inspect_source(str(path)))
             docs.append(SimpleNamespace(id=num, file_name=path.name, client_id=client.id,
                 document_type=data["document_type"], extracted_data=data, declared_side=None, confidence_score=.96))
             proposal = suggest_voucher_entries(data, company)
@@ -50,4 +56,8 @@ class CopperDuneStockTests(unittest.TestCase):
                 dict(description=r["description"], group="Workshop Supplies", confidence="high")
                 for r in doc.extracted_data["line_items"]]
         items = propose(client, catalog, {}, {}, [], docs, [], [])["items"]
+        if any(i["warehouses"] for i in items):
+            self.assertTrue(all(not i["selected"] for i in items if i["warehouses"]))
+            catalog["godowns"] = ["Main Warehouse"]
+            items = propose(client, catalog, {}, {}, [], docs, [], [])["items"]
         self.assertEqual(sum(i["selected"] for i in items), 2)

@@ -26,10 +26,22 @@ async def validate_settlement(db, client, voucher):
             continue  # A separately reviewed on-account advance has no invoice reference.
         if str(row.get('ledger_name') or '').strip().casefold() != party or row.get('is_debit') != (kind == 'payment'):
             raise HTTPException(422, 'Review the settlement party and debit/credit allocation.')
-        allocations[reference] += Decimal(str(row.get('amount') or 0))
+        from decimal import InvalidOperation
+        try:
+            value = Decimal(str(row.get('amount') or 0))
+        except InvalidOperation:
+            raise HTTPException(422, 'Invalid settlement amount.')
+        if not value.is_finite() or value <= 0 or reference in allocations:
+            raise HTTPException(422, 'Use one positive allocation per bill reference.')
+        allocations[reference] = value
     if not allocations:
         return
-    bills = {(r['party'].casefold(), r['reference'].upper()):r for r in await bill_rows(db,client,voucher.voucher_date)}
+    bills = {}
+    for r in await bill_rows(db,client,voucher.voucher_date):
+        key = (r['party'].strip().casefold(), r['reference'].strip().upper())
+        if key in bills and key[0] == party and key[1] in allocations:
+            raise HTTPException(422, 'Multiple verified bills share this party and reference.')
+        bills[key] = r
     pending = (await db.execute(select(Voucher).where(Voucher.client_id==client.id,
         Voucher.tenant_id==client.tenant_id, Voucher.id!=getattr(voucher,'id',''),
         Voucher.voucher_type==voucher.voucher_type, Voucher.tally_verified_at.is_(None),

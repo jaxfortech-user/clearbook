@@ -147,10 +147,22 @@ def equivalent_account(name):
         "delivery expense": "freight delivery expenses",
         "freight delivery expenses": "freight delivery expenses",
         "freight and delivery expenses": "freight delivery expenses",
-        "warehouse rent expense": "warehouse rent",
+        "warehouse rent expense": "rent expense", "warehouse rent": "rent expense",
+        "rental expense": "rent expense", "rent expenses": "rent expense",
         "advertising expenses": "advertising expense",
         "sales account": "sales", "purchase account": "purchases", "goods purchases": "purchases",
         "sales returns": "sales return", "purchase returns": "purchase return",
         "courier charges": "courier expense", "courier expenses": "courier expense",
         "bank fees": "bank charges", "owners capital": "owner capital",
     }.get(label, raw)
+
+
+def expense_signature(name):
+    """Review-only comparison. Preserve location, department, tax and other qualifiers."""
+    import unicodedata
+    normalized = unicodedata.normalize("NFKC", equivalent_account(name))
+    synonyms = {"rental":"rent","rentals":"rent","leasing":"lease","repairs":"repair",
+                "servicing":"maintenance","shipping":"freight","transportation":"transport",
+                "telecommunications":"telecom","electric":"electricity","premiums":"premium"}
+    generic = {"expense","expenses","charge","charges","cost","costs","account","fees","fee","and","of","for"}
+    return tuple(sorted(synonyms.get(w,w) for w in re.findall(r"\w+",normalized) if w not in generic))

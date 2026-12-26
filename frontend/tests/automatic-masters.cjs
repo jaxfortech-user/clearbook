@@ -38,6 +38,8 @@ async function test() {
       if (path.endsWith("/automation")) json = { master_discovery: { state: "done", updated: "1" } };
       if (path.endsWith("/generate-masters")) json = {
         company: "Example", generation_key: "original", documents: 1, warnings: ["Bank pending"],
+        warehouses:[{source:"East Depot",files:["Invoice"],target:"",can_create:true,conflict:false}],
+        godowns:["West Depot"],
         parties: [{ data: party, selected: true, missing: [], sources: ["Invoice"], confidence: 95 }],
         items: [{ name: "Mailer", unit: "Pack", parent_group: "Packaging", selected: true, confidence: 90,
           warehouses: [{name:"East Depot",verified:true}], batches:[{name:"LOT-46",verified:false}] }],
@@ -53,7 +55,7 @@ async function test() {
         } else {
           previews.push(body);
           json = { review_key: "preview-" + previews.length, masters: { company: "Example", groups: [],
-            units: [], rows: body.parties, items: body.items, existing_items: [], existing_parties: [] } };
+            units: [], warehouses:body.warehouses, rows: body.parties, items: body.items, existing_items: [], existing_parties: [] } };
         }
       }
       return route.fulfill({ headers, json });
@@ -68,6 +70,10 @@ async function test() {
     assert.equal(previews[0].items.length, 1);
     assert.match(previews[0].ledger_csv, /Cash-in-Hand/);
     assert.doesNotMatch(previews[0].ledger_csv, /Petty Cash/);
+    assert.equal(previews[0].warehouses, undefined);
+    await page.getByLabel("Match warehouse East Depot").selectOption("create");
+    await page.getByText("Create warehouse under Primary · East Depot").waitFor();
+    assert.deepEqual(previews[1].warehouses,[{source:"East Depot",target:"East Depot",create:true}]);
     for (const label of ["2 supporting documents", "Check the printed cash ledger", "East Depot", "LOT-46"])
       await page.getByText(label, {exact:false}).first().waitFor({state:"attached"});
     await page.getByRole("checkbox", { name: /Mailer/ }).uncheck();
@@ -75,7 +81,7 @@ async function test() {
     await approve.waitFor();
     assert.equal(approvals.length, 0);
     await Promise.all([page.waitForResponse("**/tally-setup/generated-import"), approve.click()]);
-    assert.deepEqual(approvals, [{ ...previews[1], review_key: "preview-2" }]);
+    assert.deepEqual(approvals, [{ ...previews[2], review_key: "preview-3" }]);
     assert.deepEqual(approvals[0].items, []);
     console.log("Automatic selection, preview invalidation and explicit approval passed");
   } finally {

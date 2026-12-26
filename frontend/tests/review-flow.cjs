@@ -52,7 +52,14 @@ const path=require('node:path');
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
    if(url.pathname==='/api/v1/accounting-review/company-one/batch-analysis/refresh'){
-    body={documents:all.length,relationships:[],findings:[],summary:{strong_candidates:0,candidates:0,conflicts:0,missing_support:0}};
+    const invoice={id:"inv",file:"INV-20.pdf"},payment={id:"pay",file:"PAY-20.pdf"};
+    body={documents:all.length,relationships:[{kind:"settlement_invoice",documents:[payment,invoice],reasons:["Reference matches"],
+      status:"candidate",confidence:85,evidence:[{file:payment.file,field:"reference",value:"INV-20",text:"Original invoice INV-20"}]}],
+      settlement_chains:[{invoice,currency:"AED",total:"40.00",remaining:"40.00",basis:"Open",status:"unmatched",
+        legs:[{source:payment,target:invoice,amount:"40.00",locator:"",included:false,state:"suggested"}]}],
+      bank_movements:[{statement:{id:"bank",file:"Statement.pdf"},locator:"transactions.0",source:payment,
+        currency:"AED",amount:"-40.00",status:"pending",corroborated:true}],
+      findings:[],summary:{strong_candidates:0,candidates:1,conflicts:0,missing_support:0}};
    }
    if(url.pathname==='/api/v1/accounting-review/company-one'){
     const state=url.searchParams.get('state')||'all',items=all.filter(i=>state==='all'||i.state===state);
@@ -72,6 +79,11 @@ const path=require('node:path');
   assert.equal(await page.getByRole('button',{name:'Upload a batch'}).isDisabled(),true);
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
   await page.getByRole('region',{name:'Batch links and reconciliation'}).waitFor();
+  await page.getByText(/1 corroborated by source records/).waitFor();
+  await page.getByText(/INV-20.pdf · AED 40.00/).click();
+  await page.getByText(/Excluded pending review/).waitFor();
+  await page.getByText("Compare source fields (1)").first().click();
+  await page.getByText("Original invoice INV-20").first().waitFor();
   await page.getByRole('tab',{name:/Awaiting purchase posting/}).click();
   await page.getByRole('checkbox',{name:'Select reviewed Sale.pdf',exact:true}).check();
   assert.equal(await page.getByRole('checkbox',{name:/I reviewed the source documents/}).isDisabled(),true);

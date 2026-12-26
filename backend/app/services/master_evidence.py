@@ -65,18 +65,23 @@ def add_stock_observations(index, doc, data, score):
         if not line.get("batch_evidence") and printed_batch(line, text):
             line["batch_evidence"] = next((s.strip() for s in data["source_text"].splitlines()
                                            if printed_batch(line, s)), "")
+        if not line.get("batch_evidence") and printed_batch(line,text):
+            lines = data["source_text"].splitlines()
+            line["batch_evidence"] = next((quote for quote in
+                (" ".join(lines[j:j+2]) for j in range(len(lines)-1)) if printed_batch(line,quote)), "")
         if not line.get("batch_evidence"):
             batch = ""
         index[ident].append((doc, i, label, line, sorted(locations), batch, score, data.get("location_review")))
 
 
-def stock_summary(row, index, catalog):
+def stock_summary(row, index, catalog, mappings=None):
     codes, _ = stock_identity(row)
     if len(codes) > 1:
         row["selected"] = False
         return ["Check conflicting product codes"]
     ident = ("sku", next(iter(codes))) if codes else ("label", key(row["name"]))
     known = {key(s): s for s in catalog.get("godowns", [])}
+    known.update({k:v for k,v in (mappings or {}).items() if v in catalog.get("godowns", [])})
     known_batches = {key(s) for s in catalog.get("batches", {}).get(row["name"], [])}
     locations, batches, issues = set(), set(), set()
     for doc, i, label, line, places, batch, score, conflict in index.get(ident, []):

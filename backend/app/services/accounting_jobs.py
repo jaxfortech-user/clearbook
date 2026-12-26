@@ -47,11 +47,14 @@ async def enqueue(db,*,tenant_id,client_id,actor_id,action,target_id,request_key
         if job is None: raise
     return job
 
-async def enqueue_company_preparation(db,client_id,tenant_id,actor_id,event_key):
+async def enqueue_company_preparation(db,client_id,tenant_id,actor_id,event_key,*,selected=None,snapshot=None):
     docs=(await db.execute(select(Document).where(Document.client_id==client_id,Document.tenant_id==tenant_id,
         Document.status.in_(['extracted','needs_review','reviewed','voucher_created']),
         ~select(Voucher.id).where(Voucher.document_id==Document.id,Voucher.tenant_id==tenant_id,
             Voucher.status.in_(['posted_to_tally','synced_to_tally']),Voucher.tally_verified_at.is_not(None)).exists()))).scalars().all()
+    if selected is not None:
+        from app.services.review_controls import expand_dependencies
+        docs = expand_dependencies(docs, selected, snapshot or {})
     for doc in docs:
         await enqueue(db,tenant_id=tenant_id,client_id=client_id,actor_id=actor_id,action='prepare',
             target_id=doc.id,request_key=f'prepare:{doc.id}:{event_key}')
@@ -102,6 +105,7 @@ async def finish(job,state,result,delay=0):
         if result.get('contention'): owned.attempts=max(0,owned.attempts-1)
         if owned.action in ('prepare','master_discovery') and owned.rerun_requested:
             state='queued'; delay=0
+            owned.attempts=0
         owned.state=state; owned.result=result; owned.lease_token=None; owned.lease_until=None
         owned.rerun_requested=False; owned.available_at=datetime.utcnow()+timedelta(seconds=delay)
         owned.updated_at=datetime.utcnow()
@@ -202,6 +206,9 @@ async def execute_job(job):
                     await prepare_document(db,doc,user)
                 except Exception as exc:
                     await db.rollback()
+                    if (isinstance(exc, (ConnectionError, TimeoutError)) or
+                            isinstance(exc, HTTPException) and exc.status_code in (503,504)):
+                        raise
                     doc=(await db.execute(select(Document).where(Document.id==job.target_id,
                         Document.tenant_id==job.tenant_id))).scalar_one()
                     message=str(exc.detail) if isinstance(exc,HTTPException) else 'Preparation could not complete. Retry or open this document for review.'

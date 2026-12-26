@@ -190,7 +190,7 @@ async def select_service_expense(db, client, data):
                   for node in nodes]
     # A no-unit service description that exactly names an existing account
     # must not bypass duplicate names or the existing account's group.
-    if not description and not (exact and exact[1] == "Fixed Assets") and len(lines) == 1 and not lines[0].get("unit") and not lines[0].get("per"):
+    if not description and not exact and len(lines) == 1 and not lines[0].get("unit") and not lines[0].get("per"):
         exact_name = inventory_key(lines[0].get("description"))
         named = [(name, group) for name, group in candidates if inventory_key(name) == exact_name]
         if named:
@@ -203,6 +203,12 @@ async def select_service_expense(db, client, data):
             return data
         return {**result, "invoice_subtype": "accounting_invoice", "default_expense_ledger": matches[0][0]}
     if exact:
+        if exact == NONSTOCK_ACCOUNTS["warehouse rent"]:
+            from app.services.source_decisions import equivalent_account
+            rents = [(name, group) for name,group in candidates if equivalent_account(name) == equivalent_account(exact[0])]
+            if len(rents)==1 and rents[0][1]==exact[1]:
+                return {**result, "invoice_subtype":"accounting_invoice", "default_expense_ledger":rents[0][0]}
+            raise HTTPException(422, "Verify one warehouse rent ledger under Indirect Expenses.")
         matches = [pair for pair in candidates if inventory_key(pair[0]) == inventory_key(exact[0])]
         if matches != [exact]:
             raise HTTPException(422, f"Confirm {exact[0]} under {exact[1]} in company master setup.")

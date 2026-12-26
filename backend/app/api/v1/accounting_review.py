@@ -147,11 +147,15 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         if v and v.status=='verification_failed': issues=[{'message':'The existing Tally posting needs verification. Recovery checks it before any write.'}]
         if state=='needs_attention' and work and work[0].result.get('message'):
             message=work[0].result['message']
-            if not any(issue.get('message')==message for issue in issues):
-                issues.append({'message':message})
+            existing={part.strip() for issue in issues for part in str(issue.get('message') or '').split('; ')}
+            for part in dict.fromkeys(message.split('; ')):
+                if part.strip() and part.strip() not in existing:
+                    issues.append({'message':part,'category':issue_category(part)})
         failed_post=next((j for j in work if j.action=='post'),None)
         if state=='needs_attention' and failed_post and failed_post.state=='needs_attention' and failed_post.result.get('message'):
             issues=[{'message':failed_post.result['message']}]
+        from app.services.review_controls import structured_issues
+        issues = structured_issues(issues, issue_category)
         items.append({'document_id':doc.id,'file_name':doc.file_name,'document_type':doc.document_type,
             'filing_month':str(v.voucher_date)[:7] if v else str((doc.extracted_data or {}).get('invoice_date') or (doc.extracted_data or {}).get('document_date') or '')[:7] or 'undated',
             'source_fingerprint':source_fingerprint(doc),'confidence':doc.confidence_score,

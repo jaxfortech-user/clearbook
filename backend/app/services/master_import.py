@@ -94,6 +94,8 @@ async def reserve_import(db, client, plan, saved, actor, *, sources=None, commit
                    "existing_parties": plan["existing_parties"],
                    "company": plan["company"], "review_key": plan["review_key"],
                    "parties": [{"id": p.id, "name": p.name, "version": p.version} for p in refs]}
+        if plan.get("warehouses"):
+            payload["warehouses"] = plan["warehouses"]
         key = digest(payload)
         job = (await db.execute(select(TallySetupJob).where(TallySetupJob.client_id == client.id,
             TallySetupJob.company_guid == plan["company_guid"], TallySetupJob.request_key == key))).scalar_one_or_none()

@@ -253,7 +253,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         data = doc.extracted_data
         if isinstance(data, dict) and data.get("document_type") in (
                 "sales_invoice", "purchase_invoice", "tax_invoice", "credit_note"):
-            resolved = classify_invoice_direction(data, client.trn, client.tally_company or client.name)
+            from app.services.document_intelligence import repair_wrapped_fields
+            resolved = classify_invoice_direction(repair_wrapped_fields(data), client.trn, client.tally_company or client.name)
             doc = SimpleNamespace(id=doc.id, client_id=doc.client_id, file_name=doc.file_name,
                 declared_side=doc.declared_side, document_type=resolved.get("document_type") or doc.document_type,
                 extracted_data=resolved, corrections=getattr(doc, "corrections", None),
@@ -262,6 +263,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     documents = normalized
     ledgers, people, stock, warnings = {}, {}, {}, []
     observations, ledger_evidence = defaultdict(list), defaultdict(list)
+    warehouse_sources = defaultdict(set)
+    warehouse_conflicts = set()
     unverified_journals = set()
     inferred_assets = set()
     blocked = set()
@@ -269,7 +272,10 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     verified_batches = set()
     terms = defaultdict(set)
     units = {key(u): u for u in catalog["units"]}
-    aliases = (client.tally_inventory_mappings or {}).get(catalog["company_guid"], {}).get("stock_items", {})
+    mappings = (client.tally_inventory_mappings or {}).get(catalog["company_guid"], {})
+    aliases = mappings.get("stock_items", {})
+    locations = mappings.get("godowns", {})
+    limits = defaultdict(list)
 
     def ledger(name, group, source, selected=True, score=100):
         k = key(name)
@@ -299,18 +305,22 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     votes = category_votes(documents)
     indexed = catalog_index(catalog)
 
-    def service_ledger(category, source, score):
+    def service_ledger(category, source, score, preferred=None):
         # Reuse a unique company expense account before proposing a new name.
         # Multiple plausible accounts require review, not another duplicate.
         matches, uncertain = {}, []
         for k, node in nodes.items():
             name, group = node.get("NAME") or txt(node, "NAME"), txt(node, "PARENT")
+            if preferred and equivalent_account(name)!=equivalent_account(preferred[0]):
+                continue
             if expense_category(name) == category and key(group) in {"direct expenses", "indirect expenses"}:
                 matches[k] = (name, group)
             elif expense_category(name) == category and group not in chart.GROUPS:
                 uncertain.append(name)
         if not matches:
             for k, row in saved.items():
+                if preferred and equivalent_account(row.tally_name)!=equivalent_account(preferred[0]):
+                    continue
                 if expense_category(row.tally_name) == category and key(row.group) in {"direct expenses", "indirect expenses"}:
                     matches[k] = (row.tally_name, row.group)
         if uncertain:
@@ -320,7 +330,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{source} · Choose one of the matching company expense accounts: " +
                             ", ".join(name for name, _ in matches.values()))
         else:
-            account = next(iter(matches.values())) if matches else SERVICE_ACCOUNTS[category]
+            account = next(iter(matches.values())) if matches else preferred or SERVICE_ACCOUNTS[category]
             ledger(*account, source, score=score)
 
     def item(name, unit, source, batch=False, quantity=None, score=None):
@@ -427,6 +437,17 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{doc.file_name} - Check multiple invoices before generating masters.")
             continue
         score = quality(doc)
+        if data.get("document_type") in {"receipt_note","grn","goods_received_note","delivery_note",
+                "purchase_order","purchase_invoice","sales_invoice","credit_note","debit_note",
+                "supplier_return_note","customer_return_note"}:
+            from app.services.logistics_extraction import printed_locations
+            from app.services.source_decisions import usable
+            if usable(data):
+                places = printed_locations(data["source_text"])
+                for place in places:
+                    warehouse_sources[place].add(doc.file_name)
+                    if data.get("location_review") or len(places)>1:
+                        warehouse_conflicts.add(key(place))
         add_stock_observations(observations, doc, data, score)
         for account, evidence in ledger_proofs(doc, data, score):
             ledger_evidence[account].append(evidence)
@@ -548,10 +569,17 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             if not any(r["group"] == group and equivalent_account(r["name"]) not in ("sales return", "purchase return")
                        and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
                 ledger(STARTERS[group][0], group, doc.file_name, score=goods_score)
-        if not goods and draft["kind"] == "supplier":
+        if not goods and draft["kind"] == "supplier" and not any(nonstock_account(line) for line in lines):
             category = service_category(data)
             if category:
                 service_ledger(category, doc.file_name, score)
+        weak = defaultdict(list)
+        for check in checks.get("fields") or []:
+            if not isinstance(check,dict) or not isinstance(check.get("strength"),(int,float)) or check["strength"]>=AUTO_SCORE:
+                continue
+            path = str(check.get("field") or "").split(".")
+            if len(path)==3 and path[0]=="line_items" and path[2] in ("description","quantity","unit_price","unit","per"):
+                weak[path[1]].append(f"{doc.file_name} · {path[2]} {check['strength']}/100 · {check.get('reason') or 'Review source'}")
         for line_index, line in enumerate(lines):
             label = str(line.get("description") or "").strip()
             line_score = scoped_quality(data, score, tuple(
@@ -559,6 +587,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             ))
             account = nonstock_account(line) if supplier else None
             if account:
+                if account[0] == "Warehouse Rent":
+                    service_ledger("rent", doc.file_name, line_score, preferred=account)
+                    continue
                 if line_kind(line) == "asset":
                     inferred_assets.add(key(account[0]))
                 ledger(*account, doc.file_name, line_kind(line) != "asset", line_score)
@@ -579,6 +610,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                     unverified_batches.add(key(label))
                 elif line.get("batch"):
                     verified_batches.add(key(label))
+                limits[key(label)].extend(f"Line {line_index+1} · {reason}" for reason in weak[str(line_index)])
                 item(label, str(line.get("per") or line.get("unit") or ""), doc.file_name,
                      bool(line.get("batch")), line.get("quantity"), line_score)
             elif line_kind(line) == "unknown":
@@ -666,7 +698,11 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             if row["confidence"] < AUTO_SCORE and row["parent_group"] != "Primary":
                 warnings.append(f"{row['name']} - Review the source evidence.")
     equivalents = defaultdict(list)
+    from app.services.source_decisions import expense_signature
+    similar_expenses = defaultdict(list)
     for row in ledgers.values():
+        if row["group"] in {"Direct Expenses","Indirect Expenses"} and expense_signature(row["name"]):
+            similar_expenses[(row["group"],expense_signature(row["name"]))].append(row)
         if row["name"] and row["group"] not in chart.PARTIES:
             equivalents[equivalent_account(row["name"])].append(row)
         if row["action"] == "Conflict":
@@ -680,8 +716,15 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             row["confidence"] = 0
         elif row["source"] == "Client ledger":
             row["confidence"] = 80
-        elif not row["selected"] and row["action"] == "Create":
+        elif not row["selected"] and row["action"] == "Create" and row["group"] not in ("Bank Accounts","Duties & Taxes"):
             warnings.append(f"{row['name']} · Confirm this account against the source before selection.")
+    for rows in similar_expenses.values():
+        if len({equivalent_account(r["name"]) for r in rows}) > 1:
+            for row in rows:
+                row["selected"] = False
+                row["similar_accounts"] = sorted(r["name"] for r in rows if r is not row)
+            warnings.append("Review similar expense accounts in this company: " +
+                            ", ".join(r["name"] for r in rows))
     for rows in equivalents.values():
         if len(rows) > 1:
             for row in rows:
@@ -731,7 +774,13 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                             item_code(line.get("item_code") or line.get("sku"))) == item_code(row["name"]))
                     for field in ("description","quantity","unit","per","sku","item_code")]
         attach(row, relevant, f"{row['name']} / {row['unit']} / {row['parent_group']}", row["existing"], ["description","quantity","unit"])
-        reasons = stock_summary(row, observations, catalog)
+        reasons = stock_summary(row, observations, catalog, locations)
+        reasons.extend(limits[key(row["name"])])
+        if limits[key(row["name"])]:
+            row["selected"] = False
+        if not row["existing"] and row["confidence"] == 65 and (row["parent_group"]=="Primary" or
+                row["reason"].startswith("Suggested from product")):
+            reasons.append("Selection capped at 65/100 until the stock group is verified")
         if row["parent_group"] == "Primary" and not row["existing"]:
             reasons.append(row["reason"])
         if key(row["name"]) in unverified_batches:
@@ -739,6 +788,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         explain(row, reasons)
     for row in ledgers.values():
         group = row["group"]
+        row["purpose"] = ("Optional starter" if row["source"]=="Starter suggestion" else
+            "Required by documents" if any(s in sources for s in row.get("sources",[])) else
+            "Existing account" if row["action"]=="Verify" else "Review account")
         live = row["source"] == "Tally" and row["action"] == "Verify"
         if group in ("Bank Accounts", "Duties & Taxes") and (not live or group=="Duties & Taxes" and not row.get("rate")):
             row["selected"] = False
@@ -776,9 +828,14 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             reasons.append("Confirm how this company records returns")
         if len(equivalents.get(equivalent_account(row["name"]), [])) > 1:
             reasons.append("Review equivalent account names and select only one")
+        if row.get("similar_accounts"):
+            reasons.append("Same expense group and matching terms: " + ", ".join(row["similar_accounts"]))
         explain(row, reasons)
 
+    from app.services.warehouse_review import proposals
     return dict(company=client.tally_company, company_guid=catalog["company_guid"], client_id=client.id,
+                warehouses=proposals(warehouse_sources, catalog, locations, warehouse_conflicts),
+                godowns=sorted(catalog.get("godowns",[])),
                 ledgers=list(ledgers.values()), parties=list(people.values()), items=list(stock.values()),
                 warnings=list(dict.fromkeys(warnings)), documents=len(documents))
 
@@ -823,4 +880,5 @@ async def generate(db, client, user, *, discovery=False):
                     if key(batch["name"]) in known:
                         batch["verified"] = True
     proposal["source_versions"] = {d.id: d.updated_at.isoformat() for d in documents}
+    proposal["source_files"] = {d.id: d.file_name for d in documents}
     return {**proposal, "generation_key": chart.fingerprint(proposal)}, catalog, nodes, saved

@@ -67,7 +67,9 @@ async def queue_batch(db, client, user, proposal, master_plan, saved, sources, c
         child = await ledger_import.review(db, client, user, csv, chart_plan["review_key"],
                                            snapshot=snapshot, commit=False)
         children.append(child["id"])
+    from app.services.review_controls import affected_documents
     payload = dict(kind="automatic_setup", company=client.tally_company, children=children,
+                   affected=affected_documents(proposal, master_plan, chart_plan),
                    source_versions=proposal["source_versions"],
                    generation_key=proposal["generation_key"], approval=approval, actor=user.id)
     batch = TallySetupJob(id=str(uuid4()), tenant_id=client.tenant_id, client_id=client.id,
@@ -158,7 +160,8 @@ async def process(db, work, user):
         else:
             detail = f"{result['progress'].get('count', 0)}/{len(child.payload['rows'])} ledgers"
         return {"state": "queued", "message": f"Step {index + 1}/{len(payload['children'])} · {detail}"}
-    await enqueue_company_preparation(db, client.id, client.tenant_id, user.id, batch.id)
+    await enqueue_company_preparation(db, client.id, client.tenant_id, user.id, batch.id,
+                                      selected=payload.get("affected"), snapshot=versions)
     batch.state = "verified"
     batch.progress = {"prepared": True}
     await ledger_import.audit(db, client, user, "automatic_setup_verified",

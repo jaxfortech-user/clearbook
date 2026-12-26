@@ -14,7 +14,9 @@ function SourceProof({rows}:{rows?:Proof[]}) {
       {e.confidence!=null && " · "+e.confidence+"/100"} {e.text && <q>{e.text}</q>}</p>)}
   </details>;
 }
-type Decision = { selected?:boolean; review_reasons?:string[]; source_count?:number; evidence_score?:number|null };
+type Decision = { purpose?:string; selected?:boolean; review_reasons?:string[]; source_count?:number; evidence_score?:number|null };
+type WarehouseChoice = {source:string; target:string; create:boolean};
+type Warehouse = {source:string; files:string[]; target:string; conflict:boolean; can_create:boolean; choice?:WarehouseChoice};
 function DecisionSummary({row}:{row:Decision}) {
   return <div className="ml-6 text-xs">
     {!!row.source_count && <p className="text-slate-600">{row.source_count} supporting document{row.source_count===1?"":"s"}
@@ -42,7 +44,7 @@ type Status = { master_discovery?: Work; master_setup?: Work };
 type Preview = {
   review_key: string;
   masters: { company: string; rows: Party["data"][]; items: Item[]; units: string[]; groups: string[];
-    existing_parties: string[]; existing_items: string[] };
+    existing_parties: string[]; existing_items: string[]; warehouses?:WarehouseChoice[] };
   ledgers?: { rows: Ledger[] };
 };
 const active = (job?: Work) => !!job && ["queued", "retry", "running"].includes(job.state);
@@ -50,6 +52,7 @@ type Proposal = {
   source_versions: Record<string,string>; client_id: string;
   generation_key: string; company: string; company_guid: string; documents: number;
   parties: Party[]; items: Item[]; ledgers: Ledger[]; warnings: string[];
+  warehouses?:Warehouse[]; godowns?:string[];
 };
 
 function chart(rows: Ledger[]) {
@@ -108,11 +111,13 @@ export function AutomaticMasters(props: Props) {
     const items = plan?.items.filter(i => i.selected).map(({ name, unit, decimal_places, parent_group, batchwise }) =>
       ({ name, unit, decimal_places, parent_group, batchwise })) ?? [];
     const ledgers = plan?.ledgers.filter(r => r.selected) ?? [];
-    return { parties, items, ledgers, body: { unified: true, generation_key: plan?.generation_key,
+    const warehouses = plan?.warehouses?.flatMap(w=>w.choice?[w.choice]:[]) ?? [];
+    return { parties, items, ledgers, warehouses, body: { unified: true, generation_key: plan?.generation_key,
+      ...(warehouses.length ? {warehouses}:{}),
       parties, items, ledger_csv: ledgers.length ? chart(ledgers) : null } };
   }, [plan]);
   const { parties, items, ledgers } = selection;
-  const count = parties.length + items.length + ledgers.length;
+  const count = parties.length + items.length + ledgers.length + selection.warehouses.length;
   const [retry, setRetry] = useState(0);
   const [mappingChoices, setMappingChoices] = useState<Record<string,string>>({});
   useEffect(() => {
@@ -234,6 +239,26 @@ export function AutomaticMasters(props: Props) {
       </fieldset>
       <fieldset disabled={busy}>
         <legend>Inventory · {items.length} of {plan.items.length} selected</legend>
+        {!!plan.warehouses?.length && <section className="mb-4 rounded-lg border p-3">
+          <h3 className="font-semibold">Warehouses · {selection.warehouses.length} changes selected</h3>
+          {plan.warehouses.map((w,i)=><div key={w.source} className="py-2">
+            <strong>{w.source}</strong> · {w.files.join(", ")}
+            {w.conflict?<p>Conflicting warehouse names or mappings. Review in Tally Setup.</p>:
+              w.target?<p>Verified in Tally · {w.target}</p>:
+              <label className="block">Match warehouse <select aria-label={"Match warehouse "+w.source}
+                value={w.choice?.create?"create":w.choice?"map:"+w.choice.target:""}
+                onChange={e=>{
+                  const value=e.target.value;
+                  const choice=value?{source:w.source,create:value==="create",target:value==="create"?w.source:value.slice(4)}:undefined;
+                  edit({warehouses:plan.warehouses!.map((v,j)=>i===j?{...w,choice}:v)});
+                }}>
+                <option value="">Skip for now</option>
+                {plan.godowns?.map(g=><option key={g} value={"map:"+g}>Use {g}</option>)}
+                {w.can_create&&<option value="create">Create {w.source} under Primary</option>}
+              </select></label>}
+          </div>)}
+        </section>}
+
         {plan.items.some(item => !item.existing) && <p className="mb-2 text-sm">Review suggested groups and units before approval. Unchecked items stay out of Tally. You can edit their settings before selecting them.</p>}
         {!plan.items.length && <p>Extract item invoices with quantities and units or prepare stock vouchers to suggest items.</p>}
         <div className="max-h-72 divide-y overflow-auto">{plan.items.map((item, index) => {
@@ -241,10 +266,10 @@ export function AutomaticMasters(props: Props) {
           return <div key={index} className="py-2">
             <label><input type="checkbox" checked={!!item.selected} disabled={item.existing && item.decimal_places == null}
               onChange={e => change({ selected: e.target.checked })} />
-              {item.name} · {item.unit} · {item.parent_group} · {item.confidence}/100 · {item.reason}</label>
+              {item.name} · {item.unit} · {item.parent_group} · Selection confidence {item.confidence}/100 · {item.reason}</label>
             <DecisionSummary row={item}/>
             <div className="ml-6 text-sm">
-              {item.warehouses?.map(w=><p key={w.name}>Warehouse · {w.name} · {w.verified?"Found in Tally":"Verify in Tally Setup"}</p>)}
+              {item.warehouses?.map(w=><p key={w.name}>Warehouse · {w.name} · {w.verified?"Found in Tally":selection.warehouses.some(v=>v.source===w.name)?"Included for verification":"Match or approve this warehouse first"}</p>)}
               {item.batches?.map(b=><p key={b.name}>Batch · {b.name} · {b.verified?"Found for this item in Tally":"Check at allocation"}</p>)}
             </div>
             <SourceProof rows={item.evidence}/>
@@ -293,7 +318,7 @@ export function AutomaticMasters(props: Props) {
               <input aria-label={"Edit " + (r.name || "bank ledger")}
                 placeholder={r.group === "Bank Accounts" ? "Bank name and account reference" : "Tally ledger name"} value={r.name}
                 onChange={e => change({ name: e.target.value, selected: !!e.target.value.trim() })} /></details>}</td>
-              <td>{r.group}</td><td>{r.source} · {r.confidence}/100
+              <td>{r.group}</td><td>{r.purpose && <strong className="block">{r.purpose}</strong>}{r.source} · {r.confidence}/100
                 <DecisionSummary row={r}/><SourceProof rows={r.evidence}/>
                 {(["Bank Accounts","Duties & Taxes"].includes(r.group) || (r.group==="Cash-in-Hand" && r.action==="Create")) &&
                   <p className="text-amber-800">Verify this account and the company settings before approval.</p>}
@@ -304,7 +329,11 @@ export function AutomaticMasters(props: Props) {
       {preview && <section className="my-4 rounded-lg border bg-white p-4">
         <strong>Final review · {preview.masters.company}</strong>
         <p>New groups · {preview.masters.groups.join(", ") || "None"}<br/>New units · {preview.masters.units.join(", ") || "None"}</p>
+        {plan.ledgers.some(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify") &&
+          <p role="status" className="text-amber-800">This selection leaves required accounts unresolved. Affected vouchers still need review. {plan.ledgers.filter(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify").map(l=>l.name).join(", ")}</p>}
         <ul className="max-h-80 divide-y overflow-auto text-sm">
+          {preview.masters.warehouses?.map(w=><li key={"w"+w.source} className="py-2">
+            {w.create?"Create warehouse under Primary · "+w.target:"Map warehouse · "+w.source+" → "+w.target}</li>)}
           {preview.masters.rows.map(p => <li key={"p" + p.name} className="py-2">
             <strong>{preview.masters.existing_parties.includes(p.name) ? "Verify" : "Create"} · {p.name}</strong> · {p.kind} · {p.trn || "No TRN"}
             <br/>{[p.address, p.city, p.country, p.phone, p.email].filter(Boolean).join(", ")} · {p.credit_days} days · Bill-wise {p.maintain_billwise ? "on" : "off"}</li>)}

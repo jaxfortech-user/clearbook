@@ -50,9 +50,17 @@ class ChartRequest(BaseModel):
     generation_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
 
+class WarehouseDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=1, max_length=80)
+    target: str = Field(min_length=1, max_length=255)
+    create: bool = Field(strict=True)
+
+
 class GeneratedSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     unified: bool = False
+    warehouses: list[WarehouseDecision] = Field(default_factory=list, max_length=500)
     ledger_csv: str | None = Field(default=None, max_length=1_000_000)
     generation_key: str = Field(pattern="^[a-f0-9]{64}$")
     parties: list[PartyInput] = Field(max_length=500)
@@ -83,7 +91,9 @@ async def generate_masters(client_id: str, db=Depends(get_db), user=Depends(get_
 async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(get_db), user=Depends(get_current_user)):
     from app.services.master_import import plan_import, reserve_import
     from app.services.linked_tally import inventory_key
-    if not body.parties and not body.items and not (body.unified and body.ledger_csv):
+    if body.warehouses and not body.unified:
+        raise HTTPException(422, "Use the combined review for warehouses.")
+    if not body.parties and not body.items and not (body.unified and (body.ledger_csv or body.warehouses)):
         raise HTTPException(422, "Select a party, stock item or ledger.")
     client = await scoped_client(client_id, db, user, lock=True)
     result, catalog, nodes, local = await proposals(db, client, user, body.generation_key)
@@ -98,11 +108,20 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
         if not p["saved"]:
             sources[party.name] = {"source_document_id": p["document_id"], "source_data_hash": p["source_hash"]}
     available = {(i["name"], i["unit"]) for i in result["items"]}
+    from app.services.review_controls import require_dependencies
+    require_dependencies(result, body.items, [w.model_dump() for w in body.warehouses])
     if any((item.name, item.unit) not in available for item in body.items):
         raise HTTPException(409, "Review stock names and units again.")
     plan, saved = await plan_import(db, client, [p.model_dump() for p in body.parties],
                                     [i.model_dump() for i in body.items], catalog, names=nodes)
     if body.unified:
+        if body.warehouses:
+            from app.services.warehouse_review import validate
+            from app.services.master_import import digest
+            choices = [w.model_dump() for w in body.warehouses]
+            validate(choices, result, catalog)
+            plan["warehouses"] = choices
+            plan["review_key"] = digest({k:v for k,v in plan.items() if k!="review_key"})
         from app.services import ledger_import as chart
         from app.services.master_workflow import queue_batch
         ledger_plan = None
@@ -135,7 +154,7 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
             return {**combined, "review_key": approval}
         if approval != body.review_key:
             raise HTTPException(409, "Selection changed. Review the complete setup again.")
-        return await queue_batch(db, client, user, result, plan if body.parties or body.items else None,
+        return await queue_batch(db, client, user, result, plan if body.parties or body.items or body.warehouses else None,
                                  saved, sources, ledger_plan, body.ledger_csv, (nodes, local), approval)
     if not body.review_key:
         return plan
@@ -277,13 +296,25 @@ async def bank_accounts(client_id: str, db=Depends(get_db), user=Depends(get_cur
     except HTTPException:raise
     except Exception as exc:raise HTTPException(503,f"Bank account discovery failed: {exc}")
 
+async def recheck_verified(db, client, user, result):
+    """Standalone master changes need the same scoped preparation as combined approval."""
+    if result.get("state") == "verified" and user.tenant_id == client.tenant_id:
+        from app.services.accounting_jobs import enqueue_company_preparation
+        from app.services.ledger_import import fingerprint
+        event = fingerprint([result["id"],str(result.get("updated_at"))])
+        await enqueue_company_preparation(db,client.id,client.tenant_id,user.id,event)
+        await db.commit()
+    return result
+
+
 @router.post("/{client_id}/tally-setup/approve")
 async def approve_setup(client_id: str, body: MasterApproval, db=Depends(get_db), user=Depends(get_current_user)):
     client = await scoped_client(client_id, db, user, lock=True)
     catalog = (client.tally_setup or {}).get("catalog", {})
     if catalog.get("company_guid") != body.company_guid:
         raise HTTPException(409, "Refresh and review the selected company's inventory first")
-    return await create_master_job(db, client, body.company_guid, [row.model_dump() for row in body.items], user.email)
+    result = await create_master_job(db, client, body.company_guid, [row.model_dump() for row in body.items], user.email)
+    return await recheck_verified(db,client,user,result)
 
 @router.post("/{client_id}/tally-setup/jobs/{job_id}/resume")
 async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Depends(get_current_user)):
@@ -310,12 +341,12 @@ async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Dep
         from app.services.ledger_import import advance
         from app.services.linked_tally import LinkedPostingError
         try:
-            return await advance(db, client, user, job)
+            return await recheck_verified(db,client,user,await advance(db, client, user, job))
         except LinkedPostingError as exc:
             raise HTTPException(409, str(exc)) from exc
     if job.payload.get("kind") == "master_import":
         from app.services.master_import import advance_import
-        return await advance_import(db, client, job, user)
+        return await recheck_verified(db,client,user,await advance_import(db, client, job, user))
     if job.payload.get("kind") == "company_opening":
         if user.role not in ("ca_admin", "super_admin"):
             raise HTTPException(403, "Only a CA admin can resume an approved opening operation")
@@ -324,7 +355,7 @@ async def resume_setup(client_id: str, job_id: str, db=Depends(get_db), user=Dep
     if job.payload.get("kind") == "inventory_opening":
         from app.services.inventory_opening import execute_opening_job
         return await execute_opening_job(db, client, job, user.email)
-    return await execute_master_job(db, client, job, user.email)
+    return await recheck_verified(db,client,user,await execute_master_job(db, client, job, user.email))
 
 
 from datetime import date
@@ -384,6 +415,10 @@ async def company_mapping(client_id: str, body: CompanyMapping, db=Depends(get_d
     from app.services.audit_service import log
     await log(db, "client", client.id, "inventory_mapping_confirmed", tenant_id=client.tenant_id,
         client_id=client.id, actor=user.email, details=body.model_dump())
+    if user.tenant_id == client.tenant_id:
+        from app.services.accounting_jobs import enqueue_company_preparation
+        from uuid import uuid4
+        await enqueue_company_preparation(db,client.id,client.tenant_id,user.id,str(uuid4()))
     await db.commit()
     return {"saved": True}
 

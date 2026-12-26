@@ -134,6 +134,89 @@ def number(v):
     return None
 
 
+def wrapped_descriptions(data, rows=None):
+    """Join adjacent printed cells only when the next two numbers identify this row."""
+    from app.services.source_decisions import usable, amount, TABLE_MONEY
+    coverage = data.get("source_text_coverage") or {}
+    ocr = (data.get("source_text_method") == "textract" and rows and coverage.get("complete")
+           and coverage.get("total_pages") and usable({**data, "source_text_method":"pdf_text"}))
+    if not (usable(data) or ocr) or data.get("document_type") not in {
+            "purchase_invoice","sales_invoice","credit_note","debit_note","tax_invoice"}:
+        return {}
+    if not rows:
+        rows = [{"text":s} for s in data["source_text"].splitlines()[:12000]]
+    seen = {}
+    for i in range(2,len(rows)-1):
+        qty, price = (str(r["text"]).strip() for r in rows[i:i+2])
+        if not all(TABLE_MONEY.fullmatch(s) for s in (qty,price)) or amount(qty)<=0:
+            continue
+        for width in (2,3):
+            if i < width:
+                continue
+            block = rows[i-width:i+2]
+            if ocr and any(not r.get("page") or not isinstance(r.get("confidence"), (int,float))
+                           or not 95 <= r["confidence"] <= 100 for r in block):
+                continue
+            if len({r.get("page") for r in block}) != 1 or any(not str(r["text"]).strip() for r in block):
+                continue
+            quote = " ".join(r["text"].strip() for r in block[:-2])
+            if len(quote)>256:
+                continue
+            key = (normal(quote),amount(qty),amount(price))
+            seen[key] = None if key in seen else dict(text=quote,page=block[0].get("page") or 0,
+                confidence=min(int(r.get("confidence",100)) for r in block))
+    matches = {}
+    for i, line in enumerate((data.get("line_items") or [])[:500] if isinstance(data.get("line_items"),list) else []):
+        if not isinstance(line,dict):
+            continue
+        found = seen.get((normal(line.get("description") or ""),amount(line.get("quantity")),amount(line.get("unit_price"))))
+        if found:
+            matches[f"line_items.{i}.description"] = found
+    return matches
+
+
+def wrapped_unit_checks(data, wrapped, checks):
+    known = {r.field if isinstance(r, FieldCheck) else r.get("field") for r in checks}
+    for path, evidence in wrapped.items():
+        prefix = path.rsplit(".", 1)[0]
+        field = prefix + ".unit"
+        item = data["line_items"][int(prefix.split(".")[1])]
+        unit = item.get("unit") or item.get("per")
+        if (field in known or field in (data.get("uncertain_fields") or [])
+                or path in (data.get("uncertain_fields") or []) or not isinstance(unit, str)
+                or not normal(unit) or evidence["confidence"] < 85):
+            continue
+        cells = [normal(cell) for cell in evidence["text"].split("/")[1:]]
+        if cells.count(normal(unit)) == 1:
+            yield FieldCheck(field=field, value=unit, evidence=evidence, strength=evidence["confidence"])
+
+
+def repair_wrapped_fields(data):
+    """Refresh only missing literal matches. Preserve corrections and unrelated exceptions."""
+    previous = data.get("intelligence") or {}
+    missing = {r.get("field") for r in previous.get("fields",[]) if isinstance(r,dict)
+               and r.get("reason")=="No exact source match" and not r.get("corrected")}
+    if not missing and not any(isinstance(r, dict) and r.get("unit") for r in data.get("line_items") or []):
+        return data
+    wrapped = wrapped_descriptions(data)
+    hits = {k:v for k,v in wrapped.items() if k in missing and
+            k not in (data.get("uncertain_fields") or []) and v["confidence"]>=85}
+    for row in previous.get("fields", []):
+        path = row["field"]
+        if path in hits and normal(row.get("value")) != normal(hits[path]["text"]):
+            hits.pop(path)
+    eligible = {r["field"]:wrapped[r["field"]] for r in previous.get("fields", [])
+                if r.get("field") in wrapped and not r.get("corrected") and
+                (r["field"] in hits or (r.get("strength") or 0)>=85)}
+    units = list(wrapped_unit_checks(data, eligible, previous.get("fields", [])))
+    if not hits and not units:
+        return data
+    fields = [{**r,"evidence":hits[r["field"]],"strength":hits[r["field"]]["confidence"],"reason":""}
+              if r["field"] in hits else r for r in previous["fields"]]
+    issues = [s for s in previous.get("issues",[]) if s not in {f"{k}: No exact source match" for k in hits}]
+    return {**data,"intelligence":{**previous,"fields":fields+[u.model_dump() for u in units],"issues":issues}}
+
+
 def assess(data, profile, rows, memory=None):
     kind = data.get("document_type") or "other"
     invoice = kind in ("purchase_invoice", "sales_invoice", "credit_note", "debit_note")
@@ -146,6 +229,7 @@ def assess(data, profile, rows, memory=None):
     if not rows:
         rows = [dict(page=0, text=line[:500]) for line in text.splitlines()[:12000]]
     indexed = [(normal(row["text"]), row) for row in rows]
+    wrapped = wrapped_descriptions(data, rows)
     words = {}
     for line, row in indexed:
         for token in set(line.split()):
@@ -197,6 +281,8 @@ def assess(data, profile, rows, memory=None):
                 if len(forms)==1 and len(key.split())>=3:
                     candidates = words.get(key.split()[1], [])
                 found = next((row for line, row in candidates if pattern.search(line)), None)
+                if not found:
+                    found = wrapped.get(field)
             if field.endswith("_trn") and not re.fullmatch(r"\d{15}", key):
                 reason = "Check tax number"
             if field.endswith("_gstin") and not re.fullmatch(r"\d{2}[a-z]{5}\d{4}[a-z][a-z0-9]z[a-z0-9]", key):
@@ -297,6 +383,7 @@ def assess(data, profile, rows, memory=None):
         for k in ("description", "quantity", "unit_price", "discount_amount", "amount"):
             if item.get(k) is not None:
                 check(f"line_items.{i}.{k}", item[k], k != "description")
+    checks.extend(wrapped_unit_checks(data, wrapped, checks))
     if invoice and lines and net is not None and (len(sums)!=len(lines) or abs(sum(sums)-net)>Decimal(".01")):
         issues.append("Check line totals against subtotal.")
     if invoice and data.get("invoice_subtype")=="item_invoice" and (not lines or any(

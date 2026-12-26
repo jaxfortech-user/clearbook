@@ -70,6 +70,13 @@ async def execute_master_job(db, client, job, actor):
                 if (set(changes["units"]) - set(job.payload["units"])
                         or set(job.payload["existing_items"]) - set(changes["existing_items"])):
                     raise ValueError("An existing unit or item disappeared. Review both files again.")
+                from app.services.warehouse_review import create_xml, verify_target
+                for row in job.payload.get("warehouses", []):
+                    if not verify_target(row, catalog, job.company_guid):
+                        xml_root(await route_tally_xml(client, create_xml(client.tally_company,row["target"])))
+                        catalog = await refresh_company(db, client)
+                        if not verify_target(row, catalog, job.company_guid):
+                            raise ValueError(f"Tally did not verify warehouse {row['target']}")
                 for group in changes["groups"]:
                     if group not in job.payload["groups"] or inventory_key(group) == "primary":
                         raise ValueError(f"Review missing stock group {group} again")
@@ -127,6 +134,23 @@ async def execute_master_job(db, client, job, actor):
                 step.update(state="verified", tally_name=existing["name"], unit=existing["unit"], parent_group=stock_group_name(existing.get("parent")))
                 job.progress = copy.deepcopy(progress)
                 await db.commit()
+            if job.payload.get("warehouses"):
+                await db.refresh(client, with_for_update=True)
+                if (client.tally_setup or {}).get("company_guid") != job.company_guid or client.tally_company != job.payload["company"]:
+                    raise ValueError("Company changed while verifying warehouses.")
+                mappings = copy.deepcopy(client.tally_inventory_mappings or {})
+                places = mappings.setdefault(job.company_guid, {}).setdefault("godowns", {})
+                for row in job.payload["warehouses"]:
+                    source = inventory_key(row["source"])
+                    if source in places and places[source] != row["target"]:
+                        raise ValueError("Warehouse mapping changed. Refresh company setup.")
+                    if not verify_target(row, catalog, job.company_guid):
+                        raise ValueError("Warehouse disappeared during verification.")
+                    if not row["create"]:
+                        places[source] = row["target"]
+                client.tally_inventory_mappings = mappings
+                await audit_log(db,"client",client.id,"warehouses_verified",tenant_id=client.tenant_id,
+                    client_id=client.id,actor=actor,details={"job_id":job.id,"warehouses":job.payload["warehouses"]})
             job.state = "verified"
             await audit_log(db, "client", client.id, "tally_setup_verified", tenant_id=client.tenant_id,
                 client_id=client.id, actor=actor, details={"job_id": job.id, "company_guid": job.company_guid, "items": progress})
@@ -221,6 +245,7 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
                 proposal = proposals.get(inventory_key(name))
                 automatic = bool(party_preflight and proposal)
                 issues.append({"code": "ledger_missing", "message": f"Ledger '{name}' will be created and verified when this approved voucher is posted" if automatic else f"Ledger '{name}' is missing. Review its company master setup",
+                               "fields":["ledger_name"], "subject":name,
                                "proposed_ledger": proposal, 'automatic': automatic})
         centres = {str(row.get("cost_centre") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
         if centres:

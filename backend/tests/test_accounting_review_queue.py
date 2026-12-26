@@ -227,7 +227,8 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         job.result={'message':'Missing stock'}
         await self.db.commit()
         queue=await review_queue(self.client.id,0,50,self.db,self.user)
-        self.assertEqual(queue['items'][0]['issues'],[{'message':'Missing stock','category':'inventory_decision'}])
+        self.assertEqual(queue['items'][0]['issues'],[{'message':'Missing stock','category':'inventory_decision',
+            'code':'missing_stock','fields':['line_items']}])
 
     async def test_nonstock_refresh_is_atomic_and_idempotent(self):
         from app.services.accounting_pipeline import prepare_document

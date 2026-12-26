@@ -301,7 +301,8 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
         blockers=[i['message'] for i in issues if not i.get('automatic')]
         if blockers:
             error=HTTPException(422,'; '.join(blockers))
-            error.review_issues=[dict(code=i['code'],message=i['message'],category='tally_setup')
+            error.review_issues=[dict(code=i['code'],message=i['message'],category='tally_setup',
+                                      fields=i.get('fields',[]),subject=i.get('subject'))
                                  for i in issues if not i.get('automatic')]
             raise error
     for check in (_check_credit_note_reference,_check_bank_statement_match):
@@ -396,10 +397,12 @@ async def _refresh_nonstock_draft(db, doc, v, client, user):
         result = await prepare_document_voucher(doc.id, db, user)
         replacement = (await db.execute(select(Voucher).filter_by(
             id=result['voucher_id'], document_id=doc.id, **scope))).scalar_one()
+        from app.services.source_decisions import equivalent_account
         if (replacement.invoice_subtype != 'accounting_invoice' or replacement.stock_items
                 or replacement.voucher_type != 'Purchase' or replacement.amount != v.amount
                 or replacement.party_name != v.party_name or replacement.bill_ref != v.bill_ref
-                or not any(e.get('is_debit') and e.get('ledger_name') == ledger
+                or not any(e.get('is_debit') and (e.get('ledger_name') == ledger or
+                           (ledger == "Warehouse Rent" and equivalent_account(e.get("ledger_name")) == equivalent_account(ledger)))
                            for e in replacement.ledger_entries or [])):
             raise HTTPException(422, 'Review the proposed non-stock purchase before replacing this draft.')
         await validate_proposal(db, doc, replacement, client)

@@ -13,21 +13,22 @@ import { ChevronDown, ChevronRight, FileText, List } from "lucide-react";
 import { Topbar } from "@/components/layout/topbar";
 import { api, getClients, uploadDocument, type Client } from "@/lib/api";
 import { getAuthUser } from "@/lib/auth";
+import {BatchComparisons,CompareFields,type Comparisons} from "@/components/batch-comparisons";
 import styles from './review.module.css';
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
 type SourceFieldEvidence = {field:string;value?:string;strength?:number;reason?:string;evidence?:{page?:number;text?:string;box?:number[];confidence?:number}|null};
 type IssueCategory="bank_reconciliation"|"inventory_decision"|"tally_setup"|"extraction_evidence"|"accounting_decision"|"supporting_evidence"|"workflow_review";
 type Item = {document_id:string;file_name:string;document_type:string;state:string;fingerprint:string|null;reviewed?:boolean;source_fingerprint:string;source_version?:string;source_checks?:string[];source_fields?:SourceFieldEvidence[];confidence:number|null;
-  prepared_at:string|null;filing_month:string;issues:{message:string;category?:IssueCategory;purchase_documents?:string[]}[];latest_job?:{message?:string;state:string;attempts:number};
+  prepared_at:string|null;filing_month:string;issues:{message:string;category?:IssueCategory;code?:string;fields?:string[];subject?:string;purchase_documents?:string[]}[];latest_job?:{message?:string;state:string;attempts:number};
   voucher:null|{id:string;type:string;status:string;party:string;date:string;amount:string;vat:string;currency:string;
     accounting_context?:{source_currency?:string;source_total?:string;aed_per_unit?:string;terms?:{rate_evidence?:string;tax_treatment?:string;retention_amount?:string;advance_reference?:string;transaction_kind?:string}};reference:string;original_invoice?:string;narration:string;entries:Entry[];stock_items:Record<string,unknown>[];
     delivery_notes:Record<string,unknown>[];receipt_notes:Record<string,unknown>[];verification?:{verified:boolean}}};
 type Queue = {items:Item[];total:number;company:string;has_unprepared?:boolean;counts?:Record<string,number>};
 type BatchEvidence = {file:string;field:string;value?:string|null;confidence?:number|null;page?:number|null;text?:string|null};
-type BatchRelationship = {kind:string;status:string;confidence:number;documents:{id:string;file:string;type:string}[];reasons:string[];evidence:BatchEvidence[];review_id?:string;review_version?:string;review_status?:string;reviewed_by?:string|null};
+type BatchRelationship = {source_locator?:string;kind:string;status:string;confidence:number;documents:{id:string;file:string;type:string}[];reasons:string[];evidence:BatchEvidence[];review_id?:string;review_version?:string;review_status?:string;reviewed_by?:string|null};
 type BatchFinding = {category:IssueCategory;code:string;status:string;message:string;document:{id:string;file:string};related_documents?:{id:string;file:string}[];evidence:BatchEvidence[]};
-type BatchAnalysis = {documents:number;relationships:BatchRelationship[];findings:BatchFinding[];summary:{strong_candidates:number;candidates:number;conflicts:number;missing_support:number}};
+type BatchAnalysis = Comparisons & {documents:number;relationships:BatchRelationship[];findings:BatchFinding[];summary:{strong_candidates:number;candidates:number;conflicts:number;missing_support:number}};
 const reviewable=(row:Item)=>!!row.fingerprint&&["ready_for_review","awaiting_purchase"].includes(row.state);
 const labels:Record<string,string>={ready_for_review:"Ready for review",awaiting_purchase:"Awaiting purchase posting",needs_attention:"Needs attention",
   waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
@@ -169,6 +170,12 @@ export default function AccountingReviewPage(){
   async function recover(id:string){setBusy(true);setError("");try{
     await api.post(`/api/v1/accounting-review/${client}/recover/${id}`,{});setMessage("Recovery queued. The existing posting will be checked before any write.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Recovery failed");}finally{setBusy(false);}}
+  function linkControls(link:BatchRelationship) {
+    return link.review_status==="confirmed"?<small>Confirmed by {link.reviewed_by||"reviewer"}. Sources remain version-bound. <button disabled={busy} onClick={()=>void decideRelationship(link,"reject")}>Revoke link</button></small>:link.review_status==="rejected"?<small>Rejected by reviewer. {link.status!=="conflict"&&<button disabled={busy} onClick={()=>void decideRelationship(link,"confirm")}>Restore link</button>}</small>:<div className="mt-2 flex gap-2">
+              <button style={button} disabled={busy||!link.review_id||link.status==="conflict"} onClick={()=>void decideRelationship(link,"confirm")}>Confirm link</button>
+              <button style={button} disabled={busy||!link.review_id} onClick={()=>void decideRelationship(link,"reject")}>Reject</button>
+            </div>;
+  }
   async function decideRelationship(row:BatchRelationship,action:"confirm"|"reject"){
     if(!row.review_id)return;setBusy(true);setError("");try{
       await api.post(`/api/v1/accounting-review/${client}/batch-analysis/relationships/${row.review_id}`,{action,version:row.review_version});
@@ -242,22 +249,20 @@ export default function AccountingReviewPage(){
         <h2 className={styles.detailTitle}>Batch links and reconciliation</h2>
         <button style={button} disabled={busy} onClick={()=>setAnalysisRequest(n=>n+1)}>Refresh batch evidence</button><p>{batchAnalysis.documents} extracted documents · {batchAnalysis.summary.strong_candidates} strong link candidates · {batchAnalysis.summary.candidates} other candidates · {batchAnalysis.summary.conflicts} conflicts · {batchAnalysis.summary.missing_support} missing invoice links</p>
         <p>These totals use uploaded sources. Confirming a link records your review. Voucher preparation still requires verified originals, and posting requires separate approval.</p>
+        <BatchComparisons data={batchAnalysis} controls={linkControls}/>
         {!!batchAnalysis.relationships.length&&<details><summary>Review document relationship candidates ({batchAnalysis.relationships.length})</summary>
           <ul>{batchAnalysis.relationships.map((link,index)=><li key={index} style={{padding:"10px 0",borderBottom:"1px solid #dbe3ef"}}>
             <strong>{link.documents.map((d,documentIndex)=><span key={d.id}>{documentIndex>0?" ↔ ":""}<Link href={`/documents/${d.id}`} className="underline">{d.file}</Link></span>)}</strong>
             <span> · {link.kind.replaceAll("_"," ")} · {link.review_status} · {link.status} · {link.confidence}/100</span><p>{link.reasons.join("; ")}</p>
-            {link.evidence.filter(e=>e.value||e.text).map((e,i)=><small key={i} style={{display:"block"}}>{e.file} · {e.field.replaceAll("_"," ")} · {e.value??""}{e.page?` · page ${e.page}`:""}{e.text?` · “${e.text.slice(0,240)}”`:""}{e.confidence!=null?` · ${e.confidence}/100`:""}</small>)}
-            {link.review_status==="confirmed"?<small>Confirmed by {link.reviewed_by||"reviewer"}. Sources remain version-bound. <button disabled={busy} onClick={()=>void decideRelationship(link,"reject")}>Revoke link</button></small>:link.review_status==="rejected"?<small>Rejected by reviewer. {link.status!=="conflict"&&<button disabled={busy} onClick={()=>void decideRelationship(link,"confirm")}>Restore link</button>}</small>:<div className="mt-2 flex gap-2">
-              <button style={button} disabled={busy||!link.review_id||link.status==="conflict"} onClick={()=>void decideRelationship(link,"confirm")}>Confirm link</button>
-              <button style={button} disabled={busy||!link.review_id} onClick={()=>void decideRelationship(link,"reject")}>Reject</button>
-            </div>}
+            <CompareFields rows={link.evidence}/>
+            {linkControls(link)}
           </li>)}</ul>
         </details>}
-        {!!batchAnalysis.findings.length&&<details open><summary>Review arithmetic and missing-link findings ({batchAnalysis.findings.length})</summary>
+        {!!batchAnalysis.findings.length&&<details><summary>Review arithmetic and missing-link findings ({batchAnalysis.findings.length})</summary>
           <ul>{batchAnalysis.findings.map((finding,index)=><li key={index} style={{padding:"10px 0",borderBottom:"1px solid #dbe3ef"}}>
             <Link href={`/documents/${finding.document.id}`} className="underline">{finding.document.file}</Link> · {issueLabel[finding.category]} · {finding.status} · {finding.message}
             {finding.related_documents?.map(row=><span key={row.id}> · <Link href={`/documents/${row.id}`} className="underline">{row.file}</Link></span>)}
-            {finding.evidence.map((e,i)=><small key={i} style={{display:"block"}}>{e.file} · {e.field.replaceAll("_"," ")} · {e.value??""}{e.page?` · page ${e.page}`:""}{e.text?` · “${e.text.slice(0,240)}”`:""}{e.confidence!=null?` · ${e.confidence}/100`:""}</small>)}
+            <CompareFields rows={finding.evidence}/>
           </li>)}</ul>
         </details>}
       </section>}
@@ -299,8 +304,16 @@ export default function AccountingReviewPage(){
               <ul id={`review-month-${month}`} role="list" className={styles.documentList} hidden={!expanded}>
                 {expanded&&rows.map(row=>{
                   const evidenceOnly=row.state==="supporting_document"&&!row.voucher;
-                  const issues=row.issues.filter(issue=>!evidenceOnly||issue.message!==evidenceNotice);
-                  const jobMessage=otherIssues(row.latest_job?.message || "");
+                  const seen=new Set<string>();
+                  const distinct=(message:string)=>otherIssues(message).split("; ").filter(text=>{
+                    const key=text.trim().replace(/\s+/g," ");
+                    if (!key||seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                  }).join("; ");
+                  const issues=row.issues.filter(issue=>!evidenceOnly||issue.message!==evidenceNotice)
+                    .map(issue=>({...issue,message:distinct(issue.message)})).filter(issue=>issue.message);
+                  const jobMessage=distinct(row.latest_job?.message || "");
                   const showJobMessage=jobMessage&&!row.issues.some(issue=>otherIssues(issue.message)===jobMessage)&&(!evidenceOnly||jobMessage!==evidenceNotice);
                   return <li key={row.document_id} className={styles.documentRow} data-active={active===row.document_id}>
                     <div className={styles.rowMain}>
@@ -336,7 +349,7 @@ export default function AccountingReviewPage(){
                       </button>
                     </div>
                     {(issues.length>0||showJobMessage)&&<div className={styles.rowNotes}>
-                      {issues.map((issue,index)=>otherIssues(issue.message) && <p key={index}><strong>{issueLabel[issue.category||"workflow_review"]}:</strong> {otherIssues(issue.message)}{" "}
+                      {issues.map((issue,index)=>otherIssues(issue.message) && <p key={index} data-issue-code={issue.code}><strong>{issueLabel[issue.category||"workflow_review"]}</strong> {issue.fields?.length ? " · "+issue.fields.map(f=>f.replaceAll("_"," ")).join(", ")+" · " : " · "}{otherIssues(issue.message)}{" "}
                         {issue.category==="bank_reconciliation" && <Link href="/bank-rec" className="underline">Match statement</Link>}
                         {issue.category==="extraction_evidence" && <Link href={`/documents/${row.document_id}`} className="underline">Check source</Link>}
                         {["inventory_decision","tally_setup"].includes(issue.category||"") && <button onClick={()=>setMasterClient(client)}>Review masters</button>}

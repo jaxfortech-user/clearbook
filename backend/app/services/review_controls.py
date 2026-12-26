@@ -1,0 +1,89 @@
+"""Stable queue issue identities and scoped master dependencies."""
+import re
+from collections import defaultdict
+from fastapi import HTTPException
+
+
+def structured_issues(issues, category):
+    result = {}
+    for raw in issues:
+        message = str(raw.get("message") or "")
+        for part in ([message] if raw.get("code") else message.split("; ")):
+            part = " ".join(part.split())
+            if not part:
+                continue
+            code = raw.get("code")
+            fields = raw.get("fields") or ([raw["field"]] if raw.get("field") else [])
+            scope = raw.get("category") or category(part)
+            subject = raw.get("subject") or raw.get("item") or raw.get("ledger")
+            ledger = re.search(r"""(?i)ledger\s+['"](.+?)['"]\s+(?:is missing|not found|does not exist)""", part)
+            path = re.match(r"^([a-z_]+(?:\.\d+\.\w+)?): ", part)
+            if not code and ledger:
+                code, fields, subject, scope = "ledger_missing", ["ledger_name"], ledger[1], "tally_setup"
+            elif not code and path:
+                fields, code, scope = [path[1]], "verify_field", "extraction_evidence"
+            elif not code and part.casefold() == "missing stock":
+                code, fields, scope = "missing_stock", ["line_items"], "inventory_decision"
+            code = code or scope + "_review"
+            identity = (code, tuple(map(str,fields)), str(subject or part).casefold(),
+                        tuple(raw.get("purchase_documents") or []))
+            result.setdefault(identity, {**raw,"message":part,"category":scope,"code":code,
+                                         "fields":fields, **({"subject":subject} if subject else {})})
+    return list(result.values())
+
+
+def require_dependencies(proposal, items, choices):
+    approved = {c["source"] for c in choices}
+    selected = {i.name for i in items}
+    for row in proposal["items"]:
+        if row["name"] not in selected:
+            continue
+        for place in row.get("warehouses", []):
+            if not place["verified"] and place["name"] not in approved:
+                raise HTTPException(409, f"Match or approve warehouse {place['name']} before selecting {row['name']}.")
+
+
+def affected_documents(proposal, masters, chart):
+    """Missing provenance deliberately falls back to a full scoped refresh."""
+    names = set()
+    for row in (masters or {}).get("rows", []) + (masters or {}).get("items", []) + (chart or {}).get("rows", []):
+        names.add(row["name"])
+    files = set()
+    for row in (masters or {}).get("warehouses", []):
+        files.update(next((w["files"] for w in proposal["warehouses"] if w["source"] == row["source"]), []))
+    unresolved = names.copy()
+    for row in proposal["items"] + proposal["ledgers"] + proposal["parties"]:
+        name = row.get("name") or row.get("data", {}).get("name")
+        if name in names and row.get("sources"):
+            unresolved.discard(name)
+            files.update(row["sources"])
+    if unresolved or not files or not files.issubset(proposal.get("source_files", {}).values()):
+        return None
+    return sorted(pk for pk,file in proposal["source_files"].items() if file in files)
+
+
+def expand_dependencies(docs, selected, snapshot):
+    from app.services.batch_review import NUMBERS, REFS, _key, _doc_data
+    wanted = set(selected)
+    refs = defaultdict(set)
+    for doc in docs:
+        if doc.id not in snapshot:
+            wanted.add(doc.id)
+        data = _doc_data(doc)
+        values = [data.get(f) for f in (*NUMBERS,*REFS,"purchase_order_number","delivery_note_number","receipt_note_number")]
+        values.extend(p.get("reference") for p in data.get("settlement_allocations") or [] if isinstance(p,dict))
+        for value in values:
+            if _key(value):
+                refs[_key(value)].add(doc.id)
+    adjacency = defaultdict(set)
+    for group in refs.values():
+        first = next(iter(group))
+        adjacency[first].update(group)
+        for pk in group:
+            adjacency[pk].add(first)
+    todo = list(wanted)
+    while todo:
+        for pk in adjacency[todo.pop()] - wanted:
+            wanted.add(pk)
+            todo.append(pk)
+    return [doc for doc in docs if doc.id in wanted]
