@@ -1342,6 +1342,9 @@ async def prepare_document_voucher(doc_id, db, user):
             suggestion=await settlement_fx(db,client_row,suggestion,accounting_terms,accounting_context)
         if suggestion.get("needs_review"):
             raise HTTPException(status_code=422, detail=suggestion.get("review_reason", "Needs review"))
+        if not accounting_terms and not vd:
+            from app.services.expense_selection import reuse_standard_account
+            await reuse_standard_account(db, client_row, suggestion, data)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

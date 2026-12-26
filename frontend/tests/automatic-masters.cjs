@@ -39,8 +39,11 @@ async function test() {
       if (path.endsWith("/generate-masters")) json = {
         company: "Example", generation_key: "original", documents: 1, warnings: ["Bank pending"],
         parties: [{ data: party, selected: true, missing: [], sources: ["Invoice"], confidence: 95 }],
-        items: [{ name: "Mailer", unit: "Pack", parent_group: "Packaging", selected: true, confidence: 90 }],
-        ledgers: [{ name: "Cash", selected: true, group: "Cash-in-Hand", action: "Verify" }]
+        items: [{ name: "Mailer", unit: "Pack", parent_group: "Packaging", selected: true, confidence: 90,
+          warehouses: [{name:"East Depot",verified:true}], batches:[{name:"LOT-46",verified:false}] }],
+        ledgers: [{ name: "Cash", selected: true, group: "Cash-in-Hand", action: "Verify" },
+          {name:"Petty Cash", selected:false, group:"Cash-in-Hand", action:"Create",
+           source_count:2, evidence_score:95, review_reasons:["Check the printed cash ledger"]}]
       };
       if (path.endsWith("/generated-import")) {
         const body = req.postDataJSON();
@@ -64,6 +67,9 @@ async function test() {
     assert.deepEqual(previews[0].parties, [party]);
     assert.equal(previews[0].items.length, 1);
     assert.match(previews[0].ledger_csv, /Cash-in-Hand/);
+    assert.doesNotMatch(previews[0].ledger_csv, /Petty Cash/);
+    for (const label of ["2 supporting documents", "Check the printed cash ledger", "East Depot", "LOT-46"])
+      await page.getByText(label, {exact:false}).first().waitFor({state:"attached"});
     await page.getByRole("checkbox", { name: /Mailer/ }).uncheck();
     assert.equal(await approve.count(), 0);
     await approve.waitFor();

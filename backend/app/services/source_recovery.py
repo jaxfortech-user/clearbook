@@ -252,6 +252,11 @@ def recover_source(data, company):
     if result.get("petty_cash_verified"):
         result = {k: v for k, v in result.items() if k != "petty_cash_verified"}
     result = recover_payment(result, company)
+    if result.get("document_type") in ("contra_voucher", "bank_charges_voucher"):
+        from app.services.source_decisions import account_table
+        parsed = account_table(result)
+        if parsed != result:
+            result = _record(result, parsed, "Printed account and amount table")
     if (result.get("document_type") in {"petty_cash", "payment_voucher", "cash_payment_voucher"}
             and re.search(r"(?im)^\s*petty cash payment (?:voucher|advice)\s*$", data.get("source_text") or "")
             and not result.get("petty_cash_verified")):

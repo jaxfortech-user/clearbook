@@ -1,6 +1,64 @@
 """Carry explicitly extracted document-wide stock locations to goods lines."""
 import copy
 import re
+from app.services.source_decisions import usable, amount
+
+
+def printed_locations(source):
+    """Only labelled locations and explicit logistics references, never party address lines."""
+    patterns = (
+        r"^(?:Godown|Warehouse|Stock location)\s*:[ \t]*([^|;\n]{2,80})$",
+        r"^(?:Delivery|GRN|PO)\s+[^|\n]+(?:\|[^|\n]*)*\|[ \t]*([^|.\n]{1,64} (?:warehouse|godown|depot))\.?$",
+        r"^Against purchase order [\w/-]+\. ([^.\n]{1,64} (?:warehouse|godown|depot))\. Goods received\b",
+        r"^([^.\n]{1,64} (?:warehouse|godown|depot))\. Delivery for\b",
+        r"^(?:Dispatched from|Deliver to|Received at) ([^.\n]{1,64} (?:warehouse|godown|depot))\.",
+    )
+    return {s.strip() for pattern in patterns for s in re.findall(pattern, source, re.I | re.M) if s.strip()}
+
+
+def printed_stock(data):
+    """Recover explicit stock fields on a copy, retaining discrepancies for review."""
+    if not usable(data) or data.get("document_type") not in {
+            "receipt_note", "grn", "delivery_note", "purchase_invoice", "sales_invoice",
+            "credit_note", "debit_note", "purchase_order", "supplier_return_note", "customer_return_note"}:
+        return data
+    result = copy.deepcopy(data)
+    source = data["source_text"]
+    locations = printed_locations(source)
+    items = [r for r in result.get("line_items") or [] if isinstance(r, dict)]
+    for row in items:
+        row.pop("batch_evidence", None)
+    if locations:
+        values = {s.casefold() for s in locations}
+        values.update(str(row["godown"]).strip().casefold() for row in [result, *items] if row.get("godown"))
+        if len(values) != 1:
+            result["location_review"] = "Conflicting printed and extracted stock locations. Check the warehouse."
+        else:
+            result["godown"] = sorted(locations)[0]
+            for row in items:
+                if not row.get("godown"):
+                    row["godown"] = result["godown"]
+    lines = [s.strip() for s in source.splitlines() if s.strip()]
+    headers = [i+3 for i in range(len(lines)-2) if lines[i].casefold() == "item"
+               and lines[i+1].casefold() in {"received", "delivered", "qty", "quantity"}
+               and lines[i+2].casefold() in {"batch", "lot"}]
+    if len(headers) == 1:
+        pos = headers[0]
+        for row in items:
+            if pos+2 >= len(lines):
+                break
+            label, qty, batch = lines[pos:pos+3]
+            pos += 3
+            if (label.casefold() != str(row.get("description")).strip().casefold()
+                    or amount(qty) is None or amount(qty) <= 0 or amount(qty) != amount(row.get("quantity"))
+                    or not re.fullmatch(r"[\w][\w.-]{0,63}", batch)):
+                continue
+            if any(r.get("batch") and str(r["batch"]).strip() != batch for r in (row, result)):
+                result["location_review"] = f"Check the printed batch for {label}."
+            else:
+                row["batch"] = batch
+                row["batch_evidence"] = " | ".join((label, qty, batch))
+    return result
 
 
 def _label_key(value):
@@ -72,7 +130,7 @@ def normalize_logistics_locations(data: dict) -> dict:
     result = copy.deepcopy(data)
     kind = str(result.get("document_type") or "").strip().lower().replace(" ", "_")
     if kind not in ("receipt_note", "grn", "delivery_note"):
-        return result
+        return printed_stock(result)
     result.pop("location_review", None)
     if "line_items" in (result.get("corrected_fields") or []):
         return result
@@ -127,4 +185,4 @@ def normalize_logistics_locations(data: dict) -> dict:
         for key in ("godown", "batch"):
             if not str(item.get(key) or "").strip() and isinstance(result.get(key), str) and result[key].strip():
                 item[key] = result[key].strip()
-    return result
+    return printed_stock(result)

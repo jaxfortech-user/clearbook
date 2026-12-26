@@ -19,6 +19,9 @@ from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _
 
 from app.services.line_classification import line_kind, canonical_unit, physical_unit, split_stock_description, printed_batch, stock_label
 from app.services.party_resolution import classify_invoice_direction
+from app.services.source_decisions import equivalent_account, named_cash
+from app.services.master_evidence import add_stock_observations, ledger_proofs, stock_summary, explain
+from app.services.logistics_extraction import normalize_logistics_locations
 
 AUTO_SCORE = 85
 
@@ -130,19 +133,6 @@ def scoped_quality(data, base, fields):
     return score
 
 
-def equivalent_account(name):
-    # Keep the original Tally spelling. Only use aliases for duplicate checks.
-    normalized = re.sub(r"[^\w%]+", " ", key(name)).strip() or key(name)
-    return {
-        "delivery expense": "freight delivery expenses",
-        "freight delivery expenses": "freight delivery expenses",
-        "freight and delivery expenses": "freight delivery expenses",
-        "warehouse rent expense": "warehouse rent",
-        "advertising expenses": "advertising expense",
-        "sales account": "sales", "purchase account": "purchases",
-    }.get(normalized, key(name))
-
-
 def item_code(name):
     """Extract only a visibly delimited alphanumeric SKU from a source label."""
     match = re.match(r"^\s*([A-Z]{1,8}[-_][A-Z0-9]{1,16})(?:\s+|$)", str(name or ""), re.I)
@@ -243,9 +233,12 @@ STARTERS = {
     "Provisions": ["Provision for Doubtful Debts"],
 }
 SIDES = {"our_sales_invoice", "supplier_invoice", "our_credit_note", "supplier_credit_note"}
-BANK_SIDES = {"our_receipt_voucher", "our_payment_voucher", "contra_voucher",
+BANK_SIDES = {"our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher", "contra_voucher",
               "bank_charges_voucher", "bank_interest_received_voucher"}
 JOURNAL_GROUPS = {key(name): group for group, names in STARTERS.items() for name in names}
+JOURNAL_GROUPS.update({"capital account": "Capital Account", "owner's capital": "Capital Account",
+    "depreciation": "Indirect Expenses", "bank fees": "Indirect Expenses",
+    "drawings": "Capital Account"})
 
 
 
@@ -254,6 +247,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     # read-only view never changes a stored declaration or bypasses source holds.
     normalized = []
     for doc in documents:
+        if (getattr(doc, "client_id", client.id) != client.id or
+                getattr(doc, "tenant_id", None) not in (None, getattr(client, "tenant_id", None))):
+            continue
         data = doc.extracted_data
         if isinstance(data, dict) and data.get("document_type") in (
                 "sales_invoice", "purchase_invoice", "tax_invoice", "credit_note"):
@@ -265,6 +261,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         normalized.append(doc)
     documents = normalized
     ledgers, people, stock, warnings = {}, {}, {}, []
+    observations, ledger_evidence = defaultdict(list), defaultdict(list)
+    unverified_journals = set()
+    inferred_assets = set()
     blocked = set()
     unverified_batches = set()
     verified_batches = set()
@@ -278,6 +277,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 equivalent_account(r["name"]) == equivalent_account(name) for r in ledgers.values()):
             return
         if k in ledgers:
+            if source != "Starter suggestion" and source not in ledgers[k]["sources"]:
+                ledgers[k]["sources"].append(source)
             if ledgers[k]["group"] != group:
                 warnings.append(f"{name} has inconsistent groups. Check Ledger Master and Tally.")
                 ledgers[k].update(selected=False, action="Conflict", note="Inconsistent ledger groups")
@@ -291,7 +292,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             return
         row = dict(name=name, group=group, rate=rate[1] if rate else None)
         action, note = chart.compare(row, nodes, saved)
-        ledgers[k] = dict(**row, action=action, note=note, source=source,
+        ledgers[k] = dict(**row, action=action, note=note, source=source, sources=[source],
                           confidence=score, selected=selected and score >= AUTO_SCORE and action != "Conflict"
                           and group not in chart.PARTIES)
 
@@ -404,7 +405,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if not isinstance(data, dict):
             continue
         from app.services.document_classification import classify_source_heading
-        data = classify_source_heading(data)
+        data = normalize_logistics_locations(classify_source_heading(data))
         inferred_side = data.get("verified_declared_side") or {
             "receipt": "our_receipt_voucher", "payment_voucher": "our_payment_voucher",
             "contra_voucher": "contra_voucher", "journal_voucher": "journal_voucher",
@@ -426,6 +427,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             warnings.append(f"{doc.file_name} - Check multiple invoices before generating masters.")
             continue
         score = quality(doc)
+        add_stock_observations(observations, doc, data, score)
+        for account, evidence in ledger_proofs(doc, data, score):
+            ledger_evidence[account].append(evidence)
         if checks.get("issues"):
             warnings.append(f"{doc.file_name} - Review source field checks before approving masters.")
         if score < AUTO_SCORE:
@@ -437,14 +441,20 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             continue
         statement = doc.document_type == "bank_statement" or data.get("document_type") == "bank_statement"
         if statement or doc.declared_side in BANK_SIDES:
+            if data.get("account_review") or data.get("statement_review"):
+                warnings.append(f"{doc.file_name} · Check the account and amount against the source.")
+                continue
             bank = str(data.get("bank_account") or "").strip()
+            cash = str(data.get("cash_account") or "").strip()
+            if data.get("document_type") == "contra_voucher" and named_cash(cash) and data.get("account_evidence"):
+                ledger(cash, "Cash-in-Hand", doc.file_name, False, score)
             if statement and data.get("bank_name") and data.get("account_number"):
                 bank = f"{data['bank_name']} - {data['account_number']}"
-            if not statement and re.fullmatch(r"petty cash(?: [\w -]+)?", bank, re.I):
-                ledger(bank, "Cash-in-Hand", doc.file_name, False)
+            if not statement and named_cash(bank):
+                ledger(bank, "Cash-in-Hand", doc.file_name, False, score)
             elif bank and key(bank) not in {"cash", "bank", "bank account"}:
                 if re.search(r"\bbank\b", bank, re.I) or key(bank) in nodes:
-                    ledger(bank, "Bank Accounts", doc.file_name, False)
+                    ledger(bank, "Bank Accounts", doc.file_name, False, score)
                 else:
                     warnings.append(f"{doc.file_name} · Confirm the bank ledger for {bank}.")
             if statement and bank and data.get("bank_name") and data.get("account_number") and re.search(r"\bbank\b", bank, re.I):
@@ -459,8 +469,15 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                     continue
                 name = str(line.get("ledger_name") or "").strip()
                 group = JOURNAL_GROUPS.get(key(name))
+                if not group and named_cash(name):
+                    group = "Cash-in-Hand"
+                if not group and re.search(r"\bbank\b", name, re.I) and key(name) not in ("bank", "bank account"):
+                    group = "Bank Accounts"
                 if group:
-                    ledger(name, group, doc.file_name, score=score)
+                    if not any(e["document_id"] == doc.id and e["field"] == "journal_entries"
+                               for e in ledger_evidence[key(name)]):
+                        unverified_journals.add(key(name))
+                    ledger(name, group, doc.file_name, group not in ("Cash-in-Hand", "Bank Accounts"), score)
                 elif name and key(name) not in ledgers:
                     warnings.append(f"{doc.file_name} · Confirm the ledger group for {name}.")
         if doc.declared_side not in SIDES:
@@ -509,6 +526,12 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                              sources=[doc.file_name], confidence=party_score,
                              document_id=doc.id, source_hash=result["source_hash"])
         supplier = draft["kind"] == "supplier"
+        if doc.declared_side in ("our_credit_note", "supplier_credit_note"):
+            label, parent = (("Purchase Return", "Purchase Accounts") if supplier
+                             else ("Sales Return", "Sales Accounts"))
+            if not any(equivalent_account(r["name"]) == equivalent_account(label)
+                       and r["group"] == parent and r["source"] == "Tally" for r in ledgers.values()):
+                ledger(label, parent, doc.file_name, False, score)
         if str(data.get("vat_rate")) in {"5", "5.0", "5.00"}:
             tax_score = scoped_quality(data, score, ("vat_rate", "vat_amount", "total_amount", "subtotal"))
             confirmed = bool(re.fullmatch(r"[0-9]{15}", client.trn or "") and
@@ -520,9 +543,10 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         goods_score = min((scoped_quality(data, score, tuple(
             f"line_items.{i}.{field}" for field in ("description", "quantity", "unit_price")
         )) for i, line in enumerate(lines) if line_kind(line) == "stock"), default=score)
-        if goods and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
+        if goods and doc.declared_side in ("our_sales_invoice", "supplier_invoice") and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
             group = "Purchase Accounts" if supplier else "Sales Accounts"
-            if not any(r["group"] == group and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
+            if not any(r["group"] == group and equivalent_account(r["name"]) not in ("sales return", "purchase return")
+                       and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
                 ledger(STARTERS[group][0], group, doc.file_name, score=goods_score)
         if not goods and draft["kind"] == "supplier":
             category = service_category(data)
@@ -535,7 +559,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             ))
             account = nonstock_account(line) if supplier else None
             if account:
-                ledger(*account, doc.file_name, score=line_score)
+                if line_kind(line) == "asset":
+                    inferred_assets.add(key(account[0]))
+                ledger(*account, doc.file_name, line_kind(line) != "asset", line_score)
             elif line_kind(line) == "service":
                 if supplier:
                     category = service_category({"invoice_subtype": "accounting_invoice", "line_items": [line]})
@@ -673,13 +699,15 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if live:
             evidence.append(dict(file="Connected Tally", field="company_guid", value=catalog["company_guid"],
                                  text=label, confidence=100))
-        for source in row.get("sources") or [row.get("source")]:
+        for source in dict.fromkeys(row.get("sources") or [row.get("source")]):
             for doc in sources.get(source, []):
                 data = doc.extracted_data
                 evidence.extend(field_evidence(doc, data, fields(data) if callable(fields) else fields))
             if len(sources.get(source, [])) > 1 and not live:
                 row["selected"] = False
                 warnings.append(f"{source} - Multiple files share this name. Verify the source for {label}.")
+        if "group" in row:
+            evidence.extend(ledger_evidence.get(key(row["name"]), []))
         row["evidence"] = evidence
         matched = defaultdict(set)
         for e in evidence:
@@ -694,6 +722,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
     for person in people.values():
         prefix = "vendor" if person["data"]["kind"] == "supplier" else "buyer"
         attach(person, [prefix + "_name", prefix + "_trn"], person["data"]["name"], person.get("existing"), [prefix+"_name", prefix+"_trn"])
+        explain(person)
     for row in stock.values():
         def relevant(data):
             return [f"line_items.{i}.{field}" for i,line in enumerate(data.get("line_items") or [])
@@ -702,6 +731,12 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                             item_code(line.get("item_code") or line.get("sku"))) == item_code(row["name"]))
                     for field in ("description","quantity","unit","per","sku","item_code")]
         attach(row, relevant, f"{row['name']} / {row['unit']} / {row['parent_group']}", row["existing"], ["description","quantity","unit"])
+        reasons = stock_summary(row, observations, catalog)
+        if row["parent_group"] == "Primary" and not row["existing"]:
+            reasons.append(row["reason"])
+        if key(row["name"]) in unverified_batches:
+            reasons.append("Confirm the lot identifier against the source row")
+        explain(row, reasons)
     for row in ledgers.values():
         group = row["group"]
         live = row["source"] == "Tally" and row["action"] == "Verify"
@@ -710,14 +745,38 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             if row["name"]:
                 warnings.append(f"{row['name']} - Verify the account and company settings before selection.")
         def ledger_fields(data):
-            if group == "Bank Accounts":
-                return ["bank_account","bank_name","bank_ledger","account_number","payment_account"]
+            if group in ("Bank Accounts", "Cash-in-Hand"):
+                return [field for field in ("cash_account","bank_account","bank_name","bank_ledger","account_number","payment_account")
+                        if key(data.get(field)) and key(data[field]) in key(row["name"])]
+            if data.get("document_type") == "journal_voucher":
+                return [f"journal_entries.{i}.{field}" for i,line in enumerate(data.get("journal_entries") or [])
+                        if isinstance(line,dict) and key(line.get("ledger_name")) == key(row["name"])
+                        for field in ("ledger_name", "debit", "credit")]
             if group == "Duties & Taxes":
                 return ["vat_amount","vat_rate","buyer_trn","vendor_trn"]
             return ["account_name","ledger_name","expense_account",
                     *(f"line_items.{i}.description" for i in range(len(data.get("line_items") or []))),
                     *(f"journal_entries.{i}.ledger_name" for i in range(len(data.get("journal_entries") or [])))]
         attach(row, ledger_fields, f"{row['name']} / {group}", live)
+        reasons = []
+        if key(row["name"]) in stock:
+            reasons.append("A stock item has the same name. Confirm the intended use")
+        if not live and key(row["name"]) in inferred_assets:
+            row["selected"] = False
+            reasons.append("Confirm the asset classification and ledger before creation")
+        if not live and key(row["name"]) in unverified_journals:
+            row["selected"] = False
+            reasons.append("Check the printed journal lines, currency and debit and credit totals")
+        if not live and group == "Cash-in-Hand":
+            row["selected"] = False
+            if row["action"] == "Create" and not ledger_evidence.get(key(row["name"])):
+                row.update(action="Conflict", note="Verify the printed cash ledger name before creating it.")
+        if not live and equivalent_account(row["name"]) in ("sales return", "purchase return"):
+            row["selected"] = False
+            reasons.append("Confirm how this company records returns")
+        if len(equivalents.get(equivalent_account(row["name"]), [])) > 1:
+            reasons.append("Review equivalent account names and select only one")
+        explain(row, reasons)
 
     return dict(company=client.tally_company, company_guid=catalog["company_guid"], client_id=client.id,
                 ledgers=list(ledgers.values()), parties=list(people.values()), items=list(stock.values()),
@@ -730,7 +789,8 @@ async def generate(db, client, user, *, discovery=False):
         chart.check_identity(client, guid)
     else:
         chart.guard(client, user, guid)
-    catalog = await TallyGateway(client, client.tally_company, date.today(), date.today()).inventory_masters()
+    gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
+    catalog = await gateway.inventory_masters()
     if catalog.get("company_guid") != guid or catalog.get("company") != client.tally_company or catalog.get("master_warnings"):
         raise HTTPException(409, "Refresh the connected company and resolve inventory warnings first.")
     nodes = await chart.live(client, guid)
@@ -750,5 +810,17 @@ async def generate(db, client, user, *, discovery=False):
     saved = await chart.local(db, client, lock=not discovery)
     proposal = propose(client, catalog, nodes, saved, parties, documents,
                        [b.bank_account for b in banks], await requirements(db, client, catalog))
+    # Do not export the company's entire voucher history on every setup preview.
+    # Unknown lots still need transaction-level verification at allocation.
+    names = {row["name"] for row in proposal["items"]
+             if row["existing"] and row["batchwise"] and row.get("batches")}
+    if names:
+        opening = await gateway.batch_masters(names, openings_only=True)
+        for row in proposal["items"]:
+            if row["name"] in names:
+                known = {key(s) for s in opening.get(row["name"], [])}
+                for batch in row["batches"]:
+                    if key(batch["name"]) in known:
+                        batch["verified"] = True
     proposal["source_versions"] = {d.id: d.updated_at.isoformat() for d in documents}
     return {**proposal, "generation_key": chart.fingerprint(proposal)}, catalog, nodes, saved

@@ -395,7 +395,7 @@ class TallyGateway:
                 "units": units, "unit_precision": unit_precision, "master_warnings": master_warnings, "batches": batches,
                 "synced_at": utcnow().isoformat()}
 
-    async def batch_masters(self, stock_names):
+    async def batch_masters(self, stock_names, *, openings_only=False):
         names = set(stock_names)
         result = {name: set() for name in names}
         requested_names = {inventory_key(name): name for name in names}
@@ -415,7 +415,7 @@ class TallyGateway:
                             result[target_name].add(value)
             except LinkedPostingError:
                 pass
-        if names:
+        if names and not openings_only:
             # Batch names also originate in receipt transactions, not just openings.
             vouchers = await self._vouchers(date(1900,1,1), self.last,
                 "Date,IsCancelled,IsOptional,AllInventoryEntries.*,LedgerEntries.*")

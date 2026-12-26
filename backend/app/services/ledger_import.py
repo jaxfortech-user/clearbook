@@ -119,14 +119,20 @@ async def local(db, client, *, lock=True):
 
 
 def compare(row, nodes, saved):
+    from app.services.source_decisions import equivalent_account, named_cash
     name, group = row["name"], row["group"]
     key = inventory_key(name)
     node, record = nodes.get(key), saved.get(key)
     if record and (record.tally_name != name or record.group != group):
         return "Conflict", f"Ledger Master has {record.tally_name} under {record.group}"
     if node is None:
-        if group in PARTIES or group == "Cash-in-Hand":
-            return "Conflict", "Verify Cash or complete the separate party import first"
+        if group in PARTIES:
+            return "Conflict", "Complete the separate party import first"
+        if group == "Cash-in-Hand" and not named_cash(name):
+            return "Conflict", "Verify Cash in Tally or specify a separate named cash ledger."
+        alias = equivalent_account(name)
+        if any(k != key and equivalent_account(k) == alias for k in nodes.keys() | saved.keys()):
+            return "Conflict", "An equivalent ledger already exists. Review the company chart."
         return "Create", "Zero opening"
     if (node.get("NAME") or txt(node, "NAME")) != name or txt(node, "PARENT") != group:
         return "Conflict", f"Check Tally spelling and group ({txt(node, 'PARENT')})"
@@ -148,9 +154,14 @@ def compare(row, nodes, saved):
 
 
 def plan(client, guid, rows, nodes, saved):
+    from app.services.source_decisions import equivalent_account
+    from collections import Counter
+    counts = Counter(equivalent_account(r["name"]) for r in rows)
     details = []
     for row in rows:
         action, note = compare(row, nodes, saved)
+        if action == "Create" and counts[equivalent_account(row["name"])] > 1:
+            action, note = "Conflict", "Select only one equivalent ledger."
         details.append({**row, "action": action, "note": note})
     return dict(kind="ledger_import", client_id=client.id, company=client.tally_company,
                 company_guid=guid, rows=details)

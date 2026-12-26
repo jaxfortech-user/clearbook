@@ -83,9 +83,15 @@ async def create_reviewed_ledgers(db, client, voucher, items, company_guid, acto
             return result
 
         current = await catalog()
+        from app.services.source_decisions import equivalent_account
+        aliases = set()
         # Validate every existing target before creating any missing master.
         for item in items:
             node = current.get(inventory_key(item['name']))
+            alias = equivalent_account(item["name"])
+            if alias in aliases or (node is None and any(equivalent_account(k) == alias for k in current)):
+                raise HTTPException(409, "Review equivalent accounts before creating another ledger.")
+            aliases.add(alias)
             if node is not None and inventory_key(txt(node, 'PARENT')) != inventory_key(item['group']):
                 raise HTTPException(409, 'An existing Tally ledger has a different group; review it before continuing')
         await audit_log(db, 'voucher', voucher.id, 'ledger_setup_approved', client_id=client.id,

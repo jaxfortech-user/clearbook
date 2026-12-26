@@ -8,6 +8,7 @@ import copy
 def classify_source_heading(data):
     """Recover only explicit document headings from independent source text."""
     result = copy.deepcopy(data)
+    from app.services.source_decisions import account_table
     source = str(result.get('source_text') or result.get('source_title') or '')[:5000]
     # A bank can issue a tax invoice for a fee already deducted. Require both
     # an explicit fee heading and a named debited account before treating it
@@ -19,10 +20,13 @@ def classify_source_heading(data):
         if account and account.casefold() not in {'account', 'bank account', 'the account'}:
             result['source_classification_original_type'] = result.get('document_type')
             result['document_type'] = 'bank_charges_voucher'
+            if result.get("bank_account") and str(result["bank_account"]).strip().casefold() != account.casefold():
+                result["account_review"] = "Check the extracted bank against the printed account deduction."
+                return result
             result['bank_account'] = account
             result['source_classification_reason'] = 'Explicit bank fee invoice and named account deduction'
             result.pop('verified_declared_side', None)
-            return result
+            return account_table(result)
     rules = ((r'BANK CHARGES (?:ADVICE|VOUCHER)', 'bank_charges_voucher'),
              (r'BANK INTEREST (?:ADVICE|VOUCHER)', 'bank_interest_received_voucher'),
              (r'PRO[ -]?FORMA (?:TAX )?INVOICE|(?:SALES )?QUOTATION|ESTIMATE', 'supporting_file'))
@@ -33,7 +37,7 @@ def classify_source_heading(data):
         result['document_type'] = kind
         result['source_classification_reason'] = 'Explicit heading in independent source text'
         result.pop('verified_declared_side', None)
-    return result
+    return account_table(result)
 
 
 _SUPPORTING_FILENAME_RULES = (

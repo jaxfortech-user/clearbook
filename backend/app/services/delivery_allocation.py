@@ -230,6 +230,10 @@ async def allocate_delivery_notes(db, invoice_doc, invoice_data, stock_items, pu
                 return [], False, f"A delivered quantity on {note['delivery_note_no']} is missing or invalid. Review its extraction."
             prior = existing_allocations.get((number_key, index), {})
             godown = item.get("godown") or data.get("godown") or prior.get("godown")
+            invoice_location = stock_items[index].get("godown")
+            if godown and invoice_location and str(godown).strip().casefold() != str(invoice_location).strip().casefold():
+                return [], False, f"Check the warehouse on {note['delivery_note_no']} against the invoice."
+            godown = godown or invoice_location
             batch = item.get("batch") or data.get("batch") or prior.get("batch")
             invoice_batch = stock_items[index].get("batch")
             if invoice_batch and batch and str(invoice_batch).strip().casefold() != str(batch).strip().casefold():

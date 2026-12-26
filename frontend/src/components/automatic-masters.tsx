@@ -14,20 +14,29 @@ function SourceProof({rows}:{rows?:Proof[]}) {
       {e.confidence!=null && " · "+e.confidence+"/100"} {e.text && <q>{e.text}</q>}</p>)}
   </details>;
 }
-type Party = { evidence?:Proof[];
+type Decision = { selected?:boolean; review_reasons?:string[]; source_count?:number; evidence_score?:number|null };
+function DecisionSummary({row}:{row:Decision}) {
+  return <div className="ml-6 text-xs">
+    {!!row.source_count && <p className="text-slate-600">{row.source_count} supporting document{row.source_count===1?"":"s"}
+      {row.evidence_score!=null && " · Average best field evidence "+row.evidence_score+"/100"}</p>}
+    {!row.selected && row.review_reasons?.map(reason=><p key={reason} className="mt-1 text-amber-800">{reason}</p>)}
+  </div>;
+}
+type Party = Decision & { evidence?:Proof[];
   invoices?: { id: string; file: string }[];
   confidence: number; sources: string[]; missing: string[];
   data: { name: string; kind: string; address: string; city: string; country: string; trn?: string | null;
     phone?: string | null; email?: string | null; credit_days: number; maintain_billwise: boolean };
   source: string; saved: boolean; existing: boolean; conflict: boolean; selected?: boolean;
 };
-type Item = { evidence?:Proof[];
+type Item = Decision & { evidence?:Proof[];
+  warehouses?:{name:string;verified:boolean}[]; batches?:{name:string;verified:boolean}[];
   confidence: number; reason: string; sources?: string[];
   name: string; unit: string; decimal_places: number; parent_group: string; batchwise: boolean;
   source: string; existing: boolean; selected?: boolean;
   match_candidates?: {name:string;unit:string;confidence:number;reasons:string[];compatible:boolean}[];
 };
-type Ledger = { evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
+type Ledger = Decision & { evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
 type Work = { id: string; state: string; message?: string; updated: string };
 type Status = { master_discovery?: Work; master_setup?: Work };
 type Preview = {
@@ -188,7 +197,7 @@ export function AutomaticMasters(props: Props) {
             <label><input type="checkbox" checked={!!p.selected} disabled={p.conflict}
               onChange={e => change({ selected: e.target.checked })} />
               {p.data.name} · {p.data.kind} · {p.conflict ? "Conflict" : p.existing ? "In Tally" : "New"} · {p.confidence}/100 · {p.data.trn || "No TRN"}</label>
-            <SourceProof rows={p.evidence}/>
+            <DecisionSummary row={p}/><SourceProof rows={p.evidence}/>
             <div className="ml-6 text-xs">{p.sources.join(", ") || p.source}{p.missing.length > 0 && " · Check " + p.missing.join(", ")}</div>
             {!p.saved && p.invoices?.map(invoice => <details key={invoice.id} className="ml-6 my-2 text-sm">
               <summary>Correct identity on {invoice.file}</summary>
@@ -233,6 +242,11 @@ export function AutomaticMasters(props: Props) {
             <label><input type="checkbox" checked={!!item.selected} disabled={item.existing && item.decimal_places == null}
               onChange={e => change({ selected: e.target.checked })} />
               {item.name} · {item.unit} · {item.parent_group} · {item.confidence}/100 · {item.reason}</label>
+            <DecisionSummary row={item}/>
+            <div className="ml-6 text-sm">
+              {item.warehouses?.map(w=><p key={w.name}>Warehouse · {w.name} · {w.verified?"Found in Tally":"Verify in Tally Setup"}</p>)}
+              {item.batches?.map(b=><p key={b.name}>Batch · {b.name} · {b.verified?"Found for this item in Tally":"Check at allocation"}</p>)}
+            </div>
             <SourceProof rows={item.evidence}/>
             <div className="ml-6 text-xs">{item.sources?.join(", ") || item.source}</div>
             {!!item.match_candidates?.length&&<div className="ml-6 my-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm">
@@ -279,7 +293,11 @@ export function AutomaticMasters(props: Props) {
               <input aria-label={"Edit " + (r.name || "bank ledger")}
                 placeholder={r.group === "Bank Accounts" ? "Bank name and account reference" : "Tally ledger name"} value={r.name}
                 onChange={e => change({ name: e.target.value, selected: !!e.target.value.trim() })} /></details>}</td>
-              <td>{r.group}</td><td>{r.source} · {r.confidence}/100<SourceProof rows={r.evidence}/>{["Bank Accounts","Duties & Taxes"].includes(r.group)&&<p className="text-amber-800">High-impact choice: verify this exact account and source evidence before selection.</p>}</td><td>{r.action}{r.action === "Conflict" && <p className="text-amber-800">{r.note}</p>}</td></tr>;
+              <td>{r.group}</td><td>{r.source} · {r.confidence}/100
+                <DecisionSummary row={r}/><SourceProof rows={r.evidence}/>
+                {(["Bank Accounts","Duties & Taxes"].includes(r.group) || (r.group==="Cash-in-Hand" && r.action==="Create")) &&
+                  <p className="text-amber-800">Verify this account and the company settings before approval.</p>}
+              </td><td>{r.action}{r.action === "Conflict" && !r.review_reasons?.includes(r.note) && <p className="text-amber-800">{r.note}</p>}</td></tr>;
           })}</tbody>
         </table></div>
       </fieldset>

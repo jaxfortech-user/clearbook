@@ -33,6 +33,16 @@ def nonstock_account(line):
     if not isinstance(line, dict) or line.get("batch"):
         return None
     if line_kind(line) == "asset":
+        label = inventory_key(line.get("description"))
+        for pattern, name in (
+            (r"\b(?:workshop bench|workshop equipment|workshop machinery)\b", "Workshop Equipment"),
+            (r"\b(?:laptop|desktop computer|computer equipment)\b", "Computer Equipment"),
+            (r"\b(?:office furniture|office desk|office chair)\b", "Office Furniture"),
+            (r"\b(?:office equipment|photocopier)\b", "Office Equipment"),
+            (r"\b(?:motor vehicle|company car|delivery van)\b", "Motor Vehicles"),
+        ):
+            if re.search(pattern, label):
+                return (name, "Fixed Assets")
         return ("Equipment", "Fixed Assets")
     units = {inventory_key(line.get(field)) for field in ("unit", "per")} - {""}
     if not units and inventory_key(line.get("description")) in {"warehouse rent", "advertising expense"}:
@@ -40,6 +50,50 @@ def nonstock_account(line):
     if not units or not units <= SERVICE_UNITS:
         return None
     return NONSTOCK_ACCOUNTS.get(inventory_key(line.get("description")))
+
+async def reuse_standard_account(db, client, suggestion, data):
+    """Resolve generated defaults only, using a company chart verified against live Tally."""
+    from app.services import ledger_import
+    from app.services.source_decisions import equivalent_account
+    spec = {
+        "Sales": ("Sales Account", "Sales Accounts", False),
+        "Purchase": ("Purchase Account", "Purchase Accounts", True),
+        "Credit Note": ("Sales Return", "Sales Accounts", True),
+        "Debit Note": ("Purchase Return", "Purchase Accounts", False),
+        "Payment": ("Bank Charges", "Indirect Expenses", True),
+    }.get(suggestion.get("voucher_type"))
+    guid = (getattr(client, "tally_setup", None) or {}).get("company_guid")
+    if not spec or not guid or data.get("default_expense_ledger") or any(
+            isinstance(line, dict) and line.get("ledger_name") for line in data.get("line_items") or []):
+        return
+    default, group, debit = spec
+    if default == "Bank Charges" and data.get("document_type") != "bank_charges_voucher":
+        return
+    entries = [row for row in suggestion.get("entries", []) if row.get("ledger_name") == default
+               and row.get("is_debit") is debit and not row.get("bill_ref")]
+    if not entries or inventory_key(default) in {inventory_key(data.get(k)) for k in ("vendor_name", "buyer_name")}:
+        return
+    alias = equivalent_account(default)
+    saved = await ledger_import.local(db, client, lock=False)
+    options = [k for k in saved if equivalent_account(k) == alias]
+    if not options or options == [inventory_key(default)]:
+        return
+    live = await ledger_import.live(client, guid)
+    matches = [k for k in live if equivalent_account(k) == alias]
+    if len(options) != 1 or options != matches:
+        raise HTTPException(409, f"Review equivalent ledgers for {default} in company setup.")
+    node = live[matches[0]]
+    name = node.get("NAME") or txt(node, "NAME")
+    if (txt(node, "PARENT") != group or saved[matches[0]].group != group
+            or saved[matches[0]].tally_name != name or
+            any(inventory_key(r.get("ledger_name")) == matches[0] for r in suggestion["entries"])):
+        raise HTTPException(409, f"Check the company ledger name and group for {default}.")
+    for row in entries:
+        row["ledger_name"] = name
+    for row in suggestion.get("stock_items") or []:
+        if (row.get("ledger_name") or row.get("ledger") or default) == default:
+            row["ledger_name"] = name
+
 
 def expense_groups_compatible(name, saved_group, live_group):
     """An existing company's expense classification wins over setup defaults."""
@@ -136,7 +190,7 @@ async def select_service_expense(db, client, data):
                   for node in nodes]
     # A no-unit service description that exactly names an existing account
     # must not bypass duplicate names or the existing account's group.
-    if not description and len(lines) == 1 and not lines[0].get("unit") and not lines[0].get("per"):
+    if not description and not (exact and exact[1] == "Fixed Assets") and len(lines) == 1 and not lines[0].get("unit") and not lines[0].get("per"):
         exact_name = inventory_key(lines[0].get("description"))
         named = [(name, group) for name, group in candidates if inventory_key(name) == exact_name]
         if named:

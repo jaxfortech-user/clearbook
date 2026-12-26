@@ -310,7 +310,8 @@ def finish_extraction(result):
     result = ExtractedDocument.model_validate(result).model_dump(exclude_unset=True)
     for field in ("intelligence", "corrected_fields", "verified_declared_side", "source_text", "source_text_method",
                   '_reviewed_tax','_reviewed_allocations','accounting_review','accounting_context',
-                  'source_recovery','statement_review','petty_cash_verified'):
+                  'source_recovery','statement_review','petty_cash_verified',
+                  'account_evidence','account_review','transfer_direction','cash_account'):
         result.pop(field, None)
     result = _normalize_gross_invoice_lines(result)
     problems = _trn_problems(result)
@@ -530,12 +531,18 @@ def suggest_voucher_entries(extracted_data: dict, own_company: str | None = None
     from app.services.bookkeeping_policy import review_reason, invoice_amounts, settlement_reference, source_amounts
     from app.services.document_classification import classify_source_heading
     extracted_data = classify_source_heading(extracted_data)
+    from app.services.logistics_extraction import printed_stock
+    extracted_data = printed_stock(extracted_data)
     extracted_data = settlement_reference(extracted_data)
     extracted_data = source_amounts(extracted_data)
     def review(reason):
         return {'needs_review': True, 'review_reason': reason, 'voucher_type': None,
                 'entries': [], 'stock_items': [], 'total_amount': extracted_data.get('total_amount') or 0}
     issue = review_reason(extracted_data)
+    if extracted_data.get("account_review"):
+        return review(extracted_data["account_review"])
+    if extracted_data.get("location_review"):
+        return review(extracted_data["location_review"])
     if issue:
         return review(issue)
     try:
@@ -698,14 +705,17 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
         from_cash = re.search(r"\bfrom\s+cash\s+to\s+(.+?)(?:[.,;\n]|$)", _src, re.I)
         to_cash = re.search(r"\bfrom\s+(.+?)\s+to\s+cash\b", _src, re.I)
         match = from_cash or to_cash
-        if match:
+        if match and not extracted_data.get("account_evidence"):
             # The source spelling is authoritative (including account suffixes
             # that OCR may omit from the structured bank_account field).
             _ba = match.group(1).strip().rstrip(" .,")
         bank_account = _ba
     else:
-        petty = re.fullmatch(r"petty cash(?: [\w -]+)?", _ba, re.I)
-        bank_account = "Cash" if _is_cash and not petty else _ba
+        from app.services.source_decisions import named_cash
+        if doc_type == "bank_charges_voucher" and _is_cash:
+            return {"needs_review": True, "review_reason": "Check the cash payment method against the bank charge.",
+                    "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
+        bank_account = "Cash" if _is_cash and not named_cash(_ba) else _ba
         if doc_type in {"petty_cash", "payment_voucher"} and extracted_data.get("settlement_reference_review"):
             return {"needs_review": True, "review_reason": extracted_data["settlement_reference_review"],
                     "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
@@ -815,6 +825,11 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
             re.search(r"\bfrom\s+cash\s+to\s+.+", _src, re.I))
         is_withdrawal = any(w in f"{notes_lower} {source_lower}" for w in ("withdrawal", "withdrawn", "cash withdrawal")) or bool(
             re.search(r"\bfrom\s+.+?\s+to\s+cash\b", _src, re.I))
+        cash = "Cash"
+        if extracted_data.get("account_evidence"):
+            cash = extracted_data["cash_account"]
+            is_deposit = extracted_data["transfer_direction"] == "deposit"
+            is_withdrawal = not is_deposit
         if is_deposit == is_withdrawal:
             return {"needs_review": True,
                     "review_reason": "Could not determine whether cash was deposited to or withdrawn from the bank. Confirm the transfer direction before creating the contra voucher.",
@@ -822,9 +837,9 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
         entries = (
             [
                 {"ledger_name": bank_account, "is_debit": True, "amount": round(total, 2), "notes": "Cash deposited"},
-                {"ledger_name": "Cash", "is_debit": False, "amount": round(total, 2), "notes": "Cash deposited to bank"},
+                {"ledger_name": cash, "is_debit": False, "amount": round(total, 2), "notes": "Cash deposited to bank"},
             ] if is_deposit else [
-                {"ledger_name": "Cash", "is_debit": True, "amount": round(total, 2), "notes": "Cash withdrawn"},
+                {"ledger_name": cash, "is_debit": True, "amount": round(total, 2), "notes": "Cash withdrawn"},
                 {"ledger_name": bank_account, "is_debit": False, "amount": round(total, 2), "notes": "Bank withdrawal"},
             ]
         )
