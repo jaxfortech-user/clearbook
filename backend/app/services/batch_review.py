@@ -168,12 +168,11 @@ def _total(d):
     return value
 
 
-def _party(doc):
-    d = _doc_data(doc)
+def _party_prefix(doc):
     # Select the counterparty from the document's direction. A customer return
     # is issued by the customer, while a supplier return is issued by us.
     t = _type(doc)
-    prefix = {
+    return {
         "sales_invoice": "buyer", "tax_invoice": "buyer", "invoice": "buyer",
         # In our receipt vouchers the extractor labels the external customer
         # as vendor_name because the voucher is laid out as issuer/recipient.
@@ -185,9 +184,35 @@ def _party(doc):
         "grn": "vendor", "goods_received_note": "vendor", "receipt_note": "vendor",
         "delivery_note": "buyer",
     }.get(t, "vendor")
+
+
+def _party(doc):
+    d = _doc_data(doc)
     if d.get("party_name"):
         return _key(d["party_name"]), _key(d.get("party_trn"))
-    return (_key(d.get("party_name") or d.get(prefix + "_name")), _key(d.get(prefix + "_trn")))
+    prefix = _party_prefix(doc)
+    return _key(d.get(prefix + "_name")), _key(d.get(prefix + "_trn"))
+
+
+def _party_trn_reliable(doc):
+    d = _doc_data(doc)
+    field = "party_trn" if d.get("party_name") else _party_prefix(doc) + "_trn"
+    trn = _key(d.get(field))
+    if len(trn) != 15:
+        return False
+    if any(isinstance(flag, dict) and flag.get("field") == field for flag in d.get("trn_review") or []):
+        return False
+    intelligence = d.get("intelligence") if isinstance(d.get("intelligence"), dict) else {}
+    checks = intelligence.get("fields") if isinstance(intelligence.get("fields"), list) else []
+    check = next((row for row in checks if isinstance(row, dict) and row.get("field") == field), None)
+    strength = check.get("strength") if check else (d.get("confidence_scores") or {}).get(field)
+    if strength is None:
+        return True
+    if not isinstance(strength, (int, float)):
+        return False
+    if strength <= 1:
+        strength *= 100
+    return strength >= 80
 
 
 def _party_values(doc):
@@ -290,6 +315,7 @@ def analyze_batch(documents, decisions=None):
                 if "against" in line.casefold() and any(ref in _key(line) for ref in refs):
                     extra_evidence.append(dict(file=doc.file_name,field="printed_reference",text=line[:500]))
         options = []
+        had_conflict = False
         allowed = invoice_ids if targets is invoices else {t.id for t in targets}
         possible = by_party[name] | by_party[trn]
         for value in refs | {_key(d.get(k)) for k in (*NUMBERS,"delivery_note_number","receipt_note_number")} - {""}:
@@ -303,12 +329,13 @@ def analyze_batch(documents, decisions=None):
             # Return notes and generic credit notes often reverse issuer and
             # recipient columns. Their source reference plus any shared party
             # identity is the useful check; comparing only one side is wrong.
+            trn_same = bool(trn and tax and trn == tax and _party_trn_reliable(doc) and _party_trn_reliable(target))
             if kind == "return_credit":
                 # The return note's direction tells us which external party to
                 # compare. The credit note's vendor/buyer columns may be reversed.
-                same = bool(name and name in names_b or trn and trn in trns_b)
+                same = bool(name and name in names_b or trn_same and tax in trns_b)
             else:
-                same = bool(name and name == other or trn and trn == tax)
+                same = bool(name and name == other or trn_same)
             originals = {_key(data.get(f)) for f in NUMBERS} - {""}
             if kind.startswith("order_") and not data.get("purchase_order_number") and refs and not refs & originals:
                 # An order number on the order itself does not establish an
@@ -360,8 +387,14 @@ def analyze_batch(documents, decisions=None):
             conflicts = []
             if reverse_match and refs and not refs & originals:
                 conflicts.append("Invoice and goods note references disagree")
-            if wrong_side or (trn and tax and trn != tax) or (name and other and name != other and not same):
-                conflicts.append("Party or transaction side differs")
+            reliable_trn_mismatch = bool(trn and tax and trn != tax and
+                                         _party_trn_reliable(doc) and _party_trn_reliable(target))
+            if wrong_side:
+                conflicts.append("Transaction sides differ")
+            if reliable_trn_mismatch:
+                conflicts.append("Verified party TRNs differ")
+            if name and other and name != other and not same:
+                conflicts.append("Party names differ")
             if d.get("currency") and data.get("currency") and _key(d["currency"]) != _key(data["currency"]):
                 conflicts.append("Currencies differ")
             if allocate and (d.get("settlement_reference_review") or d.get("trn_review") or data.get("trn_review")):
@@ -385,12 +418,13 @@ def analyze_batch(documents, decisions=None):
             if state == "rejected":
                 continue
             if conflicts:
+                had_conflict = True
                 finding(doc, kind + "_conflict", "conflict", ", ".join(conflicts), fields, [target])
             else:
                 options.append((target, state, exact and same))
         chosen = [r for r in options if r[1] == "confirmed"] or options
         if len(chosen) != 1:
-            if options or refs or allocate or _type(doc) in RETURNS | LOGISTICS:
+            if not (had_conflict and not options) and (options or refs or allocate or _type(doc) in RETURNS | LOGISTICS):
                 finding(doc, "supporting_invoice_missing" if not options else "ambiguous_link",
                         "missing" if not options else "conflict",
                         f"{kind.replace('_',' ')} needs a matching source." if not options else "Several candidates match. Confirm one link.",
@@ -460,10 +494,13 @@ def analyze_batch(documents, decisions=None):
         refunded = sum(v for _,v,_,_ in refunds)
         rows = rows + refunds
         due = total + debits - payments - credits + refunded
-        status = "conflict" if due < -CENT else "matched" if abs(due) <= CENT else "partial" if rows else "unmatched"
+        status = ("credit_balance" if due < -CENT and credits > 0 else "conflict" if due < -CENT else
+                  "matched" if abs(due) <= CENT else "partial" if rows else "unmatched")
         basis = "Provisional" if any(state != "confirmed" for *_,state in rows) else "Reviewed" if rows else "Open"
+        balance_message = (f"Credit balance {abs(due):.2f} remains for refund or future allocation."
+                           if status == "credit_balance" else f"remaining {due:.2f}.")
         finding(invoice, "invoice_settlement", status,
-                f"{basis} · {_doc_data(invoice).get('currency') or ''} invoice {total:.2f}, payments {payments:.2f}, credits {credits:.2f}, refunds {refunded:.2f}, debits {debits:.2f}, remaining {due:.2f}.",
+                f"{basis} · {_doc_data(invoice).get('currency') or ''} invoice {total:.2f}, payments {payments:.2f}, credits {credits:.2f}, refunds {refunded:.2f}, debits {debits:.2f}, {balance_message}",
                 FIELDS, [r for r, *_ in rows], "accounting_decision")
         for r, _, fields, _ in rows:
             findings[-1]["evidence"].extend(field_evidence(r, _doc_data(r), fields))
