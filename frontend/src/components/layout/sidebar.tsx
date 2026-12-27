@@ -14,6 +14,7 @@ import {
   TrendingUp, Boxes, Wallet, ShieldCheck, Scale, Settings, Library,
   Landmark,
   ClipboardCheck,
+  ListChecks,
   Building2,
   BookMarked,
   Monitor,
@@ -28,6 +29,7 @@ const nav = [
   { href: "/clients", label: "Clients", icon: Users },
   { href: "/documents", label: "Documents", icon: FileText },
   { href: "/review", label: "Accounting Review", icon: ClipboardCheck },
+  { href: "/validation", label: "AI Accuracy & Validation", icon: ListChecks },
   { href: "/vouchers", label: "Vouchers", icon: Receipt },
 ];
 

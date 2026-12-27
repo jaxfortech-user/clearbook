@@ -20,7 +20,8 @@ def voucher_key(voucher):
     return voucher.kind,voucher.currency,canonical(voucher.date,"date"),entries
 
 
-def evaluate(scope,labels,snapshot):
+def evaluate(scope,labels,snapshot,*,focus="all"):
+    require(focus in ("all","accounting","tally"),"Unknown assessment")
     labels.validate_scope(scope)
     require(snapshot.scope==digest(scope) and labels.stage==snapshot.stage,"Prediction scope or stage mismatch")
     predictions={o.sha256:o for o in snapshot.documents}
@@ -33,6 +34,10 @@ def evaluate(scope,labels,snapshot):
         expected,actual=labels.documents[key],predictions.get(key)
         problems=[]
         def compare(name,left,right,field=None):
+            if focus!="all" and name in ("fields","rows"):
+                return False
+            if focus=="tally" and name in ("links","issues"):
+                return False
             a,b=Counter(left),Counter(right)
             hit,miss,extra=sum((a&b).values()),sum((a-b).values()),sum((b-a).values())
             counts=dict(correct=hit,missing=miss,extra=extra,correct_absence=int(not a and not b and eligible),
@@ -68,7 +73,7 @@ def evaluate(scope,labels,snapshot):
             except (ValueError,OverflowError):
                 value=("invalid",)
             matched=compare("fields",[] if truth is None else [truth],[] if value is None else [value],field)
-            if actual and field in actual.confidence and value is not None:
+            if focus=="all" and actual and field in actual.confidence and value is not None:
                 score=actual.confidence[field]
                 require(0<=score<=1,"Invalid confidence")
                 bucket=bins[min(int(score*10),9)]
@@ -121,7 +126,7 @@ def evaluate(scope,labels,snapshot):
     calibration=[dict(lower=k/10,observations=v["n"],average=v["score"]/v["n"],accuracy=v["correct"]/v["n"])
                  for k,v in sorted(bins.items())]
     return dict(version=1,scope=digest(scope),labels=digest(labels),predictions=digest(snapshot),
-                scorer="stage-a-v1",revision=labels.revision,
+                scorer="stage-a-v1",revision=labels.revision,focus=focus,
                 release=snapshot.release,model=snapshot.model,at=snapshot.at,stage=snapshot.stage,
                 catalog=scope.catalog,documents=len(scope.sources),statuses=dict(status),
                 journal_stage=labels.journal_stage if labels.stage=="current" else None,

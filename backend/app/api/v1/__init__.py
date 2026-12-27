@@ -30,6 +30,8 @@ def include_business_router(router, **kwargs):
 include_business_router(parties_router, prefix="/parties", tags=["parties"])
 from app.api.v1.accounting_review import router as accounting_review_router
 include_business_router(accounting_review_router,prefix='/accounting-review',tags=['accounting-review'])
+from app.api.v1.validation import router as validation_router
+include_business_router(validation_router, prefix="/validation", tags=["validation"])
 api_router.include_router(auth_router)
 from app.api.v1.turnstile import router as turnstile_router
 api_router.include_router(turnstile_router)

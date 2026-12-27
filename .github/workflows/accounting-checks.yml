@@ -65,6 +65,7 @@ jobs:
       - run: node node_modules/playwright-core/cli.js install --with-deps chromium
       - run: npm run test:review
       - run: node tests/automatic-masters.cjs
+      - run: node tests/validation.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

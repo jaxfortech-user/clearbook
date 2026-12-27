@@ -1522,7 +1522,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                                 entries=None, narration: str = "", voucher_number: str | None = None,
                                 bill_ref: str | None = None, reference_invoice: str | None = None,
                                 stock_items=None, delivery_notes=None, invoice_subtype=None, receipt_notes=None,
-                                tally_master_id=None, voucher_type=None) -> dict:
+                                tally_master_id=None, voucher_type=None, validation_only=False) -> dict:
     """Read back a posted voucher and compare identity, date, narration, ledgers, values and bill refs."""
     if not voucher_id or client_obj is None or voucher_date is None:
         return {"verified": False, "reason": "Missing Tally connection or voucher identity"}
@@ -1647,6 +1647,15 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                 if ref:
                     actual_refs.add(ref.casefold())
         checks["ledger_amounts"] = actual.keys() == expected.keys() and all(abs(actual.get(name, -1) - amount) <= 0.01 for name, amount in expected.items())
+        if validation_only:
+            # A benchmark must not silently accept rounding, split or duplicate lines.
+            checks["active_posting"] = all(child_text(node, k).casefold() not in ("yes","true","1")
+                                           for k in ("ISCANCELLED","ISOPTIONAL","ISDELETED"))
+            checks["exact_journal_lines"] = Counter(
+                (child_text(row,"LEDGERNAME"),Decimal(child_text(row,"AMOUNT").replace(",","")))
+                for row in financial_rows if populated(row)
+            ) == Counter((e["ledger_name"].strip(),Decimal(str(e["amount"]))*(-1 if e["is_debit"] else 1))
+                         for e in entries or [])
         checks["debit_credit_direction"] = all(abs(actual_signed.get(name, 0) - amount) <= 0.01 for name, amount in expected_signed.items())
         bill_allocation_types = {"sales", "purchase", "credit note", "debit note", "payment", "receipt"}
         journal_allocations=(voucher_type or '').casefold()=='journal' and any(e.get('bill_type') for e in entries or [])

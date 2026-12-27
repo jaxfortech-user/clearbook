@@ -424,7 +424,10 @@ async def review_queue(db: AsyncSession = Depends(get_db), user: User = Depends(
 @router.get("/{doc_id}/file-url")
 async def get_document_file_url(doc_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """Returns a short-lived S3 presigned URL for browser preview."""
-    result = await db.execute(select(Document).filter(Document.id == doc_id))
+    query = select(Document).filter(Document.id == doc_id)
+    if tenant_filter(user) is not None:
+        query = query.where(Document.tenant_id == user.tenant_id)
+    result = await db.execute(query)
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
