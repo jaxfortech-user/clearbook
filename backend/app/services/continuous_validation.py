@@ -1,0 +1,139 @@
+"""Durable change processing. Worker and HTTP never initiate Tally or AI requests."""
+import asyncio
+import json
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import select, text
+from sqlalchemy.orm import load_only
+
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal, get_db
+from app.core.deps import get_current_user
+from app.models.accounting_work import AccountingReview, DocumentRelationship
+from app.models.bank_reconciliation import BankReconciliation, BankTransaction
+from app.models.client import Client
+from app.models.ledger import Ledger
+from app.models.party import Party
+from app.models.tally_setup_job import TallySetupJob
+from app.models.document import Document
+from app.models.voucher import Voucher
+from app.services.continuous_checks import assess, IGNORED
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+SCOPE = "tenant_id=:tid AND client_id=:cid"
+
+
+async def collect(db, client):
+    async def rows(model, *criteria, columns=(), order=None):
+        stmt = select(model).where(model.tenant_id==client.tenant_id,model.client_id==client.id,*criteria)
+        if columns:
+            stmt = stmt.options(load_only(*columns))
+        if order:
+            stmt = stmt.order_by(*order)
+        return (await db.scalars(stmt)).all()
+
+    docs = await rows(Document, Document.status!="archived",order=(Document.created_at.desc(),Document.id))
+    vouchers = await rows(Voucher, Voucher.status.notin_(IGNORED),columns=(
+        Voucher.id,Voucher.document_id,Voucher.client_id,Voucher.tenant_id,Voucher.status,
+        Voucher.approved_entries,Voucher.ledger_entries,Voucher.tally_voucher_id,Voucher.tally_company,
+        Voucher.tally_verification,Voucher.tally_verified_at,Voucher.stock_items,Voucher.voucher_type,
+        Voucher.amount,Voucher.currency))
+    links = await rows(DocumentRelationship,DocumentRelationship.state.in_(["confirmed","rejected"]),columns=(
+        DocumentRelationship.tenant_id,DocumentRelationship.client_id,DocumentRelationship.source_document_id,
+        DocumentRelationship.related_document_id,DocumentRelationship.kind,DocumentRelationship.state,
+        DocumentRelationship.source_locator,DocumentRelationship.source_fingerprint,DocumentRelationship.related_fingerprint))
+    reviews = await rows(AccountingReview,columns=(AccountingReview.tenant_id,AccountingReview.client_id,
+                         AccountingReview.document_id,AccountingReview.issues))
+    banks = await rows(BankReconciliation,BankReconciliation.status!="archived")
+    transactions = (await db.scalars(select(BankTransaction).join(BankReconciliation).where(
+        BankTransaction.tenant_id==client.tenant_id,BankReconciliation.tenant_id==client.tenant_id,
+        BankReconciliation.client_id==client.id,BankReconciliation.status!="archived"))).all()
+    ledgers = await rows(Ledger,Ledger.is_active.is_(True))
+    parties = await rows(Party)
+    jobs = await rows(TallySetupJob,TallySetupJob.state!="verified",
+                      TallySetupJob.company_guid==(client.tally_setup or {}).get("company_guid"))
+    return client,docs,vouchers,links,reviews,banks,transactions,ledgers,parties,jobs
+
+
+async def process_one(factory=AsyncSessionLocal):
+    async with factory() as db, db.begin():
+        # Lock only the queue, never the company's source tables. New writes create
+        # independent markers, including commits racing with this assessment.
+        row = (await db.execute(text("""
+            SELECT q.tenant_id,q.client_id FROM validation_changes q
+            LEFT JOIN company_validation v USING (tenant_id,client_id)
+            WHERE (v.retry_at IS NULL OR v.retry_at<=now())
+              AND q.change_id=(SELECT first.change_id FROM validation_changes first
+                   WHERE (first.tenant_id,first.client_id)=(q.tenant_id,q.client_id)
+                   ORDER BY first.created_at, first.change_id LIMIT 1)
+            ORDER BY q.created_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+        """))).first()
+        if not row:
+            return False
+        scope = dict(tid=row.tenant_id,cid=row.client_id)
+        if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 73))"),
+                               {"key":str(tuple(row))}):
+            return False
+        await db.execute(text("""INSERT INTO company_validation(tenant_id,client_id)
+                              VALUES (:tid,:cid) ON CONFLICT DO NOTHING"""),scope)
+        try:
+            async with db.begin_nested():
+                # Delete before reading inputs. A rollback restores every marker.
+                # Use NOWAIT to avoid waiting on another worker's candidate.
+                await db.execute(text("SELECT change_id FROM validation_changes WHERE "+SCOPE+
+                                      " FOR UPDATE NOWAIT"),scope)
+                await db.execute(text("DELETE FROM validation_changes WHERE "+SCOPE),scope)
+                client = await db.scalar(select(Client).where(Client.tenant_id==row.tenant_id,Client.id==row.client_id))
+                if not client or not client.is_active:
+                    await db.execute(text("DELETE FROM company_validation WHERE "+SCOPE),scope)
+                    return True
+                inputs = await collect(db,client)
+                result = await asyncio.to_thread(assess,*inputs)
+                await db.execute(text("""UPDATE company_validation SET result=cast(:result AS jsonb),
+                    checked_at=clock_timestamp(), release=:release, failures=0, retry_at=NULL WHERE """+SCOPE),
+                    dict(**scope,result=json.dumps(result,allow_nan=False),release=settings.RELEASE_SHA))
+        except Exception as exc:
+            log.error("Continuous validation deferred for %s (%s)",row.client_id,type(exc).__name__)
+            await db.execute(text("""UPDATE company_validation SET failures=failures+1, result=NULL,
+                retry_at=clock_timestamp()+make_interval(secs=>least(900,5*power(2,least(failures,8)))::int)
+                WHERE """+SCOPE),scope)
+        return True
+
+
+async def worker():
+    while True:
+        try:
+            if await process_one():
+                continue
+        except Exception as exc:
+            log.error("Continuous validation queue unavailable (%s)",type(exc).__name__)
+        await asyncio.sleep(4)
+
+
+@router.get("/{client_id}/continuous-validation")
+async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
+                    db=Depends(get_db),user=Depends(get_current_user)):
+    response.headers["Cache-Control"]="private, no-store"
+    if not user.tenant_id or user.role not in ("ca_admin","ca_staff"):
+        raise HTTPException(403,"Use a firm accounting account.")
+    scope = dict(tid=user.tenant_id,cid=client_id)
+    # One statement for access, freshness and data. Never return an outdated pass.
+    row = (await db.execute(text("""
+        SELECT v.checked_at,v.failures,v.retry_at,v.release,
+          EXISTS(SELECT 1 FROM validation_changes WHERE tenant_id=:tid AND client_id=:cid) AS dirty,
+          v.result - 'findings' AS summary,jsonb_array_length(v.result->'findings') AS total,
+          (SELECT jsonb_agg(f.item ORDER BY f.idx) FROM jsonb_array_elements(v.result->'findings')
+           WITH ORDINALITY f(item,idx) WHERE idx>:offset AND idx<=:offset+20) AS findings
+        FROM clients c LEFT JOIN company_validation v ON (c.tenant_id,c.id)=(v.tenant_id,v.client_id)
+        WHERE c.tenant_id=:tid AND c.id=:cid AND c.is_active
+    """),dict(**scope,offset=offset))).first()
+    if not row:
+        raise HTTPException(404,"Company unavailable.")
+    if row.failures:
+        return dict(state="retrying",retry_at=row.retry_at)
+    if row.dirty or not row.summary:
+        return dict(state="pending")
+    return dict(state="checked",checked_at=row.checked_at,release=row.release,
+                total=row.total,findings=row.findings or [],**row.summary)

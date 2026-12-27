@@ -16,6 +16,7 @@ import { getAuthUser } from "@/lib/auth";
 import {BatchComparisons,CompareFields,type Comparisons} from "@/components/batch-comparisons";
 import styles from './review.module.css';
 import { AccountingAutopilot, useDecisions, type View } from "@/components/accounting-autopilot";
+import { ContinuousValidation } from "@/components/continuous-validation";
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
 type SourceFieldEvidence = {field:string;value?:string;strength?:number;reason?:string;evidence?:{page?:number;text?:string;box?:number[];confidence?:number}|null};
@@ -286,6 +287,7 @@ export default function AccountingReviewPage(){
         workspace={workspace} analysis={batchAnalysis} busy={busy} admin={canApprove}
         openSource={showSource} queue={showQueue} masters={showMasters}
         evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
+      <ContinuousValidation key={"checks-"+client} client={client} openSource={showSource}/>
       {trackingCount>0 && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
         <strong>{trackingWarning}</strong>
         <p>{trackingCount} documents on this page need tracking. Activate Receipt Note and Delivery Note in Tally, then refresh checks.</p>

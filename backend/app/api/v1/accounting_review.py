@@ -73,24 +73,7 @@ def public_state(doc,voucher,review,jobs):
     if jobs and jobs[0].state=='needs_attention': return 'needs_attention'
     return review.state if review else 'unprepared'
 
-def issue_category(message):
-    """Route a queue issue by the kind of decision it asks the reviewer to make."""
-    text=str(message or '').casefold()
-    if any(term in text for term in ('trn','document date','field review','reference mismatch','total mismatch','document type')):
-        return 'extraction_evidence'
-    if 'bank reconciliation' in text:
-        return 'bank_reconciliation'
-    if any(term in text for term in ('missing stock','stock item','unit mapping','stock group','item descriptions')):
-        return 'inventory_decision'
-    if 'company master setup' in text:
-        return 'tally_setup'
-    if any(term in text for term in ('supporting document','original invoice','supporting evidence','physical return needs')):
-        return 'supporting_evidence'
-    if any(term in text for term in ('extraction','source field','trn','source text','source company','counterparty')):
-        return 'extraction_evidence'
-    if any(term in text for term in ('ledger','stock item','stock group','unit mapping','account','vat','bank reconciliation','tally setup')):
-        return 'accounting_decision'
-    return 'workflow_review'
+from app.services.review_controls import issue_category, _relationship_fingerprint
 
 @router.get('/{client_id}')
 async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100),
@@ -285,10 +268,6 @@ def _analyze(documents,rows):
     return analyze_batch(documents,states)
 
 
-def _relationship_fingerprint(doc):
-    value={'file':doc.file_name,'type':doc.document_type,'source':doc.extracted_data,
-           'corrections':doc.corrections,'declared_side':doc.declared_side}
-    return hashlib.sha256(json.dumps(value,sort_keys=True,default=str,separators=(',',':')).encode()).hexdigest()
 
 @router.post('/{client_id}/batch-analysis/refresh')
 async def refresh_batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_current_user)):

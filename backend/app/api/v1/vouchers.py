@@ -342,12 +342,15 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
                 if actual + Decimal("0.01") < total:
                     raise HTTPException(422, f"Item allocations for {ledger} / {cc or 'no cost centre'} do not match the financial ledger entries")
     # Refuse blank or zero rows, and unbalanced entries, before anything can reach Tally.
-    if not approved or any(not str(e.get("ledger_name") or "").strip() or not math.isfinite(float(e.get("amount") or 0)) or float(e.get("amount") or 0) <= 0 for e in approved):
-        raise HTTPException(400, "Every ledger row needs a name and a non-zero amount before approval.")
-    if all("is_debit" in e for e in approved):
-        signed = sum(float(e["amount"]) if e["is_debit"] else -float(e["amount"]) for e in approved)
-        if abs(signed) > 0.01:
-            raise HTTPException(400, f"Entries do not balance: difference {signed:.2f}.")
+    from app.services.continuous_checks import journal
+    try:
+        if not isinstance(approved,list) or not all(isinstance(row,dict) for row in approved):
+            raise ValueError("Invalid approval rows")
+        journal(approved)
+    except ValueError as exc:
+        if str(exc) == "Unbalanced journal":
+            raise HTTPException(400, "Entries do not balance. Check debit and credit totals.") from None
+        raise HTTPException(400, "Check each ledger name, debit or credit direction and positive amount.") from None
     if (v.voucher_type or "").lower() in ("sales", "purchase", "credit note", "debit note"):
         debit_total = sum(Decimal(str(e["amount"])) for e in approved if e.get("is_debit"))
         context=getattr(v,'accounting_context',None)

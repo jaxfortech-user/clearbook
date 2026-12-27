@@ -1,5 +1,7 @@
 """Stable queue issue identities and scoped master dependencies."""
 import re
+import json
+import hashlib
 from collections import defaultdict
 from fastapi import HTTPException
 
@@ -93,3 +95,29 @@ def expand_dependencies(docs, selected, snapshot):
             wanted.add(pk)
             todo.append(pk)
     return [doc for doc in docs if doc.id in wanted]
+
+
+def issue_category(message):
+    """Route a queue issue by the kind of decision it asks the reviewer to make."""
+    text=str(message or '').casefold()
+    if any(term in text for term in ('trn','document date','field review','reference mismatch','total mismatch','document type')):
+        return 'extraction_evidence'
+    if 'bank reconciliation' in text:
+        return 'bank_reconciliation'
+    if any(term in text for term in ('missing stock','stock item','unit mapping','stock group','item descriptions')):
+        return 'inventory_decision'
+    if 'company master setup' in text:
+        return 'tally_setup'
+    if any(term in text for term in ('supporting document','original invoice','supporting evidence','physical return needs')):
+        return 'supporting_evidence'
+    if any(term in text for term in ('extraction','source field','trn','source text','source company','counterparty')):
+        return 'extraction_evidence'
+    if any(term in text for term in ('ledger','stock item','stock group','unit mapping','account','vat','bank reconciliation','tally setup')):
+        return 'accounting_decision'
+    return 'workflow_review'
+
+
+def _relationship_fingerprint(doc):
+    value={'file':doc.file_name,'type':doc.document_type,'source':doc.extracted_data,
+           'corrections':doc.corrections,'declared_side':doc.declared_side}
+    return hashlib.sha256(json.dumps(value,sort_keys=True,default=str,separators=(',',':')).encode()).hexdigest()

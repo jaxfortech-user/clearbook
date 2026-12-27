@@ -22,6 +22,8 @@ async def lifespan(app: FastAPI):
     accounting_tasks.append(asyncio.create_task(run_notices()))
     from app.services.validation_runner import validation_worker
     accounting_tasks.append(asyncio.create_task(validation_worker()))
+    from app.services.continuous_validation import worker as continuous_worker
+    accounting_tasks.append(asyncio.create_task(continuous_worker()))
     app.state.accounting_tasks=accounting_tasks
     yield
     # Shutdown

@@ -301,7 +301,7 @@ def _printed_movement(data, tx, bank, movement):
         r"(?<![\w.,/-])"+TABLE_MONEY.pattern+r"(?![\w.,/-])",text))
 
 
-def analyze_batch(documents, decisions=None):
+def analyze_batch(documents, decisions=None, *, compact=False):
     docs = [doc for doc in documents if _doc_data(doc)]
     decisions = decisions or {}
     relationships, findings, allocated = [], [], {}
@@ -341,6 +341,11 @@ def analyze_batch(documents, decisions=None):
 
     def link(doc, target, kind, locator, score, reasons, fields, conflict=False):
         state = decisions.get((kind, doc.id, target.id, locator), "suggested")
+        if compact:
+            # Callers annotate the last candidate. Discard previous evidence in
+            # background mode, which consumes findings rather than candidates.
+            relationships[:] = [{"evidence": []}]
+            return state
         relationships.append(dict(kind=kind, source_locator=locator, confidence=max(0,min(score, 100)),
             status="conflict" if conflict else "strong_candidate" if score >= 90 else "candidate",
             review_status=state, documents=[_summary(doc), _summary(target)], reasons=reasons,
@@ -728,7 +733,10 @@ def analyze_batch(documents, decisions=None):
             row["corroborated"] = False
             if not row["checks"]:
                 row["checks"].append("unresolved statement exceptions")
-    relationships.sort(key=lambda r:-r["confidence"])
+    if compact:
+        relationships.clear()
+    else:
+        relationships.sort(key=lambda r:-r["confidence"])
     return dict(documents=len(docs), relationships=relationships, findings=findings,
                 settlement_chains=chains, bank_movements=movements,
                 summary=dict(strong_candidates=sum(r["status"]=="strong_candidate" for r in relationships),

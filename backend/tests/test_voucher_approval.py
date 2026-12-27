@@ -43,6 +43,17 @@ class VoucherApprovalTests(unittest.IsolatedAsyncioTestCase):
     async def test_preparing_ca_can_approve_existing_pending_payment(self):
         await self.check_success('ca@example.test','single_ca')
 
+    async def test_one_cent_or_missing_direction_blocks_approval(self):
+        for field,value in (("amount",4200.01),("is_debit",None)):
+            voucher,client,db,user=self.fixtures()
+            voucher.ledger_entries[0][field]=value
+            with patch("app.api.v1.vouchers._check_bank_statement_match",AsyncMock(return_value=None)), \
+                 patch("app.api.v1.vouchers._check_credit_note_reference",AsyncMock(return_value=None)):
+                with self.assertRaises(HTTPException) as error:
+                    await approve_voucher(voucher.id,VoucherApproveRequest(),db,user)
+            self.assertEqual(error.exception.status_code,400)
+            db.commit.assert_not_awaited()
+
     async def test_same_ca_email_normalization_and_legacy_id_are_audited(self):
         for maker in (' CA@EXAMPLE.TEST ','ca-id'):
             await self.check_success(maker,'single_ca')

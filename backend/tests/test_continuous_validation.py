@@ -1,0 +1,193 @@
+import asyncio
+import importlib
+import os
+import unittest
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import HTTPException, Response
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+
+from app.core.database import Base
+from app.models.client import Client
+from app.models.document import Document
+from app.models.voucher import Voucher
+from app.models.accounting_work import DocumentRelationship
+from app.models.bank_reconciliation import BankTransaction, BankReconciliation
+from app.services import continuous_validation as worker
+from app.services.continuous_checks import assess,journal
+
+URL=os.getenv("CLEARBOOK_TEST_POSTGRES_URL")
+
+
+def invoice(i="one",**kwargs):
+    data=dict(document_type="purchase_invoice",document_number="R1",document_date="2026-01-01",
+              buyer_trn="100000000000001",vendor_name="Example",currency="AED",total_amount="105",
+              subtotal="100",vat_amount="5",line_items=[dict(description="Example",quantity=2,
+                  unit="pcs",unit_price=50,amount=100,vat_rate=5)])
+    data.update(kwargs)
+    return Document(id=i,tenant_id="t",client_id="c",file_name=i+".pdf",status="extracted",
+                    document_type=data["document_type"],extracted_data=data)
+
+
+def company():
+    return Client(id="c",tenant_id="t",name="Example company",trn="100000000000001",tally_company="Example")
+
+
+def codes(report):
+    return {e["code"] for e in report["findings"]}
+
+
+class Rules(unittest.TestCase):
+    def test_malformed_rows_and_master_mismatch(self):
+        from app.models.party import Party
+        party=Party(tenant_id="t",client_id="c",name="Example",trn="100000000000003")
+        docs=[invoice(line_items=1),invoice("other",vendor_trn="100000000000005")]
+        result=assess(company(),docs,[],[],[],[],[],parties=[party])
+        self.assertEqual(result["checks"]["extracted"],1)
+        self.assertTrue({"party_trn","invalid_source"}<=codes(result))
+
+    def test_payment_split_cannot_be_used_twice(self):
+        from app.services.review_controls import _relationship_fingerprint as fp
+        a,b=invoice(),invoice("b",document_number="R2")
+        p=invoice("p",document_type="payment_voucher",document_number="P",settlement_allocations=[
+            dict(reference="R1",amount=105)])
+        links=[DocumentRelationship(tenant_id="t",client_id="c",kind="settlement_invoice",state="confirmed",
+               source_document_id="p",related_document_id=d.id,source_fingerprint=fp(p),
+               related_fingerprint=fp(d),source_locator="settlement_allocations.0") for d in [a,b]]
+        self.assertIn("duplicate_allocation",codes(assess(company(),[a,b,p],[],links,[],[],[])))
+
+    def test_isolation_and_arithmetic(self):
+        d=invoice(total_amount=20,buyer_trn="other",vat_amount=7)
+        r=assess(company(),[d,invoice("other")],[],[],[],[],[])
+        self.assertTrue({"duplicate_reference","header_total_mismatch","line_vat","company_trn"}<=codes(r))
+        d.tenant_id="wrong"
+        with self.assertRaises(ValueError):
+            assess(company(),[d],[],[],[],[],[])
+
+    def test_posting_and_bank(self):
+        entries=[dict(ledger_name="Bank",is_debit=False,amount=105),dict(ledger_name="Goods",is_debit=True,amount=105)]
+        for bad in [[],entries[:1],entries+[entries[0]],[dict(entries[0],amount="NaN"),entries[1]],
+                    [dict(entries[0],is_debit="false"),entries[1]]]:
+            with self.assertRaises(ValueError):
+                journal(bad)
+        v=Voucher(id="v",tenant_id="t",client_id="c",approved_entries=entries,amount=105,
+                  status="synced_to_tally",tally_company="Example",tally_verified_at=datetime.utcnow())
+        b=BankReconciliation(id="b",tenant_id="t",client_id="c",bank_account="Bank",
+                             opening_balance=200,statement_balance=95)
+        t=BankTransaction(tenant_id="t",reconciliation_id="b",is_matched=True,
+            suggested_voucher_id="v",credit=0,debit=Decimal(105),amount=-105,reference="t1",transaction_date=date.today())
+        def report():
+            return assess(company(),[],[v],[],[],[b],[t])
+        self.assertIn("unverified_posting",codes(report()))
+        self.assertNotIn("bank_matches",report()["checks"])
+        v.tally_verification={"verified":True,"checks":["unknown"]}
+        self.assertIn("unverified_posting",codes(report()))
+        v.tally_verification={"verified":True}
+        self.assertEqual(report()["checks"]["bank_matches"],1)
+        duplicate=assess(company(),[],[v],[],[],[b],[t,t])
+        self.assertIn("reused_bank_leg",codes(duplicate))
+        self.assertNotIn("bank_matches",duplicate["checks"])
+        t.debit=106
+        t.amount=-106
+        self.assertTrue({"bank_voucher_mismatch","statement_difference"}<=codes(report()))
+
+    def test_confirmed_links_and_stale_evidence(self):
+        from app.services.review_controls import _relationship_fingerprint as fp
+        d=invoice()
+        notes=[invoice(i,document_type="receipt_note",document_number=i,related_invoice_number="R1") for i in ("a","b")]
+        links=[DocumentRelationship(tenant_id="t",client_id="c",kind="receipt_note_invoice",state="confirmed",
+              source_document_id=n.id,related_document_id=d.id,source_fingerprint=fp(n),
+              related_fingerprint=fp(d),source_locator="") for n in notes]
+        def report():
+            return assess(company(),[d,*notes],[],links,[],[],[])
+        self.assertIn("capacity_exceeded",codes(report()))
+        notes[1].extracted_data["vendor_name"]="changed"
+        self.assertIn("changed_source",codes(report()))
+        self.assertNotIn("capacity_exceeded",codes(report()))
+
+
+@unittest.skipUnless(URL,"Requires disposable PostgreSQL")
+class Pipeline(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.schema="auto_"+uuid.uuid4().hex
+        self.engine=create_async_engine(URL,connect_args={"server_settings":{"search_path":self.schema}})
+        self.factory=async_sessionmaker(self.engine,expire_on_commit=False)
+        async with self.engine.begin() as conn:
+            await conn.execute(text("CREATE SCHEMA "+self.schema))
+            await conn.run_sync(Base.metadata.create_all)
+        async with self.factory.begin() as db:
+            db.add(company())
+            db.add(invoice(total_amount=23))
+        def install(conn):
+            module=importlib.import_module("migrations.versions.043_continuous_validation")
+            with patch.object(module,"op",Operations(MigrationContext.configure(conn))):
+                module.upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(install)
+
+    async def asyncTearDown(self):
+        async with self.engine.begin() as conn:
+            await conn.execute(text("DROP SCHEMA "+self.schema+" CASCADE"))
+        await self.engine.dispose()
+
+    async def read(self,tid="t"):
+        async with self.factory() as db:
+            return await worker.dashboard("c",Response(),0,db,SimpleNamespace(tenant_id=tid,role="ca_staff"))
+
+    async def test_backfill_correct_archive_and_isolate(self):
+        self.assertEqual((await self.read())["state"],"pending")
+        await worker.process_one(self.factory)
+        self.assertIn("header_total_mismatch",codes(await self.read()))
+        with self.assertRaises(HTTPException):
+            await self.read("other")
+        async with self.factory.begin() as db:
+            doc=await db.get(Document,"one")
+            doc.extracted_data=invoice().extracted_data
+        self.assertEqual((await self.read())["state"],"pending")
+        await asyncio.gather(worker.process_one(self.factory),worker.process_one(self.factory))
+        self.assertNotIn("header_total_mismatch",codes(await self.read()))
+        async with self.factory.begin() as db:
+            (await db.get(Document,"one")).status="archived"
+        await worker.process_one(self.factory)
+        self.assertEqual((await self.read())["documents"],0)
+        async with self.factory.begin() as db:
+            db.add(Client(id="new",tenant_id="t",name="New"))
+        self.assertTrue(await worker.process_one(self.factory))
+
+    async def test_failure_and_recovery(self):
+        with patch.object(worker,"assess",side_effect=ValueError("internal")):
+            await worker.process_one(self.factory)
+        self.assertEqual((await self.read())["state"],"retrying")
+        async with self.factory.begin() as db:
+            await db.execute(text("UPDATE company_validation SET retry_at=NULL"))
+        await worker.process_one(self.factory)
+        self.assertEqual((await self.read())["state"],"checked")
+
+    async def test_concurrent_edit_during_scan_never_publishes_a_stale_pass(self):
+        original=worker.collect
+        async def edit(db,client):
+            rows=await original(db,client)
+            async with self.factory.begin() as writer:
+                (await writer.get(Document,"one")).extracted_data=invoice().extracted_data
+            return rows
+        with patch.object(worker,"collect",edit):
+            await worker.process_one(self.factory)
+        self.assertEqual((await self.read())["state"],"pending")
+        await worker.process_one(self.factory)
+        self.assertNotIn("header_total_mismatch",codes(await self.read()))
+
+    async def test_rolled_back_edits_never_queue_work(self):
+        await worker.process_one(self.factory)
+        async with self.factory() as db:
+            (await db.get(Document,"one")).status="archived"
+            await db.flush()
+            await db.rollback()
+        self.assertFalse(await worker.process_one(self.factory))
+        self.assertEqual((await self.read())["documents"],1)

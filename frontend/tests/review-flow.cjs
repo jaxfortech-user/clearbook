@@ -54,6 +54,8 @@ const path=require('node:path');
    if(url.pathname.endsWith('/inventory-operations/work-order')){const posted=request.postDataJSON();if(posted.review_key){stockApproval=posted;body={state:'queued'};}else body={review_key:'stock-version',message:'Preview checked'};}
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
+   if(url.pathname.endsWith('/continuous-validation'))body={state:'checked',checked_at:'2026-05-20T10:00:00Z',documents:1,vouchers:1,total:1,
+     checks:{extracted:1,balanced:1},counts:{conflict:1},findings:[{severity:'conflict',area:'Source',code:'line_vat',fields:['vat_amount'],message:'Review VAT variance',documents:[]}]};
    if(url.pathname.endsWith('/autopilot'))body={company_id:'company-one',source_version:'v1',tasks:[decision],
        counts:{all:all.length,needs_attention:1,waiting_for_documents:1},setup:{master_discovery:'done'}};
    if(url.pathname.endsWith('/autopilot/messages')){
@@ -96,6 +98,10 @@ const path=require('node:path');
   await page.getByText('1 decision needs attention').waitFor();
   await page.getByText('1 of 2 bank movements corroborated').waitFor();
   await page.screenshot({path:path.join('test-results','autopilot.png'),fullPage:true,animations:'disabled'});
+  const checks=page.getByRole('region',{name:'Continuous checks'});
+  await checks.locator('summary').click();
+  await checks.getByText('Review VAT variance').waitFor();
+  await checks.locator('summary').click();
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
   await page.getByRole('button',{name:'Review decisions',exact:true}).click();
