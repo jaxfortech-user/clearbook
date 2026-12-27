@@ -249,12 +249,19 @@ async def refresh_setup(client_id: str, db=Depends(get_db), user=Depends(get_cur
         catalog = await refresh_company(db, client)
     except HTTPException: raise
     except Exception as exc: raise HTTPException(503, f"Company discovery failed: {exc}")
-    blocked = (await db.execute(select(Voucher.document_id).join(
-        AccountingReview, AccountingReview.document_id == Voucher.document_id).where(
-        Voucher.tenant_id == client.tenant_id, Voucher.client_id == client.id,
+    from app.models.document import Document
+    # Include unprepared sources and non-inventory drafts with master dependencies.
+    # Do not regenerate approved, posted or independently reviewed work.
+    blocked = (await db.execute(select(AccountingReview.document_id).join(
+        Document, AccountingReview.document_id == Document.id).where(
+        Document.tenant_id == client.tenant_id, Document.client_id == client.id,
+        Document.status.in_(["extracted","needs_review","voucher_created","reviewed"]),
         AccountingReview.tenant_id == client.tenant_id, AccountingReview.client_id == client.id,
-        AccountingReview.state.in_(['needs_attention','awaiting_purchase']), Voucher.status == 'draft',
-        Voucher.invoice_subtype == 'item_invoice', Voucher.voucher_type.in_(['Purchase', 'Sales'])
+        AccountingReview.state.in_(['needs_attention','awaiting_purchase']),
+        AccountingReview.reviewed_by.is_(None),
+        ~select(Voucher.id).where(Voucher.document_id==Document.id,
+            Voucher.tenant_id==client.tenant_id,Voucher.client_id==client.id,
+            Voucher.status!='draft').exists()
     ).distinct())).scalars().all()
     for doc_id in blocked:
         await enqueue(db, tenant_id=client.tenant_id, client_id=client.id, actor_id=user.id,

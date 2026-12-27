@@ -287,7 +287,8 @@ export default function AccountingReviewPage(){
         workspace={workspace} analysis={batchAnalysis} busy={busy} admin={canApprove}
         openSource={showSource} queue={showQueue} masters={showMasters}
         evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
-      <ContinuousValidation key={"checks-"+client} client={client} openSource={showSource}/>
+      <ContinuousValidation key={"checks-"+client} client={client} openSource={showSource}
+        masters={canApprove?showMasters:undefined} evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
       {trackingCount>0 && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
         <strong>{trackingWarning}</strong>
         <p>{trackingCount} documents on this page need tracking. Activate Receipt Note and Delivery Note in Tally, then refresh checks.</p>

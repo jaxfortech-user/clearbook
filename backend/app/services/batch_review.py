@@ -199,7 +199,7 @@ def _party(doc):
 
 def _party_trn_reliable(doc):
     d = _doc_data(doc)
-    field = "party_trn" if d.get("party_name") else _party_prefix(doc) + "_trn"
+    field = d.get("resolved_party_field") or ("party_trn" if d.get("party_name") else _party_prefix(doc) + "_trn")
     trn = _key(d.get(field))
     if len(trn) != 15:
         return False
@@ -433,6 +433,8 @@ def analyze_batch(documents, decisions=None, *, compact=False):
                     reasons.append(label)
                     score += points
             conflicts = []
+            if d.get("resolution_hold") or data.get("resolution_hold"):
+                conflicts.append("Check the company's role and external party against both originals")
             if reverse_match and refs and not refs & originals:
                 conflicts.append("Invoice and goods note references disagree")
             reliable_trn_mismatch = bool(trn and tax and trn != tax and
@@ -531,7 +533,7 @@ def analyze_batch(documents, decisions=None, *, compact=False):
                         [f"settlement_allocations.{i}.reference" for i in range(len(parts))])
                 continue
             amounts = [_amount(r.get("amount")) if isinstance(r, dict) else None for r in parts]
-            if not all(v and v > 0 for v in amounts) or _total(d) is None or abs(sum(amounts) - _total(d)) > CENT:
+            if not all(v and v > 0 for v in amounts) or _total(d) is None or sum(amounts) != _total(d):
                 finding(doc, "allocation_total", "conflict", "Split allocations do not reconcile to the payment.",
                         [*FIELDS, *(f"settlement_allocations.{i}.amount" for i in range(len(parts)))])
                 continue
@@ -571,10 +573,10 @@ def analyze_batch(documents, decisions=None, *, compact=False):
                 legs.extend({**child, "included":child["included"] and edge["included"],
                              "reason":child["reason"] if edge["included"] else "Review the original credit link first."}
                             for child in edges[cid] + pending[cid])
-        status = ("credit_balance" if due < -CENT and credits > 0 else "conflict" if due < -CENT else
-                  "matched" if abs(due) <= CENT else "partial" if rows else "unmatched")
+        status = ("credit_balance" if due < 0 and credits > 0 else "conflict" if due < 0 else
+                  "matched" if due == 0 else "partial" if rows else "unmatched")
         basis = "Provisional" if any(state != "confirmed" for *_,state in rows) else "Reviewed" if rows else "Open"
-        if any(sum(v for _,v,_,_ in allocated.get(c.id, [])) > amount + CENT
+        if any(sum(v for _,v,_,_ in allocated.get(c.id, [])) > amount
                for c,amount,*_ in rows if _type(c) in CREDITS):
             status = "conflict"
         chains.append(dict(invoice=_summary(invoice),currency=currency(invoice),
@@ -590,7 +592,7 @@ def analyze_batch(documents, decisions=None, *, compact=False):
     for credit in credit_docs:
         refunds = allocated.get(credit.id,[])
         value = _total(_doc_data(credit))
-        if refunds and value is not None and sum(v for _,v,_,_ in refunds) > value + CENT:
+        if refunds and value is not None and sum(v for _,v,_,_ in refunds) > value:
             finding(credit,"excess_refund","conflict","Refunds exceed the referenced credit.",FIELDS,
                     [r for r,*_ in refunds],"accounting_decision")
     used = {}
@@ -628,7 +630,7 @@ def analyze_batch(documents, decisions=None, *, compact=False):
             if balance is not None:
                 balance += movement
                 printed = _amount(tx.get("balance"))
-                if printed is not None and abs(balance-printed) > CENT:
+                if printed is not None and balance!=printed:
                     finding(doc, "running_balance", "conflict", f"Row {i+1} expected balance {balance:.2f}.", fields, category="bank_reconciliation")
             ref = _key(tx.get("reference") or tx.get("transaction_reference"))
             account = _key(d.get("account_number") or d.get("bank_account"))
@@ -696,7 +698,7 @@ def analyze_batch(documents, decisions=None, *, compact=False):
                         (original.get("date") and original["date"]==tx.get("date")== (td.get("document_date") or td.get("invoice_date")), "date"),
                         ((_amount(original.get("credit")) or 0)-(_amount(original.get("debit")) or 0)==movement, "signed amount"),
                         (bank and _printed_movement(td,tx,bank,movement), "printed reference, date, currency, account and amount"),
-                        (not any(td.get(k) for k in ("trn_review","settlement_reference_review","invoice_direction_review")), "party or reference exception"),
+                        (not any(td.get(k) for k in ("trn_review","settlement_reference_review","invoice_direction_review","resolution_hold")), "party or reference exception"),
                         (state!="stale","changed source evidence"),
                     ]
                     options.append((target,state,[msg for passed,msg in checks if not passed]))
@@ -718,7 +720,7 @@ def analyze_batch(documents, decisions=None, *, compact=False):
         if closing is None and isinstance(transactions,list) and transactions and isinstance(transactions[-1],dict):
             closing = _amount(transactions[-1].get("balance"))
         delta = closing-balance if balance is not None and closing is not None and transactions else None
-        finding(doc,"statement_balance","missing" if delta is None else "conflict" if abs(delta)>CENT else "matched",
+        finding(doc,"statement_balance","missing" if delta is None else "conflict" if delta!=0 else "matched",
                 "Incomplete balance or movement evidence." if delta is None else f"Calculated closing balance {balance:.2f}, difference {delta:.2f}.",
                 ["opening_balance","closing_balance",f"transactions.{len(transactions)-1}.balance"], category="bank_reconciliation")
     blocked = {f["document"]["id"] for f in findings if f["category"]=="bank_reconciliation"

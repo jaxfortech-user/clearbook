@@ -162,6 +162,15 @@ async def save(rid:str,body:Save,user=actor,db=session):
     check(r.author==user.id and r.state=="draft","Only the preparer can edit a draft.",403)
     ids={d["id"] for g in r.sources for d in g["documents"]}
     check(set(body.answers)<=ids,"An answer is outside the run.",422)
+    from app.services.resolution import invalid_party
+    for group in r.sources:
+        for doc in group["documents"]:
+            answer=body.answers.get(doc["id"])
+            if answer:
+                for field in ("vendor_name","buyer_name","party_name"):
+                    name=answer.fields.get(field)
+                    check(name is None or isinstance(name,str) and not invalid_party(name),
+                          f"Check {field} on {doc['hash'][:12]}. Enter a party name, not a heading or address.",422)
     r.answers={**r.answers,**{k:v.model_dump() for k,v in body.answers.items()}}
     check(len(encode(r.answers))<=4_000_000,"Split the assessment into smaller runs.",413)
     try:

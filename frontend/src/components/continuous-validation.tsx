@@ -4,13 +4,15 @@ import {useEffect, useState} from "react"
 import {api} from "@/lib/api"
 
 type Source = {id:string; name:string; position:number}
-type Finding = {area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string}
+type Finding = {area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string; vouchers?:string[]; occurrences?:number}
 type Snapshot = {
   state:"checked"; checked_at:string; documents:number; vouchers:number; total:number;
   findings:Finding[]; counts:Record<string,number>; checks:Record<string,number>; catalog_checked?:string
 } | {state:"pending"|"retrying"|"offline"}
 
-export function ContinuousValidation({client,openSource}:{client:string;openSource:(doc:Source)=>void}){
+export function ContinuousValidation({client,openSource,masters,evidence}:{
+  client:string;openSource:(doc:Source)=>void;masters?:()=>void;evidence:()=>void
+}){
   const [offset,page]=useState(0)
   const [data,set]=useState<Snapshot>({state:"pending"})
   useEffect(()=>{
@@ -49,21 +51,31 @@ export function ContinuousValidation({client,openSource}:{client:string;openSour
     <p className="my-2 text-sm">{checks.extracted||0} of {data.documents} originals extracted · {checks.balanced||0} of {data.vouchers} journals balanced · {checks.readbacks||0} of {checks.posted||0} postings with saved verification</p>
     <details>
       <summary className="cursor-pointer font-medium text-blue-800">
-        {data.total?[String(counts.conflict||0)+" conflicts",String(counts.review||0)+" to review",String(counts.open||0)+" open"].join(" · "):
+        {data.total?[String(counts.conflict||0)+" conflicts",String(counts.review||0)+" to review",String(counts.open||0)+" open",String(counts.info||0)+" informational"].join(" · "):
           data.documents||data.vouchers?"No exceptions detected in available evidence":"No activity to check"}
       </summary>
       <p className="my-2 text-sm">Checks use saved evidence. Open balances can be normal. These results do not grant approval or certify live Tally balances.</p>
       <p className="text-sm text-slate-600">VAT comparisons {checks.vat_comparisons||0} · Company tax IDs matched {checks.company_ids||0} · Confirmed links {checks.confirmed_links||0} · Bank matches {checks.bank_matches||0} · Stock items matched {checks.stock_matches||0}</p>
       {data.catalog_checked&&<small>Inventory catalog refreshed {new Date(data.catalog_checked).toLocaleString()}</small>}
+      <div className="my-3 grid gap-2 text-sm sm:grid-cols-2">
+        <p className="rounded-lg bg-emerald-50 p-3 text-emerald-950">Source evidence supports {checks.supported_chains||0} settlement chains and {checks.bank_corroborated||0} bank movements. Confirmation is separate.</p>
+        <p className="rounded-lg bg-slate-50 p-3">{checks.supporting||0} supporting records · {checks.without_voucher||0} other files without vouchers · {checks.ledger_rechecked||0} ledger warnings cleared by a newer catalog</p>
+      </div>
       <ul className="divide-y divide-slate-200">
         {data.findings.map((f,index)=><li key={index} className="break-words py-3 text-sm">
-          <strong className={f.severity==="conflict"?"text-red-800":"text-slate-800"}>{f.area} · {f.severity}</strong>
+          <strong className={f.severity==="conflict"?"text-red-800":"text-slate-800"}>{f.area} · {f.severity==="info"?"For information":f.severity}</strong>
+          {(f.occurrences||0)>1&&<span className="ml-2 inline-block rounded bg-blue-50 px-2 text-blue-900">{f.occurrences} related findings</span>}
           <p>{f.message}</p>
+          {f.area==="Masters"&&(masters?<button className="py-1 font-semibold text-blue-800 underline" onClick={masters}>Review company masters</button>:<small>Ask a senior accountant to review company masters.</small>)}
+          {["Bank","Settlement","Evidence"].includes(f.area)&&<button className="py-1 font-semibold text-blue-800 underline" onClick={evidence}>Compare document links</button>}
           {f.fields.length>0&&<small>{f.fields.map(x=>x.replaceAll("_"," ")).join(", ")}</small>}
+          {(f.documents.length>0||f.voucher)&&<details open={f.documents.length===1}>
+          <summary className="cursor-pointer text-blue-800">Evidence · {f.documents.length} originals</summary>
           <div className="flex flex-wrap gap-3">
             {f.documents.map(d=><button key={d.id} className="break-all py-1 text-blue-800 underline" onClick={()=>openSource(d)}>{d.name}</button>)}
-            {!f.documents.length&&f.voucher&&<small>Voucher {f.voucher}</small>}
+            {(f.vouchers||[f.voucher]).map(id=>id&&<small key={id}>Voucher {id}</small>)}
           </div>
+          </details>}
         </li>)}
       </ul>
       {data.total>20&&<div className="flex flex-wrap gap-4">

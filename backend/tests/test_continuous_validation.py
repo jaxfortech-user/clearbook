@@ -170,6 +170,32 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         await worker.process_one(self.factory)
         self.assertEqual((await self.read())["state"],"checked")
 
+    async def test_suggestions_persist_once_and_preserve_reviewer(self):
+        from sqlalchemy import select
+        async with self.factory.begin() as db:
+            payment=invoice("pay",document_type="payment_voucher",document_number="P1",
+                            total_amount=23,settles_invoice_number="R1")
+            db.add(payment)
+        self.assertTrue(await worker.process_one(self.factory))
+        self.assertEqual((await self.read())["state"],"checked")
+        self.assertFalse(await worker.process_one(self.factory))
+        async with self.factory.begin() as db:
+            row=(await db.scalars(select(DocumentRelationship))).one()
+            self.assertEqual(row.state,"suggested")
+            row.state="rejected"
+            row.reviewed_by="human"
+            row.reviewed_at=datetime.utcnow()
+        await worker.process_one(self.factory)
+        async with self.factory.begin() as db:
+            self.assertEqual((await db.scalars(select(DocumentRelationship))).one().state,"rejected")
+            doc=await db.get(Document,"pay")
+            doc.extracted_data={**doc.extracted_data,"total_amount":24}
+        await worker.process_one(self.factory)
+        async with self.factory() as db:
+            row=(await db.scalars(select(DocumentRelationship))).one()
+            self.assertEqual((row.state,row.reviewed_by),("stale","human"))
+        self.assertFalse(await worker.process_one(self.factory))
+
     async def test_concurrent_edit_during_scan_never_publishes_a_stale_pass(self):
         original=worker.collect
         async def edit(db,client):
@@ -191,3 +217,37 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             await db.rollback()
         self.assertFalse(await worker.process_one(self.factory))
         self.assertEqual((await self.read())["documents"],1)
+
+    async def test_upgrade_recovers_reports_consumed_by_previous_worker(self):
+        await worker.process_one(self.factory)
+        async with self.factory.begin() as db:
+            await db.execute(text("UPDATE company_validation SET result=result-'resolution_version'"))
+        self.assertEqual((await self.read())["state"],"pending")
+        await worker.queue_legacy_reports(self.factory)
+        await worker.queue_legacy_reports(self.factory)
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM validation_changes")),1)
+        await worker.process_one(self.factory)
+        await worker.queue_legacy_reports(self.factory)
+        self.assertFalse(await worker.process_one(self.factory))
+        self.assertEqual((await self.read())["state"],"checked")
+
+    async def test_release_refresh_preserves_existing_vouchers(self):
+        async with self.factory.begin() as db:
+            db.add(Voucher(id="retained",tenant_id="t",client_id="c",voucher_type="Journal",
+                voucher_date=date.today(),amount=7,currency="EUR",approved_by="reviewer"))
+        await worker.process_one(self.factory)
+        def migrate(conn):
+            module=importlib.import_module("migrations.versions.044_resolution_refresh")
+            with patch.object(module,"op",Operations(MigrationContext.configure(conn))):
+                module.upgrade()
+                module.downgrade()
+                module.upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+        self.assertEqual((await self.read())["state"],"pending")
+        await worker.process_one(self.factory)
+        async with self.factory() as db:
+            v=await db.get(Voucher,"retained")
+            self.assertEqual((v.currency,v.amount,v.approved_by),("EUR",7,"reviewer"))
+        self.assertEqual((await self.read())["state"],"checked")

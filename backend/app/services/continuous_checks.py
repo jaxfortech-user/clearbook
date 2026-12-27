@@ -7,7 +7,8 @@ from app.services.batch_review import (
     INVOICES, CREDITS, PAYMENTS, _amount, _doc_data, _key, _line_identity,
     _party, _total, _type, analyze_batch,
 )
-from app.services.review_controls import structured_issues
+from app.services.resolution import company_view
+from app.services.resolution_actions import corroboration, review_actions, consolidate
 
 POSTED = {"posted_to_tally", "synced_to_tally"}
 IGNORED = {"rejected", "voided", "cancelled_in_tally"}
@@ -127,9 +128,9 @@ def capacities(docs, confirmed, flag):
                  ["total_amount" if kind in MONEY else "line_items"],"conflict")
 
 
-def assess(client, documents, vouchers, links, reviews, banks, transactions, ledgers=(), parties=(), jobs=()):
-    from app.services.review_controls import _relationship_fingerprint, issue_category
-    from app.services.linked_tally import inventory_key, _unit_equivalent
+def assess(client, documents, vouchers, links, reviews, banks, transactions, ledgers=(), parties=(), jobs=(), *, batch=None):
+    from app.services.review_controls import _relationship_fingerprint
+    from app.services.linked_tally import inventory_key, _unit_equivalent, _quantity_fits
     from app.services.trading_details import normalize_stock_items
 
     for rows in (documents, vouchers, links, reviews, banks, ledgers, parties, jobs):
@@ -168,6 +169,10 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             flag("Source","invalid_source",[d.id],"Re-extract malformed document rows before relying on this file.")
             continue
         versions[d.id] = _relationship_fingerprint(d)
+        d = company_view(d,client.trn)
+        data, kind = _doc_data(d), _type(d)
+        if data.get("resolution_hold"):
+            flag("Tax","identity_hold",[d.id],data["resolution_hold"],["party_name","party_trn"],"conflict")
         eligible[d.id] = d
         checks["extracted"] += 1
         coverage = data.get("extraction_coverage")
@@ -215,13 +220,20 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
         a,b = r.source_document_id,r.related_document_id
         valid = a in versions and b in versions and versions[a]==r.source_fingerprint and versions[b]==r.related_fingerprint
         states[r.kind,a,b,r.source_locator] = r.state if valid else "stale"
+        if r.state=="stale":
+            flag("Evidence","changed_source",[a,b],"A reviewed link changed. Review both originals again.")
         if r.state=="confirmed":
             if valid:
                 confirmed.append(r)
             else:
                 flag("Evidence","changed_source",[a,b],"A confirmed original changed. Review the relationship again.")
     capacities(eligible,confirmed,flag)
-    batch = analyze_batch(list(eligible.values()),states,compact=True)
+    if batch is None:
+        batch = analyze_batch(list(eligible.values()),states,compact=True)
+    blocked={d["id"] for entry in findings.values() for d in entry["documents"]
+             if entry["severity"]=="conflict" or entry["code"] in {
+                 "duplicate_reference","changed_source","party_trn","company_trn","trn_review","page_gap"}}
+    supported = corroboration(batch,eligible,checks,blocked)
     checks["confirmed_links"] = len(confirmed)
     for f in batch["findings"]:
         code,status = f["code"],f["status"]
@@ -231,26 +243,27 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             checks["matched_checks"] += 1
             continue
         area = {"extraction_evidence":"Source","bank_reconciliation":"Bank","accounting_decision":"Settlement"}.get(f["category"],"Evidence")
+        source=f["document"]["id"]
+        related=f.get("related_documents") or []
+        other=related[0]["id"] if code=="bank_movement" and len(related)==1 else None
+        if (code,source,other) in supported and status in {"pending","matched"}:
+            message=("Bank movement corroborated by independent source evidence. Review before reconciling."
+                     if code=="bank_movement" else "Settlement supported by source evidence. "+f["message"])
+            flag(area,code,[source,*[d["id"] for d in related]],message,severity="info")
+            continue
         flag(area,code,[f["document"]["id"],*[x["id"] for x in f.get("related_documents",[])]],
              f["message"],[e["field"] for e in f.get("evidence",[])],
              "conflict" if status=="conflict" else "open" if status in ("unmatched","partial","credit_balance") else "review")
     for move in batch["bank_movements"]:
         if move["status"]=="matched" and not move["corroborated"]:
             flag("Bank","unproven_movement",[move["statement"]["id"]],"Confirmed movement lacks independent evidence.",[move["locator"]])
-    for r in reviews:
-        if r.document_id not in docs:
-            continue
-        for issue in structured_issues([x for x in r.issues or [] if isinstance(x,dict)],issue_category):
-            if issue["code"]!="supporting_only":
-                flag("Masters" if issue["category"]=="tally_setup" else "Accounting",issue["code"],
-                     [r.document_id],issue["message"],issue["fields"])
-
     active = {v.id:v for v in vouchers if v.status not in IGNORED}
     posted = defaultdict(list)
     setup = client.tally_setup or {}
     catalog = setup.get("catalog") or {}
     bound = bool(client.tally_company and setup.get("company_guid") and catalog.get("company_guid")==setup["company_guid"]
                  and catalog.get("company")==client.tally_company)
+    review_actions(reviews,docs,active,flag,checks,catalog if bound else {})
     if active and not bound:
         flag("Masters","catalog_unavailable",[],"Refresh the connected company's Tally masters. Master coverage is incomplete.")
     stock = defaultdict(list)
@@ -259,11 +272,12 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             flag("Masters","catalog_partial",[],"Some Tally master lists were unavailable. Refresh the catalog.")
         for item in catalog.get("stock_items") or []:
             stock[inventory_key(item["name"])].append(item)
-    warehouses = {inventory_key(name) for name in catalog.get("godowns",[])}
+    warehouses = Counter(inventory_key(name) for name in catalog.get("godowns",[]))
     mapped = defaultdict(set)
     for ledger in ledgers:
         mapped[inventory_key(ledger.name)].add(inventory_key(ledger.tally_name))
-    aliases = (client.tally_inventory_mappings or {}).get(setup.get("company_guid"),{}).get("stock_items",{})
+    mappings = (client.tally_inventory_mappings or {}).get(setup.get("company_guid"),{})
+    aliases = mappings.get("stock_items",{})
     journals = {}
     verified = set()
     for v in active.values():
@@ -279,13 +293,22 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
                 if not isinstance(item,dict) or not item.get("name") or not item.get("per"):
                     flag("Inventory","invalid_stock",ids,"Check the stock name and unit.",voucher=v.id)
                     continue
-                if item.get("godown") and inventory_key(item["godown"]) not in warehouses:
-                    flag("Masters","warehouse",ids,"Review the warehouse against the connected company's catalog.",["godown"],voucher=v.id)
+                location = item.get("godown")
+                warehouse = mappings.get("godowns",{}).get(inventory_key(location or ""),location)
+                location_ok = (warehouses[inventory_key(warehouse)]==1 if location else len(warehouses)<=1)
                 target = aliases.get(inventory_key(item["name"]))
                 name = target.get("name") if isinstance(target,dict) else target
                 matches = stock[inventory_key(name or item["name"])]
-                if len(matches)!=1 or not _unit_equivalent(matches[0].get("unit"),item["per"]):
-                    flag("Masters","stock_master",ids,f"Verify {item['name']} and unit {item['per']} in the connected catalog.",["stock_items"],voucher=v.id)
+                unit = mappings.get("units",{}).get(inventory_key(item["per"])) or item["per"]
+                if isinstance(target,dict):
+                    unit = target.get("unit") or unit
+                precision=catalog.get("unit_precision",{}).get(matches[0].get("unit")) if len(matches)==1 else None
+                if (len(matches)!=1 or not _unit_equivalent(matches[0].get("unit"),unit)
+                        or not _quantity_fits(item.get("quantity"),precision) or not location_ok):
+                    place=location or "unassigned"
+                    flag("Masters","stock_master",ids,
+                         f"Verify {item['name']}, unit {item['per']}, quantity precision and warehouse ({place}) together.",
+                         ["stock_items","godown"],voucher=v.id)
                 else:
                     checks["stock_matches"] += 1
         if v.document_id and v.document_id not in docs:
@@ -368,6 +391,6 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             flag("Bank","bank_voucher_mismatch",ids,label+" · verify posting, account and signed amount.",severity="conflict")
         else:
             checks["bank_matches"] += 1
-    results = sorted(findings.values(),key=lambda x: (["conflict","review","open"].index(x["severity"]),x["area"],x["code"]))
+    results = consolidate(findings.values())
     return dict(documents=len(docs),vouchers=len(active),checks=dict(checks),findings=results,
                 counts=dict(Counter(x["severity"] for x in results)),catalog_checked=setup.get("checked_at") if bound else None)

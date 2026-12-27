@@ -110,11 +110,22 @@ async def process(db, work, user):
         raise HTTPException(409, "Company is unavailable.")
     if work.action == "master_discovery":
         try:
-            plan, *_ = await generate(db, client, user, discovery=True)
+            plan, catalog, ledgers, _ = await generate(db, client, user, discovery=True)
         except HTTPException:
             raise
         except Exception as exc:
             raise HTTPException(503, "Cannot read Tally. Check the connector and refresh discovery.") from exc
+        # Reuse this job's verified read. A reconnect or a newer catalog wins.
+        await db.refresh(client,with_for_update=True)
+        setup=client.tally_setup or {}
+        if (not client.is_active or client.tenant_id!=work.tenant_id or
+                setup.get("company_guid")!=catalog["company_guid"] or
+                client.tally_company!=catalog["company"]):
+            raise HTTPException(409,"Company changed during master discovery. Refresh again.")
+        if catalog.get("synced_at") and catalog["synced_at"] > (setup.get("checked_at") or ""):
+            client.tally_setup={**setup,"checked_at":catalog["synced_at"],
+                                "catalog":{**catalog,"ledger_names":sorted(ledgers)}}
+            await db.commit()
         counts = (len(plan["parties"]), len(plan["items"]), len(plan["warnings"]))
         return {"state": "done", "generation_key": plan["generation_key"],
                 "message": "%s parties · %s stock items · %s exceptions" % counts}

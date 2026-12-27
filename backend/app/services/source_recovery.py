@@ -288,7 +288,10 @@ def recover_source(data, company):
     from app.services.document_intelligence import repair_wrapped_fields
     if data.get("document_type") == "purchase_order":
         data = recover_order(data)
-    result = recover_tax(repair_wrapped_fields(data), company)
+    from app.services.resolution import recover_names, printed_details
+    result = recover_tax(recover_names(repair_wrapped_fields(data),company), company)
+    if result.get("document_type") in {"credit_note","supplier_credit_note","our_credit_note"}:
+        result = printed_details(result,result["document_type"])
     if result.get("petty_cash_verified"):
         result = {k: v for k, v in result.items() if k != "petty_cash_verified"}
     result = recover_payment(result, company)

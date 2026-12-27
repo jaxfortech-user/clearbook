@@ -16,10 +16,22 @@ from app.core.tally_routing import route_tally_xml
 async def refresh_company(db, client):
     if not client.tally_company:
         raise HTTPException(409, "Select the Tally company first")
-    catalog = await TallyGateway(client, client.tally_company, date.today(), date.today()).inventory_masters()
+    gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
+    catalog = await gateway.inventory_masters()
     previous = client.tally_setup or {}
     if previous.get("company_guid") and previous["company_guid"] != catalog["company_guid"]:
         raise HTTPException(409, "The Tally company identity changed. Review and explicitly reconnect this company before continuing")
+    # Cache only a complete, identity-bound name export. Inventory remains usable
+    # when the ledger export is unavailable. Never carry a prior list forward.
+    from app.services.ledger_import import live
+    try:
+        catalog["ledger_names"] = sorted(await live(client,catalog["company_guid"]))
+    except HTTPException as exc:
+        if exc.status_code==409:
+            raise
+        catalog["ledger_names_unavailable"]=True
+    except Exception:
+        catalog["ledger_names_unavailable"]=True
     client.tally_setup = {**previous, "company_guid": catalog["company_guid"], "company": catalog["company"],
         "status": "needs_review" if catalog.get("master_warnings") else ("inventory_empty" if not catalog["stock_items"] else "inventory_discovered"),
         "checked_at": catalog["synced_at"], "catalog": catalog}

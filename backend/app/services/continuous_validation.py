@@ -40,12 +40,14 @@ async def collect(db, client):
         Voucher.approved_entries,Voucher.ledger_entries,Voucher.tally_voucher_id,Voucher.tally_company,
         Voucher.tally_verification,Voucher.tally_verified_at,Voucher.stock_items,Voucher.voucher_type,
         Voucher.amount,Voucher.currency))
-    links = await rows(DocumentRelationship,DocumentRelationship.state.in_(["confirmed","rejected"]),columns=(
+    links = await rows(DocumentRelationship,DocumentRelationship.state.in_(["confirmed","rejected","stale"]),columns=(
         DocumentRelationship.tenant_id,DocumentRelationship.client_id,DocumentRelationship.source_document_id,
         DocumentRelationship.related_document_id,DocumentRelationship.kind,DocumentRelationship.state,
-        DocumentRelationship.source_locator,DocumentRelationship.source_fingerprint,DocumentRelationship.related_fingerprint))
+        DocumentRelationship.source_locator,DocumentRelationship.source_fingerprint,DocumentRelationship.related_fingerprint,
+        DocumentRelationship.reviewed_at))
+    links = [link for link in links if link.state!="stale" or link.reviewed_at]
     reviews = await rows(AccountingReview,columns=(AccountingReview.tenant_id,AccountingReview.client_id,
-                         AccountingReview.document_id,AccountingReview.issues))
+                         AccountingReview.document_id,AccountingReview.issues,AccountingReview.state,AccountingReview.updated_at))
     banks = await rows(BankReconciliation,BankReconciliation.status!="archived")
     transactions = (await db.scalars(select(BankTransaction).join(BankReconciliation).where(
         BankTransaction.tenant_id==client.tenant_id,BankReconciliation.tenant_id==client.tenant_id,
@@ -59,8 +61,8 @@ async def collect(db, client):
 
 async def process_one(factory=AsyncSessionLocal):
     async with factory() as db, db.begin():
-        # Lock only the queue, never the company's source tables. New writes create
-        # independent markers, including commits racing with this assessment.
+        # Claim a queue marker, then serialize relationship changes on the client.
+        # Concurrent document edits use independent markers.
         row = (await db.execute(text("""
             SELECT q.tenant_id,q.client_id FROM validation_changes q
             LEFT JOIN company_validation v USING (tenant_id,client_id)
@@ -85,12 +87,20 @@ async def process_one(factory=AsyncSessionLocal):
                 await db.execute(text("SELECT change_id FROM validation_changes WHERE "+SCOPE+
                                       " FOR UPDATE NOWAIT"),scope)
                 await db.execute(text("DELETE FROM validation_changes WHERE "+SCOPE),scope)
-                client = await db.scalar(select(Client).where(Client.tenant_id==row.tenant_id,Client.id==row.client_id))
+                client = await db.scalar(select(Client).where(Client.tenant_id==row.tenant_id,Client.id==row.client_id)
+                                         .with_for_update(key_share=True,nowait=True))
                 if not client or not client.is_active:
                     await db.execute(text("DELETE FROM company_validation WHERE "+SCOPE),scope)
                     return True
                 inputs = await collect(db,client)
-                result = await asyncio.to_thread(assess,*inputs)
+                from app.services.relationship_sync import synchronize
+                batch = await synchronize(db,client,sorted(inputs[1],key=lambda d:(d.created_at,d.id)))
+                await db.flush()
+                # Only our own suggestion writes. Concurrent source edits have independent XIDs.
+                await db.execute(text("DELETE FROM validation_changes WHERE "+SCOPE+
+                                      " AND change_id=txid_current()"),scope)
+                result = await asyncio.to_thread(assess,*inputs,batch=batch)
+                result["resolution_version"]=1
                 await db.execute(text("""UPDATE company_validation SET result=cast(:result AS jsonb),
                     checked_at=clock_timestamp(), release=:release, failures=0, retry_at=NULL WHERE """+SCOPE),
                     dict(**scope,result=json.dumps(result,allow_nan=False),release=settings.RELEASE_SHA))
@@ -102,9 +112,29 @@ async def process_one(factory=AsyncSessionLocal):
         return True
 
 
+async def queue_legacy_reports(factory=AsyncSessionLocal):
+    # An old API instance may have consumed migration markers before shutdown.
+    # Refresh old summaries on startup without duplicating pending work.
+    async with factory() as db, db.begin():
+        await db.execute(text("""
+            INSERT INTO validation_changes(tenant_id,client_id)
+            SELECT c.tenant_id,c.id FROM clients c
+            LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
+            WHERE c.is_active AND c.tenant_id IS NOT NULL
+              AND (v.result->>'resolution_version') IS DISTINCT FROM '1'
+              AND NOT EXISTS (SELECT 1 FROM validation_changes q
+                              WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
+            ON CONFLICT DO NOTHING
+        """))
+
+
 async def worker():
+    initialized=False
     while True:
         try:
+            if not initialized:
+                await queue_legacy_reports()
+                initialized=True
             if await process_one():
                 continue
         except Exception as exc:
@@ -133,7 +163,7 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
         raise HTTPException(404,"Company unavailable.")
     if row.failures:
         return dict(state="retrying",retry_at=row.retry_at)
-    if row.dirty or not row.summary:
+    if row.dirty or not row.summary or row.summary.get("resolution_version")!=1:
         return dict(state="pending")
     return dict(state="checked",checked_at=row.checked_at,release=row.release,
                 total=row.total,findings=row.findings or [],**row.summary)

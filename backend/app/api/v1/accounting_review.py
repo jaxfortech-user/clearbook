@@ -16,6 +16,7 @@ from app.models.accounting_work import AccountingReview,AccountingJob,DocumentRe
 from app.services.accounting_jobs import enqueue,enqueue_company_preparation
 from app.services.accounting_pipeline import proposal_fingerprint,source_fingerprint,validate_proposal,POSTED,REVIEWABLE
 from app.services.audit_service import log as audit_log
+from app.services.relationship_sync import _version, _analyze, synchronize
 
 router=APIRouter()
 logger=logging.getLogger(__name__)
@@ -247,7 +248,7 @@ async def batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_curre
     decisions=(await db.execute(select(DocumentRelationship).where(
         DocumentRelationship.tenant_id==client.tenant_id,DocumentRelationship.client_id==client.id))).scalars().all()
     by_key={(row.kind,row.source_document_id,row.related_document_id,row.source_locator):row for row in decisions}
-    analysis=_analyze(documents,by_key)
+    analysis=_analyze(documents,by_key,client.trn)
     for link in analysis['relationships']:
         source,related=link['documents']
         row=by_key.get((link['kind'],source['id'],related['id'],link.get('source_locator') or ''))
@@ -256,81 +257,12 @@ async def batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_curre
                         reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None)
     return analysis
 
-def _version(row):
-    return hashlib.sha256(f"{row.id}:{row.updated_at}:{row.source_fingerprint}:{row.related_fingerprint}".encode()).hexdigest()
-
-
-def _analyze(documents,rows):
-    from app.services.batch_review import analyze_batch
-    versions={d.id:_relationship_fingerprint(d) for d in documents}
-    states={k:r.state if versions.get(k[1])==r.source_fingerprint and versions.get(k[2])==r.related_fingerprint
-            else 'stale' for k,r in rows.items()}
-    return analyze_batch(documents,states)
-
-
-
 @router.post('/{client_id}/batch-analysis/refresh')
 async def refresh_batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_current_user)):
     """Refresh candidate links while preserving explicit reviewer decisions."""
     client=await company_for(db,user,client_id)
     await db.execute(select(Client.id).where(Client.id==client.id).with_for_update())
-    documents=(await db.execute(select(Document).where(Document.tenant_id==client.tenant_id,
-        Document.client_id==client.id,Document.status!='archived').order_by(Document.created_at,Document.id))).scalars().all()
-    by_id={doc.id:doc for doc in documents}
-    existing=(await db.execute(select(DocumentRelationship).where(DocumentRelationship.tenant_id==client.tenant_id,
-        DocumentRelationship.client_id==client.id).with_for_update())).scalars().all()
-    rows={(row.kind,row.source_document_id,row.related_document_id,row.source_locator):row for row in existing}
-    # Older refreshes marked even untouched suggestions stale and cleared reviewer
-    # metadata. Recover only unreviewed candidates. Human decisions stay version-bound.
-    from app.models.audit_log import AuditLog
-    reviewed = set()
-    if any(row.state == "stale" for row in existing):
-        reviewed = set((await db.execute(select(AuditLog.entity_id).where(
-            AuditLog.tenant_id==client.tenant_id, AuditLog.client_id==client.id,
-            AuditLog.entity_type=="document_relationship",
-            AuditLog.action.in_(["relationship_confirm","relationship_reject"])).distinct())).scalars())
-    fingerprints={d.id:_relationship_fingerprint(d) for d in documents}
-    for row in existing:
-        if (row.source_document_id not in fingerprints or row.related_document_id not in fingerprints
-                or row.state not in {"suggested","stale"} or row.reviewed_by or row.reviewed_at
-                or row.id in reviewed):
-            continue
-        current = fingerprints[row.source_document_id], fingerprints[row.related_document_id]
-        if row.state=="stale" or current!=(row.source_fingerprint,row.related_fingerprint):
-            row.state="suggested"
-            row.source_fingerprint,row.related_fingerprint=current
-            row.updated_at=datetime.utcnow()
-    analysis=_analyze(documents,rows)
-    present=set()
-    for link in analysis['relationships']:
-        left,right=link['documents']; source_doc=by_id.get(left['id']); related_doc=by_id.get(right['id'])
-        if not source_doc or not related_doc: continue
-        locator=link.get('source_locator') or ''
-        identity=(link['kind'],source_doc.id,related_doc.id,locator); present.add(identity)
-        left_fp,right_fp=fingerprints[source_doc.id],fingerprints[related_doc.id]
-        row=rows.get(identity)
-        if row is None:
-            row=DocumentRelationship(id=str(uuid.uuid4()),tenant_id=client.tenant_id,client_id=client.id,
-                kind=link['kind'],source_document_id=source_doc.id,related_document_id=related_doc.id,
-                source_locator=locator,state='suggested',confidence=link['confidence'],reasons=link['reasons'],
-                evidence=link['evidence'],source_fingerprint=left_fp,related_fingerprint=right_fp,
-                created_at=datetime.utcnow(),updated_at=datetime.utcnow())
-            db.add(row); rows[identity]=row
-        else:
-            changed=row.source_fingerprint!=left_fp or row.related_fingerprint!=right_fp
-            if changed:
-                row.state='stale'
-                row.reviewed_by=None
-                row.reviewed_at=None
-            if changed or row.reasons!=link['reasons'] or row.confidence!=link['confidence'] or row.evidence!=link['evidence']:
-                row.confidence=link['confidence']; row.reasons=link['reasons']; row.evidence=link['evidence']
-                row.source_fingerprint=left_fp; row.related_fingerprint=right_fp; row.updated_at=datetime.utcnow()
-        link.update(review_id=row.id,review_version=_version(row),reviewed_by=row.reviewed_by,
-                    reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None)
-    for identity,row in rows.items():
-        if identity not in present and row.state!='stale':
-            row.state='stale'; row.reasons=[*(row.reasons or []),'Candidate no longer matches the current batch evidence.']
-            row.updated_at=datetime.utcnow()
+    analysis=await synchronize(db,client)
     await db.commit()
     return analysis
 

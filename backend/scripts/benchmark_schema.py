@@ -158,6 +158,11 @@ class Labels(Strict):
         if self.status=="reviewed":
             require(self.reviewer and canonical(self.author,"folded")!=canonical(self.reviewer,"folded"),"Independent review required")
         for key,doc in self.documents.items():
+            from app.services.resolution import invalid_party
+            for field in ("vendor_name","buyer_name","party_name"):
+                name = doc.fields.get(field)
+                require(name is None or isinstance(name,str) and not invalid_party(name),
+                        f"Check {field} on original {key[:12]}. A heading or address cannot identify a party.")
             require(doc.fields.get("document_type") and set(doc.fields)==set(self.fields),"Missing type or incomplete fields")
             if self.stage!="current":
                 require(not (doc.vouchers or doc.links or doc.issues),"Extraction-only stage cannot score accounting")
