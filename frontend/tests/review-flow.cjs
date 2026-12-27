@@ -32,6 +32,9 @@ const path=require('node:path');
     issues:[{message:'Include these purchases in the batch: SUP-1',purchase_documents:['source-one']}],
     voucher:{...ready.voucher,id:'sale-voucher',type:'Sales',reference:'SALE-1'}};
   const all=[ready,waiting,sale];
+  const decision={id:'1'.repeat(64),version:'2'.repeat(64),code:'ledger_missing',category:'tally_setup',
+    title:'Choose the bank ledger',guidance:'Verify the account in Tally.',message:'Operating bank is missing.',
+    documents:[{file:'Service-invoice.png',id:'source-one',position:0}]};
   const sourceDoc={id:'source-one',file_name:'Service-invoice.png',document_type:'purchase_invoice',status:'voucher_created',can_correct:true,client_id:'company-one',updated_at:'2026-05-20T10:00:00',confidence_score:.95,
     extracted_data:{document_type:'purchase_invoice',document_number:'SUP-1',document_date:'2026-05-20',vendor_name:'Supplier LLC',vendor_trn:'100000000000002',buyer_name:'Sample Company',buyer_trn:'100000000000001',subtotal:100,vat_amount:5,total_amount:105,line_items:[{description:'Courier service',quantity:1,unit:'Service',unit_price:100,amount:100,vat_rate:5}]}};
   await context.route('**/*',async route=>{
@@ -51,6 +54,16 @@ const path=require('node:path');
    if(url.pathname.endsWith('/inventory-operations/work-order')){const posted=request.postDataJSON();if(posted.review_key){stockApproval=posted;body={state:'queued'};}else body={review_key:'stock-version',message:'Preview checked'};}
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
+   if(url.pathname.endsWith('/autopilot'))body={company_id:'company-one',source_version:'v1',tasks:[decision],
+       counts:{all:all.length,needs_attention:1,waiting_for_documents:1},setup:{master_discovery:'done'}};
+   if(url.pathname.endsWith('/autopilot/messages')){
+     const data=request.postDataJSON();
+     assert.equal(data.version,decision.version);
+     if(data.reply_to)decision.thread.answer=data.text;
+     else decision.thread={id:'thread',question:data.text,requested_by:'staff'};
+     body={saved:true};
+   }
+   if(url.pathname.endsWith('/autopilot/history'))body={events:[{id:'a',at:'2026-05-20T10:00:00',action:'review_requested',actor:'staff',entity:'review_question',entity_id:'source-one'}],more:false};
    if(url.pathname==='/api/v1/accounting-review/company-one/batch-analysis/refresh'){
     const invoice={id:"inv",file:"INV-20.pdf"},payment={id:"pay",file:"PAY-20.pdf"};
     body={documents:all.length,relationships:[{kind:"settlement_invoice",documents:[payment,invoice],reasons:["Reference matches"],
@@ -80,6 +93,28 @@ const path=require('node:path');
   await page.goto('http://127.0.0.1:3105/review');
   assert.equal(await page.getByRole('button',{name:'Upload a batch'}).isDisabled(),true);
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
+  await page.getByText('1 decision needs attention').waitFor();
+  await page.getByText('1 of 2 bank movements corroborated').waitFor();
+  await page.screenshot({path:path.join('test-results','autopilot.png'),fullPage:true,animations:'disabled'});
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  await page.getByRole('button',{name:'Review decisions',exact:true}).click();
+  await page.getByText('Ask a senior').click();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  await page.setViewportSize({width:1700,height:1000});
+  await page.getByLabel('Review note').fill('Which bank?');
+  await page.getByText('Send to review inbox').click();
+  await page.getByRole('button',{name:'Review inbox (1)'}).click();
+  await page.getByText('Answer question').click();
+  await page.getByLabel('Review note').fill('Check the statement.');
+  await page.getByText('Save answer').click();
+  await page.getByText('Check the statement.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Compare source and entry'}).click();
+  await page.getByRole('region',{name:'Source and proposed entry'}).waitFor();
+  await page.getByRole('button',{name:'History',exact:true}).click();
+  await page.getByText('review requested',{exact:true}).waitFor();
+  assert.equal(approval,null);
+  await page.getByRole('button',{name:'Professional Review',exact:true}).click();
   await page.getByRole('region',{name:'Batch links and reconciliation'}).waitFor();
   await page.getByText(/1 corroborated by source records/).waitFor();
   await page.getByText(/INV-20.pdf · AED 40.00/).click();
@@ -146,6 +181,7 @@ const path=require('node:path');
   assert.equal(stockApproval.review_key,'stock-version');assert.equal(stockApproval.plan.inputs[0].quantity,'2');
   await page.goto('http://127.0.0.1:3105/review');
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
+  await page.getByRole('button',{name:'Professional Review',exact:true}).click();
   await page.getByRole('tab',{name:/Waiting for supporting documents/}).click();
   await page.getByRole('button',{name:/Goods-invoice.pdf/}).waitFor();
   await page.getByRole('button',{name:/Service-invoice.png/}).waitFor({state:'hidden'});
@@ -159,6 +195,10 @@ const path=require('node:path');
   assert.deepEqual(errors,[]);
   await page.evaluate(()=>localStorage.setItem('clearbook_user',JSON.stringify({user_id:'test-staff',email:'staff@example.test',role:'ca_staff'})));
   await page.reload();await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
+  await page.getByRole('button',{name:'Guided Review',exact:true}).click();
+  await page.getByText('Check the statement.',{exact:true}).waitFor();
+  assert.equal(await page.getByText('Review company masters',{exact:true}).count(),0);
+  await page.getByRole('button',{name:'Professional Review',exact:true}).click();
   await page.getByRole('button',{name:/Service-invoice.png/}).waitFor();
   assert.equal(await page.getByRole('checkbox',{name:/I reviewed the source documents/}).count(),0);
   console.log(JSON.stringify({desktop:true,mobile:true,noHorizontalOverflow:true,approvalAttestation:true,versionBoundApproval:true,companyBoundUpload:true,globalCategoryFilter:true,staffApprovalHidden:true,approvalWithdrawal:true,sourceLineCorrection:true,sourceRevisionCheck:true,advancedTermsReview:true,stockPreviewInvalidation:true,stockApprovalAttestation:true,pageErrors:errors}));

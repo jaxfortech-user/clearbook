@@ -15,6 +15,7 @@ import { api, getClients, uploadDocument, type Client } from "@/lib/api";
 import { getAuthUser } from "@/lib/auth";
 import {BatchComparisons,CompareFields,type Comparisons} from "@/components/batch-comparisons";
 import styles from './review.module.css';
+import { AccountingAutopilot, useDecisions, type View } from "@/components/accounting-autopilot";
 
 type Entry = {ledger_name:string;is_debit:boolean;amount:number;bill_ref?:string};
 type SourceFieldEvidence = {field:string;value?:string;strength?:number;reason?:string;evidence?:{page?:number;text?:string;box?:number[];confidence?:number}|null};
@@ -34,7 +35,7 @@ const labels:Record<string,string>={ready_for_review:"Ready for review",awaiting
   waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
   supporting_document:"Supporting documents",unprepared:"Not prepared"};
 const button:React.CSSProperties={padding:"9px 14px",border:"1px solid var(--color-border-strong)",borderRadius:10,background:"white",cursor:"pointer"};
-const queueFilters=["all","ready_for_review","awaiting_purchase","needs_attention","waiting_for_documents","preparing","posting","posted","supporting_document"];
+const queueFilters=["all","ready_for_review","awaiting_purchase","needs_attention","waiting_for_documents","preparing","unprepared","posting","posted","supporting_document"];
 const evidenceNotice="Retained as supporting evidence; it does not post a separate financial voucher.";
 const primary:React.CSSProperties={...button,background:"var(--color-accent)",color:"white",borderColor:"var(--color-accent)"};
 const issueLabel:Record<IssueCategory,string>={bank_reconciliation:"Bank reconciliation",inventory_decision:"Inventory mapping",tally_setup:"Company masters",extraction_evidence:"Extraction evidence",accounting_decision:"Accounting decision",supporting_evidence:"Supporting document",workflow_review:"Workflow review"};
@@ -64,6 +65,40 @@ export default function AccountingReviewPage(){
   const initialPreparation=useRef(new Set<string>());
   const [canApprove,setCanApprove]=useState(false);
   const [collapsedMonths,setCollapsedMonths]=useState<Record<string,boolean>>({});
+  const [view,setView]=useState<View>("auto");
+  const [focus,setFocus]=useState<{id:string;offset:number}|null>(null);
+  const [loadedPage,setLoadedPage]=useState("");
+  const revision=queue.items.map(r=>[r.document_id,r.state,r.prepared_at,r.source_version].join("/")).join("|");
+  const workspace=useDecisions(client,revision+"-"+analysisRequest);
+  const workspaceVersion=workspace.data?.source_version;
+  const pageRequest=useRef(0);
+  const navigate=(target:string)=>requestAnimationFrame(()=>document.getElementById(target)?.scrollIntoView({block:"start"}));
+  function changeView(v:View){
+    setMasterClient("");
+    setView(v);setFocus(null);setActive(null);setPreview(null);setAttested(false);
+  }
+  function showQueue(state:string){
+    changeView("professional");setFilter(state);setOffset(0);navigate("company-queue");
+  }
+  function showMasters(){
+    if(!canApprove)return;
+    setMasterClient(client);navigate("master-review");
+  }
+  function showSource(d:{id:string;position:number}){
+    setMasterClient("");setPreview(null);setActive(null);
+    const start=Math.floor(d.position/50)*50;
+    setFilter("all");setOffset(start);setFocus({id:d.id,offset:start});
+  }
+  useEffect(()=>{
+    if(!focus||loading||filter!=="all"||offset!==focus.offset||loadedPage!==client+"/"+offset+"/all")return;
+    if(queue.items.some(i=>i.document_id===focus.id)){
+      setActive(focus.id);setFocus(null);
+    }else{
+      setFocus(null);setError("The queue changed. Reopen the document from the updated decision list.");
+      workspace.reload();
+    }
+  },[queue,focus,loading,filter,offset,client,loadedPage]);
+  useEffect(()=>{changeView("auto");setFilter("all");setOffset(0);},[client]);
   useEffect(()=>{getClients().then(rows=>{
     setClients(rows);
     const requested=chosenCompany(rows);
@@ -95,13 +130,14 @@ export default function AccountingReviewPage(){
   }
   useEffect(()=>{
     setAttested(false);setActive(null);setPreview(null);
-    setQueue({items:[],total:0,company:''});setLoading(!!client);
+    setLoadedPage("");setQueue({items:[],total:0,company:''});setLoading(!!client);
     if(!client){setQueue({items:[],total:0,company:""});return;}
     let cancelled=false;
-    const poll=async()=>{try{
+    const poll=async()=>{const request=++pageRequest.current;try{
       const value=await api.get<Queue>(`/api/v1/accounting-review/${client}?offset=${offset}&limit=50&state=${filter}`);
-      if(cancelled)return;
+      if(cancelled||request!==pageRequest.current)return;
       setQueue(value);
+      setLoadedPage(client+"/"+offset+"/"+filter);
       setLoading(false);
       if(value.has_unprepared&&!initialPreparation.current.has(client)){
         initialPreparation.current.add(client);
@@ -117,7 +153,9 @@ export default function AccountingReviewPage(){
         return next;
       });
     }catch(e){if(!cancelled){setLoading(false);setError(e instanceof Error?e.message:"Could not load the queue");}}};
-    void poll();const timer=setInterval(poll,5000);return()=>{cancelled=true;clearInterval(timer);};
+    let timer:ReturnType<typeof setTimeout>;
+    const loop=async()=>{await poll();if(!cancelled)timer=setTimeout(loop,5000);};
+    void loop();return()=>{cancelled=true;++pageRequest.current;clearTimeout(timer);};
   },[client,offset,filter]);
   useEffect(()=>{
     setBatchAnalysis(undefined);if(!client)return;
@@ -129,8 +167,8 @@ export default function AccountingReviewPage(){
       catch(e){if(!cancelled)setError(e instanceof Error?e.message:"Could not analyze the company document batch.");}};
     const timer=setTimeout(load,350);
     return()=>{cancelled=true;clearTimeout(timer);};
-  },[client,queue.total,queue.counts?.preparing,analysisRequest,batchVersions]);
-  const item=queue.items.find(i=>i.document_id===active);
+  },[client,queue.counts?.all,queue.counts?.preparing,analysisRequest,workspaceVersion||batchVersions,workspace.data?.relationship_version]);
+  const item=loadedPage===client+"/"+offset+"/"+filter?queue.items.find(i=>i.document_id===active):undefined;
   useEffect(()=>{
     if(active){
       detailPanel.current?.scrollIntoView({behavior:"smooth",block:"start"});
@@ -144,7 +182,12 @@ export default function AccountingReviewPage(){
     return()=>{cancelled=true;};
   },[active,client]); // A signed URL is refreshed when the selected source changes.
 
-  async function refresh(){if(client)setQueue(await api.get<Queue>(`/api/v1/accounting-review/${client}?offset=${offset}&limit=50&state=${filter}`));}
+  async function refresh(){
+    if(!client)return;
+    const request=++pageRequest.current;
+    const result=await api.get<Queue>(`/api/v1/accounting-review/${client}?offset=${offset}&limit=50&state=${filter}`);
+    if(request===pageRequest.current){setQueue(result);workspace.reload();}
+  }
   async function prepare(){setBusy(true);setError("");try{
     await api.post(`/api/v1/accounting-review/${client}/prepare`,{});setMessage("Preparation requested. The queue updates automatically.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Preparation failed");}finally{setBusy(false);}}
@@ -222,7 +265,7 @@ export default function AccountingReviewPage(){
     (groups[month]??=[]).push(row);return groups;
   },{})).sort(([a],[b])=>b.localeCompare(a));
   function monthLabel(month:string){if(month==="undated")return "Date to confirm";if(month==="supporting-evidence")return "Supporting evidence";const date=new Date(`${month}-01T12:00:00`);return Number.isNaN(date.valueOf())?month:date.toLocaleDateString(undefined,{month:"long",year:"numeric"});}
-  return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Upload, review and track company documents"/>
+  return <div style={{background:"var(--color-background-soft)",minHeight:"100vh"}}><Topbar title="Accounting review" subtitle="Automatic preparation and accountant review"/>
     <main className={styles.page}>
       <div className={styles.toolbar}>
         <label className={styles.companyField}>Company <select aria-label="Company" value={company} disabled={busy} style={button} onChange={e=>{setMasterClient("");setCompany(rememberCompany(e.target.value));setOffset(0);setError("");setMessage("");}}><option value="">Select a company</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
@@ -233,19 +276,24 @@ export default function AccountingReviewPage(){
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
         <button style={primary} disabled={!company||busy||client!==company} onClick={()=>input.current?.click()}>Upload a batch</button>
         <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && canApprove && <button style={button} disabled={busy} aria-expanded={masterClient===client}
-          onClick={()=>setMasterClient(masterClient===client ? "" : client)}>{masterClient===client ? "Close master review" : "Review Tally masters"}</button>}
+          onClick={()=>masterClient===client?setMasterClient(""):showMasters()}>{masterClient===client ? "Close master review" : "Review Tally masters"}</button>}
         <p className={styles.uploadHint}>PDF, JPEG, PNG or WebP · up to 25 MB per file. You can upload invoices and supporting notes in any order.</p>
       </div>
       {message&&<p role="status" style={{padding:12,background:"#ecfdf5",borderRadius:8}}>{message}</p>}
       {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#991b1b",whiteSpace:"pre-wrap",borderRadius:8}}>{error}</p>}
       {client&&<>
+      <AccountingAutopilot key={client} client={client} view={view} change={changeView}
+        workspace={workspace} analysis={batchAnalysis} busy={busy} admin={canApprove}
+        openSource={showSource} queue={showQueue} masters={showMasters}
+        evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
       {trackingCount>0 && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
         <strong>{trackingWarning}</strong>
         <p>{trackingCount} documents on this page need tracking. Activate Receipt Note and Delivery Note in Tally, then refresh checks.</p>
         <Link className="underline" href={`/clients/${client}?tab=tally`}>Open company settings</Link>
       </div>}
-      {canApprove && masterClient===client && <CompanyTallySetup key={client} clientId={client} mastersOnly />}
-      {batchAnalysis&&<section aria-label="Batch links and reconciliation" className={styles.panel}>
+      {canApprove && masterClient===client && <div id="master-review" className="scroll-mt-20"><CompanyTallySetup key={client} clientId={client} mastersOnly /></div>}
+      {view==="professional"&&<>
+      {batchAnalysis&&<section id="batch-evidence" aria-label="Batch links and reconciliation" className={styles.panel}>
         <h2 className={styles.detailTitle}>Batch links and reconciliation</h2>
         <button style={button} disabled={busy} onClick={()=>setAnalysisRequest(n=>n+1)}>Refresh batch evidence</button><p>{batchAnalysis.documents} extracted documents · {batchAnalysis.summary.strong_candidates} strong link candidates · {batchAnalysis.summary.candidates} other candidates · {batchAnalysis.summary.conflicts} conflicts · {batchAnalysis.summary.missing_support} missing invoice links</p>
         <p>These totals use uploaded sources. Confirming a link records your review. Voucher preparation still requires verified originals, and posting requires separate approval.</p>
@@ -266,7 +314,7 @@ export default function AccountingReviewPage(){
           </li>)}</ul>
         </details>}
       </section>}
-      <section aria-label="Document queue" className={styles.queue}>
+      <section id="company-queue" aria-label="Document queue" className={styles.queue} style={{scrollMarginTop:80}}>
         <header className={styles.queueHeader}><h2><List size={19} aria-hidden /> Review queue</h2></header>
         <div className={styles.queueBody}>
           <div role="tablist" aria-label="Review queue categories" className={styles.filters}>
@@ -352,7 +400,7 @@ export default function AccountingReviewPage(){
                       {issues.map((issue,index)=>otherIssues(issue.message) && <p key={index} data-issue-code={issue.code}><strong>{issueLabel[issue.category||"workflow_review"]}</strong> {issue.fields?.length ? " · "+issue.fields.map(f=>f.replaceAll("_"," ")).join(", ")+" · " : " · "}{otherIssues(issue.message)}{" "}
                         {issue.category==="bank_reconciliation" && <Link href="/bank-rec" className="underline">Match statement</Link>}
                         {issue.category==="extraction_evidence" && <Link href={`/documents/${row.document_id}`} className="underline">Check source</Link>}
-                        {["inventory_decision","tally_setup"].includes(issue.category||"") && <button onClick={()=>setMasterClient(client)}>Review masters</button>}
+                        {canApprove&&["inventory_decision","tally_setup"].includes(issue.category||"") && <button onClick={showMasters}>Review masters</button>}
                       </p>)}
                       {showJobMessage&&<p className={styles.jobMessage}>{jobMessage}</p>}
                     </div>}
@@ -377,7 +425,8 @@ export default function AccountingReviewPage(){
           </div>}
         </div>
       </section>
-        <section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" className={styles.panel}>
+      </>}
+        {(view==="professional"||item)&&<section ref={detailPanel} id="source-and-proposed-entry" aria-label="Source and proposed entry" aria-live="polite" className={styles.panel}>
           {!item?<p>Select a document to compare its source and proposed entry.</p>:<><h2 className={styles.detailTitle}>{item.file_name}</h2>
             {!!item.source_checks?.length&&item.state==="needs_attention"&&<div style={{padding:12,background:"#fff8e9",color:"#814007",borderRadius:8,maxHeight:200,overflow:"auto"}}>
               <strong>Source checks</strong>
@@ -420,7 +469,7 @@ export default function AccountingReviewPage(){
             </>}
             </div></div>
           </>}
-        </section>
+        </section>}
       </>}
     </main></div>;
 }

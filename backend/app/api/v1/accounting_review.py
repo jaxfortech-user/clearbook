@@ -49,7 +49,7 @@ def queue_selection(client):
         (Document.status=='failed','needs_attention'),(stale,'needs_attention'),
         else_=func.coalesce(AccountingReview.state,'unprepared'))
     query=(select(Document).outerjoin(AccountingReview,and_(AccountingReview.document_id==Document.id,
-        AccountingReview.tenant_id==client.tenant_id)).outerjoin(Voucher,Voucher.id==latest_voucher)
+        AccountingReview.tenant_id==client.tenant_id,AccountingReview.client_id==client.id)).outerjoin(Voucher,Voucher.id==latest_voucher)
         .where(Document.tenant_id==client.tenant_id,Document.client_id==client.id,Document.status!='archived'))
     return query,state
 
@@ -107,14 +107,14 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
         ~select(Voucher.id).where(Voucher.document_id==Document.id,Voucher.tenant_id==client.tenant_id,
             Voucher.status.in_(POSTED),Voucher.tally_verified_at.is_not(None)).exists(),
         ~select(AccountingReview.document_id).where(AccountingReview.document_id==Document.id,
-            AccountingReview.tenant_id==client.tenant_id).exists()).limit(1))).first()
+            AccountingReview.tenant_id==client.tenant_id, AccountingReview.client_id==client.id).exists()).limit(1))).first()
     if state!='all': selection=selection.where(state_expression==state)
     page=(await db.execute(selection.add_columns(state_expression.label('queue_state'))
         .order_by(Document.created_at.desc(),Document.id).offset(offset).limit(limit))).all()
     docs=[row[0] for row in page]; states={row[0].id:row[1] for row in page}
     ids=[d.id for d in docs]
     reviews=(await db.execute(select(AccountingReview).where(AccountingReview.tenant_id==client.tenant_id,
-        AccountingReview.document_id.in_(ids)))).scalars().all() if ids else []
+        AccountingReview.client_id==client.id, AccountingReview.document_id.in_(ids)))).scalars().all() if ids else []
     vouchers=(await db.execute(select(Voucher).where(Voucher.tenant_id==client.tenant_id,
         Voucher.client_id==client.id,Voucher.document_id.in_(ids)))).scalars().all() if ids else []
     by_doc={}
@@ -175,6 +175,84 @@ async def review_queue(client_id:str,offset:int=Query(0,ge=0),limit:int=Query(50
                            'message':work[0].result.get('message')} if work else None)})
     return {'items':items,'total':total,'offset':offset,'limit':limit,'company':client.name,
         'counts':{**counts,'all':all_total},'has_unprepared':bool(unprepared)}
+
+async def decision_snapshot(db, client):
+    from app.services.autopilot import project, annotate
+    snapshot = await project(db, client, *queue_selection(client), issue_category)
+    await annotate(db, client, snapshot["tasks"])
+    return snapshot
+
+
+@router.get('/{client_id}/autopilot')
+async def autopilot(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await company_for(db, user, client_id)
+    snapshot = await decision_snapshot(db, client)
+    from app.services.master_workflow import status
+    setup = await status(db, client)
+    snapshot["setup"] = {key: value["state"] for key, value in setup.items()}
+    # Only human link decisions should wake other review screens. Using updated_at
+    # would cause suggestion refreshes in two browsers to trigger each other.
+    reviewed = (await db.execute(select(func.max(DocumentRelationship.reviewed_at)).where(
+        DocumentRelationship.tenant_id == client.tenant_id,
+        DocumentRelationship.client_id == client.id))).scalar_one()
+    snapshot["relationship_version"] = reviewed.isoformat() if reviewed else None
+    return snapshot
+
+
+@router.get('/{client_id}/autopilot/history')
+async def review_history(client_id: str, offset: int = Query(0, ge=0), db=Depends(get_db), user=Depends(get_current_user)):
+    from app.models.audit_log import AuditLog
+    from app.services.autopilot import audit_scope
+    client = await company_for(db, user, client_id)
+    rows = (await db.execute(audit_scope(client).where(AuditLog.entity_type.in_(
+        ("review_question", "document", "document_relationship", "client", "voucher", "tally_setup_job")
+    )).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).offset(offset).limit(26))).scalars().all()
+    return dict(more=len(rows)>25, events=[
+        dict(id=row.id, action=row.action, actor=row.actor, at=row.created_at.isoformat(),
+             entity=row.entity_type, entity_id=row.entity_id,
+             note=(row.details or {}).get("answer") or (row.details or {}).get("question")
+             if row.entity_type=="review_question" else None)
+        for row in rows[:25]])
+
+
+class ReviewMessage(BaseModel):
+    task: str = Field(pattern="^[0-9a-f]{64}$")
+    version: str = Field(pattern="^[0-9a-f]{64}$")
+    text: str = Field(min_length=1, max_length=800)
+    reply_to: str | None = Field(default=None, min_length=1, max_length=36)
+
+
+@router.post('/{client_id}/autopilot/messages')
+async def review_message(client_id: str, body: ReviewMessage, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await company_for(db, user, client_id)
+    if body.reply_to and user.role not in ("ca_admin", "super_admin"):
+        raise HTTPException(403, "Only an accounting administrator can answer review requests.")
+    if not body.text.strip():
+        raise HTTPException(422, "Enter a question or answer.")
+    # Serialize inbox changes per workspace, including retries from another browser.
+    await db.execute(select(Client.id).where(Client.id==client.id, Client.tenant_id==client.tenant_id).with_for_update())
+    await db.refresh(client)
+    snapshot = await decision_snapshot(db, client)
+    task = next((t for t in snapshot["tasks"] if t["id"]==body.task and t["version"]==body.version), None)
+    if not task:
+        raise HTTPException(409, "This decision changed. Refresh and review the current evidence.")
+    thread = task.get("thread")
+    if body.reply_to:
+        if not thread or thread["id"] != body.reply_to or thread["answer"]:
+            raise HTTPException(409, "This request is no longer open.")
+        details = dict(question=thread["question"], requested_by=thread["requested_by"],
+                       answer=body.text.strip(), reply_to=body.reply_to)
+    else:
+        if thread:
+            raise HTTPException(409, "A review request already exists for this decision version.")
+        details = dict(question=body.text.strip(), requested_by=user.email)
+    await audit_log(db, "review_question", task["documents"][0]["id"],
+                    "review_answered" if body.reply_to else "review_requested",
+                    tenant_id=client.tenant_id, client_id=client.id, actor=user.email,
+                    details={**details, "task":body.task, "version":body.version, "code":task["code"]})
+    await db.commit()
+    return {"saved":True}
+
 
 @router.get('/{client_id}/batch-analysis')
 async def batch_analysis(client_id:str,db=Depends(get_db),user=Depends(get_current_user)):

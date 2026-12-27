@@ -45,6 +45,61 @@ class Adapter:
         with self.session.begin_nested(): yield
 
 class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_autopilot_groups_ledger_dependencies_and_versions_questions(self):
+        from app.api.v1.accounting_review import autopilot, review_message, ReviewMessage, review_history
+        from app.models.audit_log import AuditLog
+        for i in range(53):
+            doc = Document(id=f"other-{i}", tenant_id=self.client.tenant_id, client_id=self.client.id,
+                file_name="same.pdf", s3_key=f"other/{i}", file_type="pdf", status="extracted",
+                uploaded_by=self.user.email)
+            self.db.add(doc)
+            await set_review(self.db, doc, "needs_attention", [
+                {"message":"Ledger 'Operating Bank' is missing. Review its company master setup"},
+                {"message":"vendor_trn: Check TRN"}])
+        await self.db.commit()
+        async def load():
+            return await autopilot(self.client.id, self.db, self.user)
+        snapshot = await load()
+        self.assertEqual(snapshot["counts"]["all"], 54)
+        self.assertEqual(len(snapshot["tasks"]), 54)
+        task = next(t for t in snapshot["tasks"] if t["code"]=="ledger_missing")
+        self.assertEqual(len(task["documents"]), 53)
+        self.assertGreaterEqual(task["documents"][-1]["position"], 52)
+        self.assertFalse(self.session.query(AuditLog).count())
+        async def send(reply=None):
+            return await review_message(self.client.id, ReviewMessage(task=task["id"],version=task["version"],
+                text="Verify this account", reply_to=reply), self.db, self.user)
+        self.user.role = "ca_staff"
+        await send()
+        # An unchanged preparation must not discard an unanswered question.
+        await set_review(self.db, doc, "needs_attention", [
+            {"message":"Ledger 'Operating Bank' is missing. Review its company master setup"},
+            {"message":"vendor_trn: Check TRN"}])
+        await self.db.commit()
+        thread = next(t["thread"] for t in (await load())["tasks"] if t.get("thread"))
+        with self.assertRaises(HTTPException) as forbidden:
+            await send(thread["id"])
+        self.assertEqual(forbidden.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as duplicate:
+            await send()
+        self.assertEqual(duplicate.exception.status_code, 409)
+        self.user.role = "ca_admin"
+        await send(thread["id"])
+        history = await review_history(self.client.id, 0, self.db, self.user)
+        self.assertEqual([e["action"] for e in history["events"]], ["review_answered","review_requested"])
+        self.assertEqual((await load())["counts"]["needs_attention"], 53)
+        self.assertEqual(self.v.status, "draft")
+        doc.status = "archived"
+        await self.db.commit()
+        with self.assertRaises(HTTPException) as stale:
+            await send()
+        self.assertEqual(stale.exception.status_code,409)
+        self.assertFalse(any(t.get("thread") for t in (await load())["tasks"]))
+        self.user.tenant_id = "other"
+        with self.assertRaises(HTTPException) as denied:
+            await load()
+        self.assertEqual(denied.exception.status_code,404)
+
     async def test_recovery_refresh_preserves_reviewed_sources_and_existing_vouchers(self):
         from app.services.accounting_jobs import recover_pending_source
         from app.models.audit_log import AuditLog
@@ -497,6 +552,13 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             pdf.new_page().insert_text((40, 40), source)
             pdf.save(path)
         async def choose_expense(db,client,data): return {**data,'default_expense_ledger':'Courier Charges'}
+        async def compare_batch():
+            task = await jobs.claim_job()
+            self.assertEqual(task.action, "batch_analysis")
+            result = await jobs.execute_job(task)
+            self.assertEqual(result["state"], "done")
+            self.assertGreaterEqual(result["documents"], 1)
+            await jobs.finish(task, result["state"], result)
         async def discover():
             from xml.etree import ElementTree as ET
             from app.services import ledger_import
@@ -522,6 +584,7 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             await discover()
             prepare_job=await jobs.claim_job(); self.assertEqual(prepare_job.action,'prepare')
             outcome=await jobs.execute_job(prepare_job); await jobs.finish(prepare_job,outcome['state'],outcome)
+            await compare_batch()
             self.session.expire_all()
             queue=await review_queue(self.client.id,0,50,self.db,self.user)
             row=queue['items'][0]; self.assertEqual(row['state'],'ready_for_review',row['issues'])
@@ -534,6 +597,7 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             await discover()
             revision_job=await jobs.claim_job(); self.assertEqual(revision_job.action,'prepare')
             outcome=await jobs.execute_job(revision_job); await jobs.finish(revision_job,outcome['state'],outcome)
+            await compare_batch()
             self.session.expire_all()
             queue=await review_queue(self.client.id,0,50,self.db,self.user)
             row=queue['items'][0]
@@ -543,6 +607,7 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
                 SourceReview(reviewed=True,fingerprint=source_fingerprint(fresh_source)),self.db,self.user)
             check=await jobs.claim_job()
             outcome=await jobs.execute_job(check); await jobs.finish(check,outcome['state'],outcome)
+            await compare_batch()
             self.session.expire_all()
             row=(await review_queue(self.client.id,0,50,self.db,self.user))['items'][0]
             self.assertEqual(row['state'],'ready_for_review',row['issues'])

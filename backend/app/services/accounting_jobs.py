@@ -109,6 +109,17 @@ async def finish(job,state,result,delay=0):
         owned.state=state; owned.result=result; owned.lease_token=None; owned.lease_until=None
         owned.rerun_requested=False; owned.available_at=datetime.utcnow()+timedelta(seconds=delay)
         owned.updated_at=datetime.utcnow()
+        # Store the refresh with the final preparation result so closing the browser
+        # or restarting the worker cannot lose the batch comparison.
+        if owned.action == "prepare" and owned.client_id and state in ("done", "needs_attention"):
+            pending = (await db.execute(select(AccountingJob.id).where(
+                AccountingJob.tenant_id == owned.tenant_id, AccountingJob.client_id == owned.client_id,
+                AccountingJob.id != owned.id, AccountingJob.action in ("prepare", "batch_analysis"),
+                AccountingJob.state == "queued").limit(1))).first()
+            if not pending:
+                await enqueue(db, tenant_id=owned.tenant_id, client_id=owned.client_id,
+                    actor_id=owned.actor_id, action="batch_analysis", target_id=owned.client_id,
+                    request_key=f"analysis:{owned.id}:{owned.attempts}")
         await db.commit()
 
 async def recover_pending_source(db, doc, user):
@@ -160,6 +171,11 @@ async def execute_job(job):
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
         from app.services.subscriptions import subscription, require_active
         require_active(await subscription(db, job.tenant_id))
+        if job.action == "batch_analysis":
+            from app.api.v1.accounting_review import refresh_batch_analysis
+            analysis = await refresh_batch_analysis(job.client_id, db, user)
+            return {"state": "done", "documents": analysis["documents"],
+                    "relationships": len(analysis["relationships"])}
         if job.action=='inventory_transform':
             from app.services.inventory_transformations import process
             return await process(db,job,user)
