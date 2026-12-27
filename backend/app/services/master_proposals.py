@@ -262,6 +262,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         normalized.append(doc)
     documents = normalized
     ledgers, people, stock, warnings = {}, {}, {}, []
+    decisions = defaultdict(list)
     observations, ledger_evidence = defaultdict(list), defaultdict(list)
     warehouse_sources = defaultdict(set)
     warehouse_conflicts = set()
@@ -436,6 +437,9 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 coverage and (not coverage.get("complete") or coverage.get("processed_pages") != coverage.get("total_pages"))):
             warnings.append(f"{doc.file_name} · Resolve extraction exceptions in Accounting Review.")
             continue
+        if data.get("document_type") == "purchase_order" and not getattr(doc, "corrections", None):
+            from app.services.document_intelligence import repair_wrapped_fields
+            data = repair_wrapped_fields(data)
         checks = data.get("intelligence") or {}
         if checks.get("blocked"):
             warnings.append(f"{doc.file_name} - Check multiple invoices before generating masters.")
@@ -456,7 +460,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         for account, evidence in ledger_proofs(doc, data, score):
             ledger_evidence[account].append(evidence)
         if checks.get("issues"):
-            warnings.append(f"{doc.file_name} - Review source field checks before approving masters.")
+            details = " · ".join(dict.fromkeys(str(issue) for issue in checks["issues"]))
+            warnings.append(f"{doc.file_name} - Review source field checks before approving masters. {details}")
         if score < AUTO_SCORE:
             warnings.append(f"{doc.file_name} · Low extraction confidence ({score}/100). Check the source.")
         if data.get('document_type')=='manufacturing_work_order':
@@ -693,14 +698,12 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 # A suggested alias is never silently learned here. The company
                 # mapping endpoint records it only after an explicit reviewer action.
                 row["selected"] = False
-                warnings.append(f"{row['name']} · Possible Tally item match: {best['name']} ({best['confidence']}/100). Confirm the mapping.")
+                decisions[id(row)].append(f"Possible Tally item match: {best['name']} ({best['confidence']}/100). Confirm the mapping.")
         if not row["existing"] and not row["selected"]:
-            if row["parent_group"] == "Primary":
-                warnings.append(f"{row['name']} - {row['reason']}.")
             if not batch_ready:
-                warnings.append(f"{row['name']} - Confirm the batch against the source.")
+                decisions[id(row)].append("Confirm the batch against the source.")
             if row["confidence"] < AUTO_SCORE and row["parent_group"] != "Primary":
-                warnings.append(f"{row['name']} - Review the source evidence.")
+                decisions[id(row)].append("Review the source evidence.")
     equivalents = defaultdict(list)
     from app.services.source_decisions import expense_signature
     similar_expenses = defaultdict(list)
@@ -710,7 +713,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if row["name"] and row["group"] not in chart.PARTIES:
             equivalents[equivalent_account(row["name"])].append(row)
         if row["action"] == "Conflict":
-            warnings.append(f"{row['name']} · {row['note']}")
+            decisions[id(row)].append(row["note"])
         if key(row["name"]) in stock:
             row["selected"] = False
             warnings.append(f"{row['name']} · Both a ledger and a stock item. Confirm intended use.")
@@ -721,7 +724,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         elif row["source"] == "Client ledger":
             row["confidence"] = 80
         elif not row["selected"] and row["action"] == "Create" and row["group"] not in ("Bank Accounts","Duties & Taxes"):
-            warnings.append(f"{row['name']} · Confirm this account against the source before selection.")
+            decisions[id(row)].append("Confirm this account against the source before selection.")
     for rows in similar_expenses.values():
         if len({equivalent_account(r["name"]) for r in rows}) > 1:
             for row in rows:
@@ -764,12 +767,15 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 matched[group_key].add("unit" if parts[-1]=="per" else parts[-1])
         if row["selected"] and not live and not any(set(required) <= names for names in matched.values()):
             row["selected"] = False
-            warnings.append(f"{label} - No independent source match at the selection threshold.")
+            decisions[id(row)].append("No independent source match at the selection threshold.")
 
     for person in people.values():
         prefix = "vendor" if person["data"]["kind"] == "supplier" else "buyer"
         attach(person, [prefix + "_name", prefix + "_trn"], person["data"]["name"], person.get("existing"), [prefix+"_name", prefix+"_trn"])
         explain(person)
+    from app.services.warehouse_review import proposals
+    warehouses = proposals(warehouse_sources, catalog, locations, warehouse_conflicts)
+    verified = {w["source"]: w["target"] for w in warehouses if w["target"]}
     for row in stock.values():
         def relevant(data):
             return [f"line_items.{i}.{field}" for i,line in enumerate(data.get("line_items") or [])
@@ -778,12 +784,12 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                             item_code(line.get("item_code") or line.get("sku"))) == item_code(row["name"]))
                     for field in ("description","quantity","unit","per","sku","item_code")]
         attach(row, relevant, f"{row['name']} / {row['unit']} / {row['parent_group']}", row["existing"], ["description","quantity","unit"])
-        reasons = stock_summary(row, observations, catalog, locations)
+        reasons = stock_summary(row, observations, catalog, verified)
         reasons.extend(limits[key(row["name"])])
         if limits[key(row["name"])]:
             row["selected"] = False
         if not row["existing"] and row["confidence"] == 65 and (row["parent_group"]=="Primary" or
-                row["reason"].startswith("Suggested from product")):
+                "Confirm the suggested stock group" in reasons):
             reasons.append("Selection capped at 65/100 until the stock group is verified")
         if row["parent_group"] == "Primary" and not row["existing"]:
             reasons.append(row["reason"])
@@ -799,7 +805,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if group in ("Bank Accounts", "Duties & Taxes") and (not live or group=="Duties & Taxes" and not row.get("rate")):
             row["selected"] = False
             if row["name"]:
-                warnings.append(f"{row['name']} - Verify the account and company settings before selection.")
+                decisions[id(row)].append("Verify the account and company settings before selection.")
         def ledger_fields(data):
             if group in ("Bank Accounts", "Cash-in-Hand"):
                 return [field for field in ("cash_account","bank_account","bank_name","bank_ledger","account_number","payment_account")
@@ -840,12 +846,31 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             reasons.append("Same expense group and matching terms: " + ", ".join(row["similar_accounts"]))
         explain(row, reasons)
 
-    from app.services.warehouse_review import proposals
+    exceptions = [dict(kind="source", message=w) for w in dict.fromkeys(warnings)]
+    for i, w in enumerate(warehouses):
+        if not w["target"]:
+            action = ("Resolve conflicting warehouse evidence" if w["conflict"] else
+                      f"Review possible match to {w['suggestion']}" if w["suggestion"] else
+                      "Match or approve creation" if w["can_create"] else "Match in Tally Setup")
+            exceptions.append(dict(kind="warehouses", index=i, message=f"{w['source']} · {action}"))
+    for kind, collection in (("items", stock), ("ledgers", ledgers), ("parties", people)):
+        for i, row in enumerate(collection.values()):
+            if row["selected"] or row.get("purpose") == "Optional starter":
+                continue
+            reasons = decisions[id(row)]
+            if kind == "items" and not row["existing"]:
+                reasons.extend(r for r in row["review_reasons"] if r != "Match the printed warehouse in Tally"
+                               and not r.startswith("Selection capped"))
+            if kind == "ledgers" and row["purpose"] == "Required by documents" and not reasons:
+                reasons.extend(row["review_reasons"])
+            if reasons:
+                label = row["data"]["name"] if kind == "parties" else row["name"]
+                exceptions.append(dict(kind=kind, index=i, message=label+" · "+" · ".join(dict.fromkeys(reasons))))
     return dict(company=client.tally_company, company_guid=catalog["company_guid"], client_id=client.id,
-                warehouses=proposals(warehouse_sources, catalog, locations, warehouse_conflicts),
+                warehouses=warehouses, stock_groups=sorted(catalog.get("stock_groups", [])),
                 godowns=sorted(catalog.get("godowns",[])),
                 ledgers=list(ledgers.values()), parties=list(people.values()), items=list(stock.values()),
-                warnings=list(dict.fromkeys(warnings)), documents=len(documents))
+                exceptions=exceptions, warnings=[e["message"] for e in exceptions], documents=len(documents))
 
 
 async def generate(db, client, user, *, discovery=False):

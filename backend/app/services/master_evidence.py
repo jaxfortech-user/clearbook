@@ -74,14 +74,12 @@ def add_stock_observations(index, doc, data, score):
         index[ident].append((doc, i, label, line, sorted(locations), batch, score, data.get("location_review")))
 
 
-def stock_summary(row, index, catalog, mappings=None):
+def stock_summary(row, index, catalog, verified_locations):
     codes, _ = stock_identity(row)
     if len(codes) > 1:
         row["selected"] = False
         return ["Check conflicting product codes"]
     ident = ("sku", next(iter(codes))) if codes else ("label", key(row["name"]))
-    known = {key(s): s for s in catalog.get("godowns", [])}
-    known.update({k:v for k,v in (mappings or {}).items() if v in catalog.get("godowns", [])})
     known_batches = {key(s) for s in catalog.get("batches", {}).get(row["name"], [])}
     locations, batches, issues = set(), set(), set()
     for doc, i, label, line, places, batch, score, conflict in index.get(ident, []):
@@ -94,27 +92,36 @@ def stock_summary(row, index, catalog, mappings=None):
         if conflict:
             issues.add(conflict)
         for place in places:
-            locations.add(known.get(key(place), place))
+            locations.add(place)
             row["evidence"].append(proof(doc, "godown", place, place, score))
         if batch:
             batches.add(batch)
             row["evidence"].append(proof(doc, f"line_items.{i}.batch", batch,
                 line["batch_evidence"], score))
-    row["warehouses"] = [dict(name=s, verified=key(s) in known) for s in sorted(locations)]
+    row["warehouses"] = [dict(name=s, verified=s in verified_locations)
+                         for s in sorted(locations)]
     row["batches"] = [dict(name=s, verified=key(s) in known_batches) for s in sorted(batches)]
     if len(locations) > 1:
         issues.add("Multiple warehouses. Check each allocation")
-    if any(key(s) not in known for s in locations):
+    if any(s not in verified_locations for s in locations):
         issues.add("Match the printed warehouse in Tally")
     if batches and not row["batchwise"]:
         issues.add("Confirm batch tracking for the printed lots")
     if not row["existing"] and row["parent_group"] == "Primary" and row["reason"] == "Confirm stock group":
         suggestion = category_hint(row["name"])
         if suggestion:
-            groups = {key(g): g for g in catalog.get("stock_groups", [])}
-            row.update(parent_group=groups.get(key(suggestion), suggestion),
-                       reason="Suggested from product description. Confirm the group", selected=False)
-            issues.add("Confirm the suggested stock group")
+            from app.services.master_proposals import safe_group
+            groups = [g for g in catalog.get("stock_groups", []) if safe_group(g)]
+            exact = [g for g in groups if key(g) == key(suggestion)]
+            related = exact or [g for g in groups if category_hint(g) == suggestion]
+            if len(related) > 1:
+                row.update(reason="Multiple company stock groups fit this product", selected=False,
+                           group_candidates=sorted(related))
+            else:
+                row.update(parent_group=related[0] if related else suggestion,
+                           reason=("Suggested existing Tally group" if related else "Suggested new group")
+                           + " from product description. Confirm the group", selected=False)
+                issues.add("Confirm the suggested stock group")
     if issues:
         row["selected"] = False
     return sorted(issues)

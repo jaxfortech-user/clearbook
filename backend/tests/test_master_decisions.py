@@ -102,6 +102,17 @@ class MasterDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["warehouses"],[dict(name="West Depot", verified=True)])
         self.assertEqual(item["batches"],[dict(name="X7", verified=False)])
         self.assertFalse(item["selected"])
+        self.catalog["stock_groups"] = ["Electrical Components"]
+        self.catalog["godowns"] = ["West Warehouse"]
+        plan = self.generate(invoice,note)
+        self.assertEqual(plan["items"][0]["parent_group"], "Electrical Components")
+        self.assertFalse(plan["items"][0]["selected"])
+        for kind in ("items", "warehouses"):
+            self.assertEqual(sum(e["kind"] == kind for e in plan["exceptions"]), 1)
+        self.assertFalse(any("Optional starter" in w for w in plan["warnings"]))
+        self.catalog["stock_groups"].append("Electrical Parts")
+        self.assertEqual(self.generate(invoice,note)["items"][0]["parent_group"], "Primary")
+        self.catalog["godowns"] = ["West Depot"]
         self.catalog["stock_items"] = [dict(name="AX-20 cable reel",unit="Pcs",parent="Primary",batchwise=True)]
         self.catalog["batches"] = {"Another item":["X7"]}
         self.assertFalse(self.generate(note)["items"][0]["batches"][0]["verified"])

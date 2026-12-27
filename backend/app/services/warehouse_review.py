@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 
 from fastapi import HTTPException
 
-from app.services.linked_tally import inventory_key as key
+from app.services.linked_tally import inventory_key as key, _unique_inventory_match
 from app.services.trading_details import require_xml_text
 
 
@@ -25,7 +25,14 @@ def proposals(sources, catalog, mappings, conflicts=()):
         create = bool(not matches and not ambiguous and not mapped and key(source) not in
                       {"primary","main location","none","unknown","n/a","default","-"} and
                       any(c.isalpha() for c in source) and len(source)<=80 and all(c.isprintable() for c in source))
+        suggestion = None
+        if not (matches or ambiguous or mapped) and source.isascii():
+            candidate = _unique_inventory_match(source, names, "godowns")
+            if candidate and candidate.isascii() and len(live[key(candidate)]) == 1:
+                suggestion = candidate
         result.append(dict(source=source, files=sorted(sources[source]), target=target,
+                           suggestion=suggestion, match_method="saved" if target and mapped else
+                           "exact" if target else "similar" if suggestion else None,
                            can_create=create, conflict=bool(ambiguous or (mapped and not target))))
     return result
 

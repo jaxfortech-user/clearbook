@@ -191,6 +191,63 @@ def wrapped_unit_checks(data, wrapped, checks):
             yield FieldCheck(field=field, value=unit, evidence=evidence, strength=evidence["confidence"])
 
 
+def order_calculations(data, profile):
+    """Prove a quantity/rate-only order table against its printed net total."""
+    if data.get("document_type") != "purchase_order" or data.get("source_text_method") != "pdf_text":
+        return {}
+    from app.services.source_decisions import usable
+    lines = data.get("line_items")
+    if (not usable(data) or not isinstance(lines, list) or not lines or len(lines) > 500
+            or profile.get("format") in ("mixed", "scan") or profile.get("pages", 1) != 1
+            or profile.get("low_contrast") or profile.get("low_resolution")
+            or data.get("uncertain_fields") or number(data.get("discount_amount") or 0) != 0):
+        return {}
+    scores = data.get("confidence_scores")
+    if isinstance(scores, dict):
+        for field, value in scores.items():
+            if str(field).startswith(("line_items", "currency", "total_amount", "subtotal")):
+                score = number(value)
+                if score is None or (score / 100 if score > 1 else score) < Decimal(".85"):
+                    return {}
+    text = normal(data.get("source_text") or "")
+    currency = normal(data.get("currency") or "")
+    if (not re.fullmatch("[a-z]{3}", currency) or not re.search(r"\bpurchase order\b", text)
+            or re.search(r"\b(?:discount|freight|shipping fee|surcharge|rebate)\b", text)):
+        return {}
+    header = list(re.finditer(r"\b(?:item|description|product) (?:qty|quantity) (?:rate|unit price) ([a-z]{3})\b", text))
+    money = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    total = list(re.finditer(r"\border (?:value|total)[: ]+([a-z]{3}) (" + money +
+                             r") (?:before|excluding) (?:vat|tax|gst)\b", text))
+    if len(header) != 1 or len(total) != 1 or not header[0].group(1) == currency == total[0].group(1):
+        return {}
+    net = number(total[0].group(2).replace(",", ""))
+    if not net or any(data.get(k) is not None and number(data[k]) != net for k in ("subtotal", "total_amount")):
+        return {}
+    body = text[header[0].end():total[0].start()].strip()
+    proofs, seen, running = {}, set(), Decimal(0)
+    for i, line in enumerate(lines):
+        if not isinstance(line, dict):
+            return {}
+        label = normal(line.get("description") or "")
+        if not label or len(label)>256 or label in seen or number(line.get("discount_amount") or 0) != 0:
+            return {}
+        seen.add(label)
+        match = re.match(re.escape(label) + rf" ({money}) ({money})(?= |$)", body)
+        if not match:
+            return {}
+        qty, rate = (number(v.replace(",", "")) for v in match.groups())
+        if (not qty or not rate or qty != number(line.get("quantity"))
+                or rate != number(line.get("unit_price")) or qty * rate != number(line.get("amount"))):
+            return {}
+        running += qty * rate
+        body = body[match.end():].strip()
+        proofs[f"line_items.{i}.amount"] = dict(page=1, confidence=95,
+            text=f"Calculated from {match.group(0)} · {qty} × {rate} = {qty * rate} {currency.upper()} · {total[0].group(0)}")
+    if running != net or body and not re.fullmatch(r"deliver to [\w &/-]{1,100}\.?", body):
+        return {}
+    return proofs
+
+
 def repair_wrapped_fields(data):
     """Refresh only missing literal matches. Preserve corrections and unrelated exceptions."""
     previous = data.get("intelligence") or {}
@@ -205,6 +262,12 @@ def repair_wrapped_fields(data):
         path = row["field"]
         if path in hits and normal(row.get("value")) != normal(hits[path]["text"]):
             hits.pop(path)
+    calculated = order_calculations(data, previous.get("profile") or {})
+    for row in previous.get("fields", []):
+        path = row["field"]
+        if path in missing and path in calculated and not row.get("corrected") and number(
+                row.get("value")) == number(data["line_items"][int(path.split(".")[1])]["amount"]):
+            hits[path] = calculated[path]
     eligible = {r["field"]:wrapped[r["field"]] for r in previous.get("fields", [])
                 if r.get("field") in wrapped and not r.get("corrected") and
                 (r["field"] in hits or (r.get("strength") or 0)>=85)}
@@ -258,6 +321,7 @@ def assess(data, profile, rows, memory=None):
     blocked = bool(data.get("multiple_invoices")) or (invoice and len(refs) > 1)
     if blocked:
         issues.append("Multiple invoice references detected. Check and split separate invoices before posting.")
+    calculated = order_calculations(data, profile)
     def check(field, value, numeric=False, reason=""):
         found = None
         if value is not None and str(value).strip():
@@ -274,7 +338,7 @@ def assess(data, profile, rows, memory=None):
                 except ValueError:
                     reason = "Invalid date"
             if numeric:
-                found = amounts.get(number(value))
+                found = calculated.get(field) or amounts.get(number(value))
             elif len(key) <= 256:
                 pattern = re.compile(r"(?<!\w)(?:"+"|".join(re.escape(x.casefold()) for x in forms)+r")(?!\w)")
                 candidates = indexed

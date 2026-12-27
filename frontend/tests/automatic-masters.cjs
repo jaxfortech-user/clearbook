@@ -39,7 +39,9 @@ async function test() {
       if (path.endsWith("/generate-masters")) json = {
         company: "Example", generation_key: "original", documents: 1, warnings: ["Bank pending"],
         warehouses:[{source:"East Depot",files:["Invoice"],target:"",can_create:true,conflict:false}],
-        godowns:["West Depot"],
+        godowns:["West Depot"], stock_groups:["Packaging"],
+        exceptions:[{kind:"source",message:"Bank pending"},
+          {kind:"warehouses",index:0,message:"Review East Depot"}],
         parties: [{ data: party, selected: true, missing: [], sources: ["Invoice"], confidence: 95 }],
         items: [{ name: "Mailer", unit: "Pack", parent_group: "Packaging", selected: true, confidence: 90,
           warehouses: [{name:"East Depot",verified:true}], batches:[{name:"LOT-46",verified:false}] }],
@@ -71,7 +73,10 @@ async function test() {
     assert.match(previews[0].ledger_csv, /Cash-in-Hand/);
     assert.doesNotMatch(previews[0].ledger_csv, /Petty Cash/);
     assert.equal(previews[0].warehouses, undefined);
+    await page.getByText("Check 2 exceptions", {exact:true}).waitFor();
+    await page.getByText("Existing Tally group").waitFor({state:"attached"});
     await page.getByLabel("Match warehouse East Depot").selectOption("create");
+    await page.getByText("Check 1 exception", {exact:true}).waitFor();
     await page.getByText("Create warehouse under Primary · East Depot").waitFor();
     assert.deepEqual(previews[1].warehouses,[{source:"East Depot",target:"East Depot",create:true}]);
     for (const label of ["2 supporting documents", "Check the printed cash ledger", "East Depot", "LOT-46"])

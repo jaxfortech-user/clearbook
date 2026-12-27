@@ -16,7 +16,8 @@ function SourceProof({rows}:{rows?:Proof[]}) {
 }
 type Decision = { purpose?:string; selected?:boolean; review_reasons?:string[]; source_count?:number; evidence_score?:number|null };
 type WarehouseChoice = {source:string; target:string; create:boolean};
-type Warehouse = {source:string; files:string[]; target:string; conflict:boolean; can_create:boolean; choice?:WarehouseChoice};
+type Warehouse = {source:string; files:string[]; target:string; conflict:boolean; can_create:boolean; choice?:WarehouseChoice;
+  suggestion?:string; match_method?:"saved"|"exact"|"similar"};
 function DecisionSummary({row}:{row:Decision}) {
   return <div className="ml-6 text-xs">
     {!!row.source_count && <p className="text-slate-600">{row.source_count} supporting document{row.source_count===1?"":"s"}
@@ -52,7 +53,8 @@ type Proposal = {
   source_versions: Record<string,string>; client_id: string;
   generation_key: string; company: string; company_guid: string; documents: number;
   parties: Party[]; items: Item[]; ledgers: Ledger[]; warnings: string[];
-  warehouses?:Warehouse[]; godowns?:string[];
+  warehouses?:Warehouse[]; godowns?:string[]; stock_groups?:string[];
+  exceptions?:{kind:"source"|"items"|"parties"|"ledgers"|"warehouses"; index?:number; message:string}[];
 };
 
 function chart(rows: Ledger[]) {
@@ -118,6 +120,11 @@ export function AutomaticMasters(props: Props) {
   }, [plan]);
   const { parties, items, ledgers } = selection;
   const count = parties.length + items.length + ledgers.length + selection.warehouses.length;
+  const pending = plan?.exceptions?.filter(({kind,index})=>{
+    if (index == null || kind === "source") return true;
+    return kind === "warehouses" ? !plan.warehouses?.[index]?.choice : !plan[kind][index]?.selected;
+  }).map(e=>e.message) ?? plan?.warnings ?? [];
+  const staged = (plan?.exceptions?.length ?? pending.length) - pending.length;
   const [retry, setRetry] = useState(0);
   const [mappingChoices, setMappingChoices] = useState<Record<string,string>>({});
   useEffect(() => {
@@ -187,9 +194,10 @@ export function AutomaticMasters(props: Props) {
     {plan && <>
       <strong>{plan.company}</strong> · {plan.documents} documents
       <div className="break-all text-xs">Tally company ID · {plan.company_guid}</div>
-      {plan.warnings.length > 0 && <details className="my-3 rounded-lg bg-amber-50 p-3" open>
-        <summary>Check {plan.warnings.length} exceptions</summary>
-        <ul className="max-h-40 list-disc overflow-auto pl-5">{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul>
+      {staged > 0 && <p role="status">{staged} {staged===1?"decision":"decisions"} selected for verification. Approval and Tally readback are still pending.</p>}
+      {pending.length > 0 && <details className="my-3 rounded-lg bg-amber-50 p-3" open>
+        <summary>Check {pending.length} {pending.length === 1 ? "exception" : "exceptions"}</summary>
+        <ul className="max-h-40 list-disc overflow-auto pl-5">{pending.map((w,i) => <li key={i}>{w}</li>)}</ul>
       </details>}
       <p>Suggested selections are checked automatically. Review the exceptions and adjust any selection before approval. Unchecked masters will be skipped.</p>
       <p role="status"><strong>{parties.length} parties · {items.length} stock items · {ledgers.length} ledgers selected</strong></p>
@@ -244,16 +252,18 @@ export function AutomaticMasters(props: Props) {
           {plan.warehouses.map((w,i)=><div key={w.source} className="py-2">
             <strong>{w.source}</strong> · {w.files.join(", ")}
             {w.conflict?<p>Conflicting warehouse names or mappings. Review in Tally Setup.</p>:
-              w.target?<p>Verified in Tally · {w.target}</p>:
+              w.target?<p>Verified in Tally · {w.target} · {w.match_method==="saved"?"Saved company mapping":"Exact name"}</p>:
               <label className="block">Match warehouse <select aria-label={"Match warehouse "+w.source}
                 value={w.choice?.create?"create":w.choice?"map:"+w.choice.target:""}
                 onChange={e=>{
                   const value=e.target.value;
                   const choice=value?{source:w.source,create:value==="create",target:value==="create"?w.source:value.slice(4)}:undefined;
-                  edit({warehouses:plan.warehouses!.map((v,j)=>i===j?{...w,choice}:v)});
+                  edit({warehouses:plan.warehouses!.map((v,j)=>i===j?{...w,choice}:v),
+                    items:plan.items.map(item=>item.warehouses?.some(place=>place.name===w.source && !place.verified)
+                      ? {...item,selected:false}:item)});
                 }}>
                 <option value="">Skip for now</option>
-                {plan.godowns?.map(g=><option key={g} value={"map:"+g}>Use {g}</option>)}
+                {plan.godowns?.map(g=><option key={g} value={"map:"+g}>Use {g}{w.suggestion===g?" · Similar name, verify location":""}</option>)}
                 {w.can_create&&<option value="create">Create {w.source} under Primary</option>}
               </select></label>}
           </div>)}
@@ -261,10 +271,12 @@ export function AutomaticMasters(props: Props) {
 
         {plan.items.some(item => !item.existing) && <p className="mb-2 text-sm">Review suggested groups and units before approval. Unchecked items stay out of Tally. You can edit their settings before selecting them.</p>}
         {!plan.items.length && <p>Extract item invoices with quantities and units or prepare stock vouchers to suggest items.</p>}
+        <datalist id="company-stock-groups">{plan.stock_groups?.map(g=><option key={g} value={g}/>)}</datalist>
         <div className="max-h-72 divide-y overflow-auto">{plan.items.map((item, index) => {
+          const missingWarehouse = item.warehouses?.some(w=>!w.verified && !selection.warehouses.some(v=>v.source===w.name));
           const change = (values: Partial<Item>) => edit({ items: plan.items.map((v, i) => i === index ? { ...item, ...values } : v) });
           return <div key={index} className="py-2">
-            <label><input type="checkbox" checked={!!item.selected} disabled={item.existing && item.decimal_places == null}
+            <label><input type="checkbox" checked={!!item.selected} disabled={!!missingWarehouse || !item.parent_group.trim() || (item.existing && item.decimal_places == null)}
               onChange={e => change({ selected: e.target.checked })} />
               {item.name} · {item.unit} · {item.parent_group} · Selection confidence {item.confidence}/100 · {item.reason}</label>
             <DecisionSummary row={item}/>
@@ -294,7 +306,11 @@ export function AutomaticMasters(props: Props) {
               <small className="block">This saves a company-specific alias after your confirmation. It does not create or post a voucher.</small>
             </div>}
             {!item.existing && <details><summary>Edit inventory settings</summary><div className="mt-2 grid gap-2 sm:grid-cols-3">
-              <label>Stock group<input value={item.parent_group} onChange={e => change({ parent_group: e.target.value })} /></label>
+              <label>Stock group<input list="company-stock-groups" value={item.parent_group}
+                onChange={e => change({ parent_group: e.target.value, selected:false })} />
+                {plan.stock_groups && <small className="block">{item.parent_group.trim().toLowerCase()==="primary"?"Top level":
+                  plan.stock_groups.some(g=>g.toLowerCase()===item.parent_group.trim().toLowerCase())?"Existing Tally group":"New group requires approval"}</small>}
+              </label>
               <label>Unit decimals<input type="number" min={0} max={6} value={item.decimal_places}
                 onChange={e => change({ decimal_places: Number(e.target.value) })} /></label>
               <label><input type="checkbox" checked={item.batchwise} onChange={e => change({ batchwise: e.target.checked })} />Track batches</label>

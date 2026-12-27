@@ -253,6 +253,28 @@ def recover_statement(data):
     return _record(data, parsed, "PDF statement table checked against every running balance and closing total")
 
 
+def recover_order(data):
+    """Fill absent amounts only when all printed rows and the net order value agree."""
+    from app.services.document_intelligence import number, order_calculations
+    lines = data.get("line_items")
+    if not isinstance(lines, list) or not lines or len(lines) > 500:
+        return data
+    candidate = []
+    for row in lines:
+        if not isinstance(row, dict):
+            return data
+        if row.get("amount") is None:
+            qty, price = number(row.get("quantity")), number(row.get("unit_price"))
+            if not qty or not price:
+                return data
+            row = {**row, "amount": format(qty * price, "f")}
+        candidate.append(row)
+    profile = (data.get("intelligence") or {}).get("profile") or {}
+    if candidate != lines and order_calculations({**data, "line_items": candidate}, profile):
+        return _record(data, {"line_items": candidate}, "Calculated quantities × rates checked against printed order value")
+    return data
+
+
 def recover_source(data, company):
     """Reconcile independent evidence without trusting model-supplied review decisions."""
     coverage = data.get("extraction_coverage")
@@ -264,6 +286,8 @@ def recover_source(data, company):
                              or coverage.get("processed_pages") != coverage.get("total_pages"))):
         return data
     from app.services.document_intelligence import repair_wrapped_fields
+    if data.get("document_type") == "purchase_order":
+        data = recover_order(data)
     result = recover_tax(repair_wrapped_fields(data), company)
     if result.get("petty_cash_verified"):
         result = {k: v for k, v in result.items() if k != "petty_cash_verified"}
