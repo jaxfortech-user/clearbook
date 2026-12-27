@@ -1,6 +1,7 @@
 """Durable change processing. Worker and HTTP never initiate Tally or AI requests."""
 import asyncio
 import json
+import uuid
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -47,7 +48,8 @@ async def collect(db, client):
         DocumentRelationship.reviewed_at))
     links = [link for link in links if link.state!="stale" or link.reviewed_at]
     reviews = await rows(AccountingReview,columns=(AccountingReview.tenant_id,AccountingReview.client_id,
-                         AccountingReview.document_id,AccountingReview.issues,AccountingReview.state,AccountingReview.updated_at))
+                         AccountingReview.document_id,AccountingReview.issues,AccountingReview.state,AccountingReview.updated_at,
+                         AccountingReview.reviewed_by,AccountingReview.source_reviewed_by,AccountingReview.confirmed_source_hash))
     banks = await rows(BankReconciliation,BankReconciliation.status!="archived")
     transactions = (await db.scalars(select(BankTransaction).join(BankReconciliation).where(
         BankTransaction.tenant_id==client.tenant_id,BankReconciliation.tenant_id==client.tenant_id,
@@ -100,7 +102,10 @@ async def process_one(factory=AsyncSessionLocal):
                 await db.execute(text("DELETE FROM validation_changes WHERE "+SCOPE+
                                       " AND change_id=txid_current()"),scope)
                 result = await asyncio.to_thread(assess,*inputs,batch=batch)
-                result["resolution_version"]=1
+                from app.services.decision_jobs import schedule
+                result["resolution_version"]=2
+                result["generation"]=uuid.uuid4().hex
+                await schedule(db,client,inputs[1],inputs[4],inputs[2],result)
                 await db.execute(text("""UPDATE company_validation SET result=cast(:result AS jsonb),
                     checked_at=clock_timestamp(), release=:release, failures=0, retry_at=NULL WHERE """+SCOPE),
                     dict(**scope,result=json.dumps(result,allow_nan=False),release=settings.RELEASE_SHA))
@@ -121,20 +126,39 @@ async def queue_legacy_reports(factory=AsyncSessionLocal):
             SELECT c.tenant_id,c.id FROM clients c
             LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
             WHERE c.is_active AND c.tenant_id IS NOT NULL
-              AND (v.result->>'resolution_version') IS DISTINCT FROM '1'
+              AND (v.result->>'resolution_version') IS DISTINCT FROM '2'
               AND NOT EXISTS (SELECT 1 FROM validation_changes q
                               WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ON CONFLICT DO NOTHING
         """))
 
 
+async def due_checks(factory=AsyncSessionLocal):
+    """Age balances and retry stale catalogs even in quiet workspaces."""
+    async with factory() as db, db.begin():
+        await db.execute(text("""
+            INSERT INTO validation_changes(tenant_id,client_id)
+            SELECT c.tenant_id,c.id FROM clients c
+            JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
+            WHERE c.is_active AND v.checked_at < now()-interval '6 hours'
+            AND NOT EXISTS (SELECT 1 FROM validation_changes q
+                            WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
+            ORDER BY v.checked_at LIMIT 100 ON CONFLICT DO NOTHING
+        """))
+
+
 async def worker():
     initialized=False
+    next_check=0
     while True:
         try:
             if not initialized:
                 await queue_legacy_reports()
                 initialized=True
+            now=asyncio.get_running_loop().time()
+            if now>=next_check:
+                await due_checks()
+                next_check=now+300
             if await process_one():
                 continue
         except Exception as exc:
@@ -153,7 +177,7 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
     row = (await db.execute(text("""
         SELECT v.checked_at,v.failures,v.retry_at,v.release,
           EXISTS(SELECT 1 FROM validation_changes WHERE tenant_id=:tid AND client_id=:cid) AS dirty,
-          v.result - 'findings' AS summary,jsonb_array_length(v.result->'findings') AS total,
+          v.result - 'findings' - 'decision_graph' - 'generation' AS summary,jsonb_array_length(v.result->'findings') AS total,
           (SELECT jsonb_agg(f.item ORDER BY f.idx) FROM jsonb_array_elements(v.result->'findings')
            WITH ORDINALITY f(item,idx) WHERE idx>:offset AND idx<=:offset+20) AS findings
         FROM clients c LEFT JOIN company_validation v ON (c.tenant_id,c.id)=(v.tenant_id,v.client_id)
@@ -163,7 +187,7 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
         raise HTTPException(404,"Company unavailable.")
     if row.failures:
         return dict(state="retrying",retry_at=row.retry_at)
-    if row.dirty or not row.summary or row.summary.get("resolution_version")!=1:
+    if row.dirty or not row.summary or row.summary.get("resolution_version")!=2:
         return dict(state="pending")
     return dict(state="checked",checked_at=row.checked_at,release=row.release,
                 total=row.total,findings=row.findings or [],**row.summary)

@@ -4,7 +4,7 @@ import {useEffect, useState} from "react"
 import {api} from "@/lib/api"
 
 type Source = {id:string; name:string; position:number}
-type Finding = {area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string; vouchers?:string[]; occurrences?:number}
+type Finding = {area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string; vouchers?:string[]; occurrences?:number; related_reasons?:string[]}
 type Snapshot = {
   state:"checked"; checked_at:string; documents:number; vouchers:number; total:number;
   findings:Finding[]; counts:Record<string,number>; checks:Record<string,number>; catalog_checked?:string
@@ -55,6 +55,18 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
           data.documents||data.vouchers?"No exceptions detected in available evidence":"No activity to check"}
       </summary>
       <p className="my-2 text-sm">Checks use saved evidence. Open balances can be normal. These results do not grant approval or certify live Tally balances.</p>
+      {checks.verified_dependencies!==undefined&&<div className="my-3 grid gap-3 text-sm md:grid-cols-2">
+        <div className="rounded-lg border border-slate-200 p-3">
+          <h4 className="font-semibold">Invoice follow-up</h4>
+          <p>{checks.invoices_outstanding||0} outstanding · {checks.invoices_partially_settled||0} partly paid · {checks.invoices_past_due||0} past due · {checks.invoices_credit_outstanding||0} credit balances</p>
+          <p className="mt-1 text-slate-600">{checks.verified_dependencies} links supported by source documents. Posting still requires approval.</p>
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3">
+          <h4 className="font-semibold">Bank reconciliation</h4>
+          <p>{checks.bank_transactions? (checks.bank_matches||0)+" of "+checks.bank_transactions+" statement entries matched to verified postings":"No reconciliation entries available"}</p>
+          <p className="mt-1 text-slate-600">{checks.bank_unmatched||0} unverified · {checks.bank_held||0} held for statement checks</p>
+        </div>
+      </div>}
       <p className="text-sm text-slate-600">VAT comparisons {checks.vat_comparisons||0} · Company tax IDs matched {checks.company_ids||0} · Confirmed links {checks.confirmed_links||0} · Bank matches {checks.bank_matches||0} · Stock items matched {checks.stock_matches||0}</p>
       {data.catalog_checked&&<small>Inventory catalog refreshed {new Date(data.catalog_checked).toLocaleString()}</small>}
       <div className="my-3 grid gap-2 text-sm sm:grid-cols-2">
@@ -66,6 +78,7 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
           <strong className={f.severity==="conflict"?"text-red-800":"text-slate-800"}>{f.area} · {f.severity==="info"?"For information":f.severity}</strong>
           {(f.occurrences||0)>1&&<span className="ml-2 inline-block rounded bg-blue-50 px-2 text-blue-900">{f.occurrences} related findings</span>}
           <p>{f.message}</p>
+          {f.related_reasons?.map(reason=><p key={reason} className="text-slate-600">{reason}</p>)}
           {f.area==="Masters"&&(masters?<button className="py-1 font-semibold text-blue-800 underline" onClick={masters}>Review company masters</button>:<small>Ask a senior accountant to review company masters.</small>)}
           {["Bank","Settlement","Evidence"].includes(f.area)&&<button className="py-1 font-semibold text-blue-800 underline" onClick={evidence}>Compare document links</button>}
           {f.fields.length>0&&<small>{f.fields.map(x=>x.replaceAll("_"," ")).join(", ")}</small>}

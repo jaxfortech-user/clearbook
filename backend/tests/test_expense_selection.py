@@ -14,6 +14,21 @@ def ledger(name, group="Indirect Expenses"):
 
 
 class ServiceExpenseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_equipment_requires_unique_live_destination(self):
+        nodes=[ledger("Equipment South","Fixed Assets")]
+        data,client,gateway,db=self.fixtures(nodes)
+        data.update(line_items=[dict(description="Workshop bench / fixed asset")])
+        client.tally_setup["catalog"]=dict(company_guid=client.tally_setup["company_guid"],
+            company=client.tally_company,ledger_groups={"equipment south":"Fixed Assets"})
+        saved=NS(name="Workshop Equipment",tally_name="Equipment South",group="Fixed Assets")
+        db.scalars=AsyncMock(return_value=NS(all=lambda:[saved]))
+        with patch("app.services.expense_selection.TallyGateway",return_value=gateway):
+            chosen=await select_service_expense(db,client,data)
+            self.assertEqual(chosen["default_expense_ledger"],"Equipment South")
+            nodes.append(ledger("Workshop Equipment","Fixed Assets"))
+            with self.assertRaises(HTTPException):
+                await select_service_expense(db,client,data)
+
     async def test_service_without_unit_requires_unique_live_expense(self):
         nodes = [ledger("Facility Rental")]
         data, client, gateway, db = self.fixtures(nodes)

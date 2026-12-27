@@ -57,7 +57,7 @@ class ExistingCreditReferenceTests(unittest.IsolatedAsyncioTestCase):
         doc=NS(id='doc',client_id='client',tenant_id='firm',status='extracted',declared_side='supplier_credit_note',corrections={},
                extracted_data=dict(document_type='credit_note',document_number='CN-123',
                                    source_text='Original supplier invoice: INV-123. Physical return SRN-1.'))
-        client=NS(name='Company',tally_company='Company')
+        client=NS(id='client',tenant_id='firm',trn=None,name='Company',tally_company='Company')
         db=NS(execute=AsyncMock(side_effect=[NS(scalar_one_or_none=lambda:doc),
                                            NS(first=lambda:None),
                                            NS(scalar_one_or_none=lambda:client)]),commit=AsyncMock())

@@ -801,6 +801,13 @@ def _write_back_resolution(doc, client_row) -> bool:
     own_name = client_row.tally_company or client_row.name
     counter_name = resolved["counterparty_name"].strip()
     counter_trn = resolved["counterparty_trn"]
+    # A workspace or Tally alias is not the issuer name printed on the original.
+    from app.services.resolution import printed_pair
+    from app.services.source_decisions import usable
+    if usable(doc.extracted_data):
+        pair = printed_pair(doc.extracted_data["source_text"])
+        if pair and pair.get(counter_trn) == counter_name and client_row.trn in pair:
+            own_name = pair[client_row.trn]
     if purchase_order:
         # The buyer issues a purchase order. The other source-verified party
         # is its supplier whether the company's TRN is in the issuer or buyer
@@ -1256,7 +1263,7 @@ async def create_voucher_from_document(
     return result
 
 
-async def prepare_document_voucher(doc_id, db, user):
+async def prepare_document_voucher(doc_id, db, user, *, decision=None):
     """Build a reviewed-source draft within the caller's transaction."""
     result = await db.execute(select(Document).filter(Document.id == doc_id).with_for_update())
     doc = result.scalar_one_or_none()
@@ -1278,6 +1285,11 @@ async def prepare_document_voucher(doc_id, db, user):
     if doc.extracted_data.get("document_type") == "bank_statement":
         raise HTTPException(400, "A bank statement is reconciled, not posted as a voucher. Use Bank Reconciliation to match its lines to vouchers.")
     client_row = (await db.execute(select(Client).filter(Client.id == doc.client_id))).scalar_one_or_none()
+    from app.services.decision_engine import source_hold
+    if client_row:
+        reason = source_hold(doc,client_row)
+        if reason:
+            raise HTTPException(422,reason)
     _write_back_resolution(doc, client_row)
     doc.extracted_data = normalize_credit_reference(_with_corrections(doc.extracted_data, doc.corrections))
     if doc.extracted_data.get("intelligence"):
@@ -1359,7 +1371,8 @@ async def prepare_document_voucher(doc_id, db, user):
         from app.services.return_stock import prepare_return_stock
         from app.services.trading_details import normalize_stock_items
         suggestion['stock_items'] = await prepare_return_stock(db, doc,
-            normalize_stock_items(suggestion['stock_items'],suggestion['voucher_type']),suggestion['voucher_type'])
+            normalize_stock_items(suggestion['stock_items'],suggestion['voucher_type']),suggestion['voucher_type'],
+            decision=decision)
 
     # Extraction suggestions must not become chart entries without review.
     tid = tenant_filter(user) or "system"

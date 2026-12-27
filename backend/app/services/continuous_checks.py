@@ -234,6 +234,8 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
              if entry["severity"]=="conflict" or entry["code"] in {
                  "duplicate_reference","changed_source","party_trn","company_trn","trn_review","page_gap"}}
     supported = corroboration(batch,eligible,checks,blocked)
+    from app.services.decision_engine import graph, lifecycle, explain, group_actions
+    states = lifecycle(batch,eligible,supported,blocked,checks)
     checks["confirmed_links"] = len(confirmed)
     for f in batch["findings"]:
         code,status = f["code"],f["status"]
@@ -244,6 +246,11 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             continue
         area = {"extraction_evidence":"Source","bank_reconciliation":"Bank","accounting_decision":"Settlement"}.get(f["category"],"Evidence")
         source=f["document"]["id"]
+        if code=="invoice_settlement" and states.get(source) in {"outstanding","partially_settled","past_due"}:
+            state=states[source]
+            flag(area,state,[source],state.replace("_"," ").capitalize()+" · "+f["message"],
+                 severity="open" if state=="past_due" else "info")
+            continue
         related=f.get("related_documents") or []
         other=related[0]["id"] if code=="bank_movement" and len(related)==1 else None
         if (code,source,other) in supported and status in {"pending","matched"}:
@@ -264,6 +271,8 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     bound = bool(client.tally_company and setup.get("company_guid") and catalog.get("company_guid")==setup["company_guid"]
                  and catalog.get("company")==client.tally_company)
     review_actions(reviews,docs,active,flag,checks,catalog if bound else {})
+    from app.services.decision_engine import asset_reviews
+    asset_reviews(eligible,ledgers,catalog if bound else {},active,flag,checks)
     if active and not bound:
         flag("Masters","catalog_unavailable",[],"Refresh the connected company's Tally masters. Master coverage is incomplete.")
     stock = defaultdict(list)
@@ -365,6 +374,10 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
         elif bank.opening_balance+totals[bank.id]!=bank.statement_balance:
             flag("Bank","statement_difference",ids,f"{bank.bank_account} · opening plus movements differs from closing.",severity="conflict")
     accounts = {b.id:b for b in banks}
+    duplicates=Counter((_key(accounts[t.reconciliation_id].bank_account),t.transaction_date,
+                        _key(t.reference),t.credit,t.debit) for t in transactions if t.reference)
+    inconsistent={b.id for b in banks if b.opening_balance is None or b.statement_balance is None or
+                  b.opening_balance+totals[b.id]!=b.statement_balance}
     assignments = Counter((accounts[t.reconciliation_id].bank_account.strip().casefold(),t.suggested_voucher_id)
                           for t in transactions if t.is_matched and t.suggested_voucher_id)
     for tx in transactions:
@@ -389,8 +402,16 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             flag("Bank","reused_bank_leg",ids,label+" · multiple movements use the same bank entry.",severity="conflict")
         elif not voucher or voucher.id not in verified or not signed or signed!=tx.credit-tx.debit:
             flag("Bank","bank_voucher_mismatch",ids,label+" · verify posting, account and signed amount.",severity="conflict")
+        elif bank.id in inconsistent or (tx.reference and duplicates[key]>1):
+            checks["bank_held"] += 1
         else:
             checks["bank_matches"] += 1
-    results = consolidate(findings.values())
+    nodes = graph(client,docs.values(),active,batch,findings.values(),supported,states,catalog if bound else {})
+    checks["verified_dependencies"] = sum(1 for node in nodes.values() for edge in node["edges"]
+                                           if edge[3]=="out" and edge[2]=="source_verified")
+    checks["bank_unmatched"] = len(transactions)-checks["bank_matches"]
+    checks["bank_transactions"] = len(transactions)
+    results = group_actions(consolidate(explain(findings.values(),nodes,docs,catalog if bound else {})))
     return dict(documents=len(docs),vouchers=len(active),checks=dict(checks),findings=results,
+                decision_graph=nodes,
                 counts=dict(Counter(x["severity"] for x in results)),catalog_checked=setup.get("checked_at") if bound else None)

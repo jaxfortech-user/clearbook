@@ -56,7 +56,10 @@ async def verify_source_quality(db,doc):
         reviewed=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id,
             AccountingReview.tenant_id==doc.tenant_id))).scalar_one_or_none()
         if not reviewed or reviewed.confirmed_source_hash!=source_fingerprint(doc):
-            raise HTTPException(422,'The extracted document needs a field review before batch approval')
+            from app.services.decision_engine import field_review
+            why, fields = field_review(data)
+            detail = (" Check " + ", ".join(fields) + ".") if fields else ""
+            raise HTTPException(422,'The extracted document needs a field review before batch approval. '+why+detail)
 
 async def verify_supporting_quality(db,doc,v):
     import re
@@ -309,6 +312,12 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
         message=await check(db,v)
         if message: raise HTTPException(422,message)
     from app.services.bill_ledger import validate_settlement
+    if v.voucher_type in ("Credit Note","Debit Note") and v.stock_items:
+        from app.services.return_stock import prepare_return_stock
+        from app.services.trading_details import normalize_stock_items as return_lines
+        stock = return_lines(v.stock_items,v.voucher_type)
+        if await prepare_return_stock(db,doc,stock,v.voucher_type) != stock:
+            raise HTTPException(422,"Return stock changed. Review the original posting and return note.")
     await validate_settlement(db,client,v)
     # Reference duplicates are company + party + voucher kind scoped.
     if v.bill_ref and v.voucher_type in ('Sales','Purchase','Credit Note','Debit Note'):
@@ -472,13 +481,19 @@ async def _refresh_missing_stock_draft(db, doc, v, client, user):
     return replacement
 
 
-async def prepare_document(db,doc,user):
+async def prepare_document(db,doc,user,*,decision=None):
     """Conservative automatic preparation; every exception stays visible in review."""
     from app.api.v1.documents import create_voucher_from_document,_with_corrections
     from app.services.logistics_extraction import normalize_logistics_locations
     if not doc.client_id or doc.status in ('archived','processing','uploaded','failed'): return
     client=(await db.execute(select(Client).where(Client.id==doc.client_id,Client.tenant_id==doc.tenant_id))).scalar_one_or_none()
     if not client: raise HTTPException(404,'Company not found')
+    if decision:
+        from app.services.decision_engine import source_version
+        if decision.get("source")!=source_version(doc) or decision.get("holds"):
+            raise HTTPException(409,"Recheck changed evidence before preparing a draft.")
+        # Capture the locked original before deterministic heading and side normalization.
+        decision={**decision,"locked_source":source_version(doc)}
     if (doc.extracted_data or {}).get('document_type')=='manufacturing_work_order':
         from app.models.tally_setup_job import TallySetupJob
         operations=(await db.execute(select(TallySetupJob).where(TallySetupJob.tenant_id==doc.tenant_id,
@@ -549,7 +564,28 @@ async def prepare_document(db,doc,user):
             raise HTTPException(422,'Review the missing document date before preparing the entry')
         await db.flush()
         try:
-            await create_voucher_from_document(doc.id,db,user)
+            if decision:
+                from app.api.v1.documents import prepare_document_voucher
+                from app.services.continuous_checks import journal
+                if client.period_locked_until:
+                    from datetime import date as calendar_date
+                    try:
+                        day=calendar_date.fromisoformat(str(data["document_date"]))
+                    except (TypeError,ValueError) as exc:
+                        raise HTTPException(422,"Verify document date before preparation.") from exc
+                    if day<=client.period_locked_until:
+                        raise HTTPException(422,"The accounting period is locked.")
+                result=await prepare_document_voucher(doc.id,db,user,decision=decision)
+                draft=await db.get(Voucher,result["voucher_id"])
+                if draft.status!="draft" or draft.client_id!=doc.client_id or draft.tenant_id!=doc.tenant_id:
+                    raise HTTPException(409,"Draft identity changed.")
+                try:
+                    journal(draft.ledger_entries)
+                except ValueError as exc:
+                    raise HTTPException(422,"Check the proposed journal before drafting.") from exc
+                await db.commit()
+            else:
+                await create_voucher_from_document(doc.id,db,user)
         except HTTPException as exc:
             # Preserve the exact normalized source and side that the reviewer will sign.
             if exc.status_code == 422 and str(exc.detail).startswith("The extracted document needs a field review"):
@@ -592,6 +628,8 @@ async def prepare_document(db,doc,user):
     # Persist conservative catalog aliases before presenting a proposal. Approval
     # validates these saved values rather than changing what the reviewer saw.
     if v.status=='draft' and not v.tally_linked_posting and v.invoice_subtype=='item_invoice' and v.stock_items:
+        if not client.tally_company or not (client.tally_setup or {}).get("company_guid"):
+            raise HTTPException(422,"Verify the Tally company setup before checking inventory.")
         from app.api.v1.vouchers import _trading_details
         from app.services.linked_tally import TallyGateway
         details=_trading_details(v)

@@ -19,7 +19,45 @@ def unit_key(value):
     return {'pieces':'pcs','piece':'pcs','nos':'pcs','metres':'metre','meter':'metre'}.get(value,value)
 
 
-async def prepare_return_stock(db, doc, stock, voucher_type):
+def compact_return(credit, note, ref, number, supplier, stock):
+    """A single printed return row can borrow the unit only from matching credit and invoice lines."""
+    from app.services.resolution import printed_pair
+    from app.services.source_decisions import usable
+    if not all(usable(d) and not d.get("trn_review") for d in (credit,note)):
+        return None
+    left,right=printed_pair(credit["source_text"]),printed_pair(note["source_text"])
+    if not left or left!=right or len(stock)!=1:
+        return None
+    rows=note.get("line_items") or []
+    if len(rows)!=1 or len(credit.get("line_items") or [])!=1:
+        return None
+    text=note["source_text"]
+    tables=re.findall(r"(?im)^Item[ \t]*\r?\nReturned[ \t]*\r?\nBatch[ \t]*\r?\n"
+                      r"([^\r\n]+)\r?\n(\d+(?:\.\d+)?)\r?\n([\w/-]+)[ \t]*\r?$",text)
+    if len(tables)!=1 or len(re.findall(r"(?im)^Batch\b",text))!=1:
+        return None
+    name,qty,batch=tables[0]
+    line=rows[0]
+    per=stock[0].get("per") or stock[0].get("unit")
+    if (not per or item_key(name)!=item_key(line.get("description") or line.get("name"))
+            or Decimal(qty)<=0 or Decimal(qty)!=Decimal(str(line.get("quantity") or 0))
+            or any(x.get("batch") and x["batch"]!=batch for x in (line,stock[0],credit["line_items"][0]))
+            or not re.search(r"(?i)\b"+re.escape(per)+r"\s*/\s*batch\s+"+re.escape(batch)+r"(?=\s|$)",credit["source_text"])
+            or len(re.findall(r"(?im)^Reference\s*:\s*"+re.escape(number)+r"(?=\s|$)",text))!=1):
+        return None
+    patterns=(r"Return from ([^.;\r\n]+) against "+re.escape(ref) if supplier else
+              r"Original "+re.escape(ref)+r"\.[^.;\r\n]*?received into ([^.;\r\n]+)")
+    locations=re.findall(r"(?im)^"+patterns+r"\.?[ \t]*\r?$",text)
+    if (len(locations)!=1 or len(re.findall(r"(?i)\b(?:original|against)\s+",text))!=1
+            or re.search(r"(?i)\b(?:out of|transferred to|delivered to)\b",text)):
+        return None
+    place=locations[0].strip()
+    if not place or any(x.get("godown") and x["godown"]!=place for x in (stock[0],line)):
+        return None
+    return place,batch,[{**line,"unit":line.get("unit") or line.get("per") or per}]
+
+
+async def prepare_return_stock(db, doc, stock, voucher_type, *, decision=None):
     if not stock or voucher_type not in ('Debit Note','Credit Note'):
         return stock
     data = doc.extracted_data or {}
@@ -33,6 +71,15 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
         Voucher.status.in_(['synced_to_tally','posted_to_tally']),
         Voucher.tally_verified_at.is_not(None),
     ))).scalars().all()
+    if not originals and decision:
+        from app.services.decision_engine import return_candidate
+        drafts=(await db.scalars(select(Voucher).where(
+            Voucher.tenant_id==doc.tenant_id,Voucher.client_id==doc.client_id,
+            func.lower(Voucher.bill_ref)==str(ref or '').casefold(),Voucher.voucher_type==kind,
+            func.lower(Voucher.party_name)==str(party or '').strip().casefold(),
+            Voucher.status=='draft').with_for_update())).all()
+        if len(drafts)==1 and return_candidate(doc,drafts[0],decision):
+            originals=drafts
     if len(originals) != 1:
         raise HTTPException(422,'A physical return needs one verified original invoice for this company')
     original = originals[0]
@@ -50,6 +97,13 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
         raise HTTPException(422,'The original invoice belongs to a different return party')
     references = set(re.findall(r'\bPhysical\s+return\s+reference\s*[:#]?\s*([A-Z0-9][A-Z0-9/_-]*\d[A-Z0-9/_-]*)',
                                 data.get('source_text') or '', re.I))
+    compact=re.findall(r"(?im)^Original(?: invoice)?\s+([\w/-]+)\s*\|\s*(Return note|Dispatch)\s+([\w/-]+)\.?[ \t]*\r?$",
+                       data.get("source_text") or "")
+    if compact:
+        if (len(compact)!=1 or references or not ref or compact[0][0].casefold()!=str(ref).casefold()
+                or (compact[0][1].casefold()=="dispatch")!=(voucher_type=="Debit Note")):
+            raise HTTPException(422,"Review conflicting return references.")
+        references.add(compact[0][2])
     if len(references) != 1:
         raise HTTPException(422,'A physical return needs one explicit supporting return note reference')
     number = next(iter(references))
@@ -66,7 +120,7 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
         await verify_source_quality(db,matches[0])
     note = matches[0].extracted_data or {}
     source = note.get('source_text') or ''
-    heading = (r'Supplier(?: goods)? return note' if voucher_type == 'Debit Note'
+    heading = (r'Supplier(?: goods)? return(?: dispatch)? note' if voucher_type == 'Debit Note'
                else r'Customer(?: goods)? return note')
     if not re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M):
         raise HTTPException(422,'The supporting return note has a different movement direction')
@@ -77,7 +131,10 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
                       if field!='reference_invoice_number']
     note_ref = normalize_credit_reference({**note,'document_type':'credit_note',
         'reference_invoice_number':None,'corrected_fields':corrected_fields})
-    if note_ref.get('credit_reference_review') or str(note_ref.get('reference_invoice_number') or '').casefold() != str(ref or '').casefold():
+    recovered=compact_return(data,note,ref,number,voucher_type=="Debit Note",stock) if compact else None
+    if compact and not recovered:
+        raise HTTPException(422,"Verify the printed return parties, invoice, item, unit, quantity, warehouse and batch.")
+    if not recovered and (note_ref.get('credit_reference_review') or str(note_ref.get('reference_invoice_number') or '').casefold() != str(ref or '').casefold()):
         raise HTTPException(422,'The return note does not reference the same original invoice')
     day = data.get('document_date') or data.get('invoice_date')
     if (note.get('document_date') or note.get('invoice_date')) != day:
@@ -85,11 +142,10 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
     movement = r'Out\s+of' if voucher_type == 'Debit Note' else r'Into'
     godowns = set(re.findall(r'\b'+movement+r'\s+([^;\r\n]+)',source,re.I))
     batches = set(re.findall(r'\bBatch\s*:\s*([^.;\r\n]+)',source,re.I))
-    if len(godowns) != 1 or len(batches) != 1:
+    if not recovered and (len(godowns) != 1 or len(batches) != 1):
         raise HTTPException(422,'The supporting return note needs an unambiguous warehouse and batch')
-    godown,batch = next(iter(godowns)).strip(), next(iter(batches)).strip()
+    godown,batch,note_lines = recovered or (next(iter(godowns)).strip(),next(iter(batches)).strip(),note.get('line_items') or [])
     original_stock = normalize_stock_items(original.stock_items,original.voucher_type)
-    note_lines = note.get('line_items') or []
     result,used = [],set()
     for row in stock:
         key = item_key(row.get('name'))
@@ -104,8 +160,11 @@ async def prepare_return_stock(db, doc, stock, voucher_type):
             unit_key(line.get('unit') or line.get('per')) != unit_key(row.get('per') or row.get('unit')) or
             unit_key(old.get('per')) != unit_key(row.get('per') or row.get('unit'))):
             raise HTTPException(422,'Return quantity or unit differs from the supporting note or original invoice')
-        result.append(StockLine.model_validate({**row,'name':old['name'],'per':old['per'],
-            'godown':godown,'batch':batch}).model_dump(mode='json'))
+        try:
+            result.append(StockLine.model_validate({**row,'name':old['name'],'per':old['per'],
+                'godown':godown,'batch':batch}).model_dump(mode='json'))
+        except ValueError as exc:
+            raise HTTPException(422,"Verify the printed return quantity, rate, amount, warehouse and batch.") from exc
     if len(used) != len(note_lines):
         raise HTTPException(422,'The supporting return note contains unmatched stock lines')
     return result

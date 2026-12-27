@@ -18,6 +18,8 @@ from app.core.database import Base
 from app.models.client import Client
 from app.models.document import Document
 from app.models.voucher import Voucher
+from app.models.vendor_default import VendorDefault
+from app.models.audit_log import AuditLog
 from app.models.accounting_work import DocumentRelationship
 from app.models.bank_reconciliation import BankTransaction, BankReconciliation
 from app.services import continuous_validation as worker
@@ -129,6 +131,9 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             module=importlib.import_module("migrations.versions.043_continuous_validation")
             with patch.object(module,"op",Operations(MigrationContext.configure(conn))):
                 module.upgrade()
+            module=importlib.import_module("migrations.versions.045_decision_history")
+            with patch.object(module,"op",Operations(MigrationContext.configure(conn))):
+                module.upgrade()
         async with self.engine.begin() as conn:
             await conn.run_sync(install)
 
@@ -140,6 +145,75 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
     async def read(self,tid="t"):
         async with self.factory() as db:
             return await worker.dashboard("c",Response(),0,db,SimpleNamespace(tenant_id=tid,role="ca_staff"))
+
+    async def test_decision_history_retry_and_company_isolation(self):
+        from app.models.user import User
+        from app.models.accounting_work import AccountingJob
+        from app.services.decision_jobs import execute
+        from sqlalchemy import select
+        async with self.factory.begin() as db:
+            db.add(User(id="staff",tenant_id="t",role="ca_staff",email="staff@example.invalid",hashed_password="unused"))
+            db.add(AccountingJob(tenant_id="t",client_id="c",actor_id="staff",target_id="one",
+                request_key="first",action="prepare",state="needs_attention"))
+            doc=await db.get(Document,"one")
+            doc.extracted_data=invoice().extracted_data
+        await worker.process_one(self.factory)
+        report=await self.read()
+        self.assertEqual(report["state"],"checked")
+        self.assertNotIn("decision_graph",report)
+        async with self.factory.begin() as db:
+            job=await db.scalar(select(AccountingJob).filter_by(action="decision_prepare"))
+            self.assertIsNotNone(job)
+            self.assertEqual(await db.scalar(text("select count(*) from accounting_decision_history")),1)
+            with self.assertRaises(HTTPException):
+                await execute(db,job,SimpleNamespace(role="ca_staff",tenant_id="other",is_active=True))
+            await db.execute(text("insert into validation_changes(tenant_id,client_id) values ('t','c')"))
+        await worker.process_one(self.factory)
+        async with self.factory.begin() as db:
+            self.assertEqual(await db.scalar(text("select count(*) from accounting_decision_history")),1)
+            self.assertEqual(await db.scalar(text("select count(*) from accounting_jobs where action='decision_prepare'")),1)
+            doc=await db.get(Document,"one")
+            doc.extracted_data=dict(doc.extracted_data,document_number="R2")
+        await worker.process_one(self.factory)
+        async with self.factory.begin() as db:
+            self.assertEqual(await db.scalar(text("select count(*) from accounting_decision_history")),2)
+            staff=await db.get(User,"staff")
+            self.assertIn("superseded",(await execute(db,job,staff))["message"])
+            self.assertFalse(await db.scalar(select(Voucher.id)))
+
+    async def test_decision_draft_from_transfer_only_once(self):
+        from app.models.user import User
+        from app.models.accounting_work import AccountingJob
+        from app.services.decision_jobs import execute
+        from sqlalchemy import select
+        async with self.factory.begin() as db:
+            db.add(User(id="staff",tenant_id="t",role="ca_staff",email="staff@example.invalid",hashed_password="unused"))
+            db.add(AccountingJob(tenant_id="t",client_id="c",actor_id="staff",target_id="one",
+                request_key="first",action="prepare",state="needs_attention"))
+            doc=await db.get(Document,"one")
+            doc.document_type="contra_voucher"
+            doc.confidence_score=0.99
+            doc.extracted_data=dict(document_type="contra_voucher",document_number="MOV-384",
+                document_date="2026-05-01",total_amount=180,currency="AED",source_text_method="pdf_text",
+                source_text="CASH WITHDRAWAL CONTRA VOUCHER\nReference: MOV-384\nFrom: Local Bank\nTo: Petty Cash\nAmount: AED 180.00")
+        for i in range(5):
+            if not await worker.process_one(self.factory):
+                break
+            async with self.factory() as db:
+                job=await db.scalar(select(AccountingJob).filter_by(action="decision_prepare",state="queued")
+                                    .order_by(AccountingJob.created_at.desc()).limit(1))
+                if job:
+                    key=job.id
+                    result=await execute(db,job,await db.get(User,"staff"))
+                    (await db.get(AccountingJob,key)).state=result["state"]
+                    await db.commit()
+        async with self.factory() as db:
+            vouchers=(await db.scalars(select(Voucher))).all()
+            self.assertEqual(len(vouchers),1)
+            self.assertEqual((vouchers[0].status,vouchers[0].voucher_type),("draft","Contra"))
+            self.assertEqual({e["ledger_name"] for e in vouchers[0].ledger_entries},{"Local Bank","Petty Cash"})
+            self.assertIsNone(vouchers[0].tally_verified_at)
+        self.assertFalse(await worker.process_one(self.factory))
 
     async def test_backfill_correct_archive_and_isolate(self):
         self.assertEqual((await self.read())["state"],"pending")

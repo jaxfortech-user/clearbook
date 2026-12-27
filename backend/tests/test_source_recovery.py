@@ -41,6 +41,18 @@ def source(**fields):
 
 
 class SourceRecoveryTests(unittest.TestCase):
+    def test_missing_rate_requires_printed_line_and_matching_subtotal(self):
+        from app.services.source_recovery import recover_single_rate
+        row=dict(description="Machine tool",unit="pcs",quantity="2",amount="140.50")
+        original=source(document_type="credit_note",line_items=[row],currency="EUR",source_text=
+            "Qty Rate EUR VAT % Net EUR Machine tool / pcs / batch L1 2 70.25 5 140.50 Subtotal EUR 140.50")
+        self.assertEqual(recover_single_rate(original)["line_items"][0]["unit_price"],"70.25")
+        for change in (dict(quantity="1"),dict(amount="100"),dict(unit_price="20")):
+            modified=dict(original,line_items=[dict(row,**change)])
+            self.assertEqual(recover_single_rate(modified),modified)
+        corrected=dict(original,corrected_fields=["line_items.0.amount"])
+        self.assertEqual(recover_single_rate(corrected),corrected)
+
     def test_identity_repair_preserves_readings_and_rechecks_only_flagged_fields(self):
         original = source(document_type="supplier_return_note", vendor_trn=OUR+"5", buyer_trn=None,
                           trn_review=[{"field": "vendor_trn"}])
@@ -61,6 +73,12 @@ class SourceRecoveryTests(unittest.TestCase):
         held = recover_source(source(), "222222222222222")
         self.assertTrue(held.pop("settlement_reference_review"))
         self.assertEqual(held, source())
+
+    def test_labelled_petty_cash_amount_requires_one_consistent_method(self):
+        text=PAYMENT.replace("Payment method\nAmount AED\nCash\n17.25","Payment method: Cash\nAmount: AED 17.25")
+        self.assertTrue(recover_source(source(source_text=text),OUR)["petty_cash_verified"])
+        for extra in ("\nAmount: AED 22.00","\nAccount: Cash"):
+            self.assertFalse(recover_source(source(source_text=text+extra),OUR).get("petty_cash_verified"))
 
     def test_cash_settlement_and_ledger(self):
         fixed = recover_source(source(), OUR)

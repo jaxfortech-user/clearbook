@@ -86,6 +86,11 @@ def recover_payment(data, company):
     accounts = re.findall(r"(?im)^\s*Account\s*:\s*([^\r\n]+)", text)
     refs = re.findall(r"(?im)^\s*Against (?:document|invoice)\s*[:#]?\s*([\w/-]+)\s*$", text)
     amounts = re.findall(r"(?i)\bAmount\s+([A-Z]{3})\s+Cash\s+("+MONEY+r")(?=\s|$)", text)
+    amounts += re.findall(r"(?im)^[ \t]*Payment method[ \t]*:[ \t]*Cash[ \t]*\r?\n"
+                          r"[ \t]*Amount[ \t]*:[ \t]*([A-Z]{3})[ \t]+("+MONEY+r")[ \t]*\r?$",text)
+    if (len(re.findall(r"(?im)^\s*Amount\b",text))>1 or
+            data.get("payment_method") and _norm(data["payment_method"]) not in {"cash","petty cash"}):
+        return data
     blocks = _identities(text, company)
     if (len(accounts) != 1 or not re.fullmatch(r"petty cash(?: [\w -]+)?", accounts[0].strip(), re.I)
             or len(refs) != 1 or len(amounts) != 1 or not blocks or next(iter(blocks)) != digits(company)):
@@ -275,6 +280,36 @@ def recover_order(data):
     return data
 
 
+def recover_single_rate(data):
+    """Require a complete single-row printed table with matching header and net amount."""
+    from app.services.source_decisions import amount, usable
+    rows=data.get("line_items")
+    if (not usable(data) or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict)
+            or data.get("document_type") not in {"purchase_invoice","sales_invoice","credit_note",
+                                                 "supplier_credit_note","our_credit_note"}):
+        return data
+    row=rows[0]
+    if row.get("unit_price") is not None or row.get("discount_amount") or row.get("rate") is not None:
+        return data
+    text=" ".join(data["source_text"].split())
+    desc=" ".join(str(row.get("description") or "").split())
+    if not desc or len(desc)>250 or len(re.findall(r"(?i)\bRate [A-Z]{3}\b",text))!=1:
+        return data
+    table=re.search(r"\bQty Rate ([A-Z]{3}) VAT % Net \1 "+re.escape(desc)+
+                    r"(?: / [\w.-]+(?: / batch [\w/-]+)?)? (\d{1,12}(?:\.\d{1,6})?) ("+MONEY+
+                    r") (\d{1,3}(?:\.\d+)?) ("+MONEY+r") Subtotal \1 ("+MONEY+r")(?= |$)",text,re.I)
+    if not table or table[1].upper()!=str(data.get("currency") or "").upper():
+        return data
+    qty,rate,tax,net,subtotal=map(amount,table.groups()[1:])
+    if (not 0<qty or not 0<rate or qty!=amount(row.get("quantity")) or net!=amount(row.get("amount"))
+            or net!=subtotal or qty*rate!=net or tax>100
+            or row.get("vat_rate") is not None and amount(row["vat_rate"])!=tax
+            or data.get("subtotal") is not None and amount(data["subtotal"])!=net):
+        return data
+    return _record(data,{"line_items":[{**row,"unit_price":str(rate)}]},
+                   "Single printed quantity, rate, line amount and subtotal agree")
+
+
 def recover_source(data, company):
     """Reconcile independent evidence without trusting model-supplied review decisions."""
     coverage = data.get("extraction_coverage")
@@ -289,7 +324,7 @@ def recover_source(data, company):
     if data.get("document_type") == "purchase_order":
         data = recover_order(data)
     from app.services.resolution import recover_names, printed_details
-    result = recover_tax(recover_names(repair_wrapped_fields(data),company), company)
+    result = recover_tax(recover_names(repair_wrapped_fields(recover_single_rate(data)),company), company)
     if result.get("document_type") in {"credit_note","supplier_credit_note","our_credit_note"}:
         result = printed_details(result,result["document_type"])
     if result.get("petty_cash_verified"):

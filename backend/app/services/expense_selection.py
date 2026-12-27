@@ -203,6 +203,27 @@ async def select_service_expense(db, client, data):
             return data
         return {**result, "invoice_subtype": "accounting_invoice", "default_expense_ledger": matches[0][0]}
     if exact:
+        # A company may label the platform account differently in Tally.
+        # Restrict reuse to one saved mapping, one live name and the same group.
+        catalog=client.tally_setup.get("catalog") or {}
+        if (catalog.get("company_guid")==client.tally_setup["company_guid"]
+                and catalog.get("company")==client.tally_company and catalog.get("ledger_groups")):
+            mapped=(await db.scalars(select(Ledger).where(
+                Ledger.client_id==client.id,Ledger.tenant_id==client.tenant_id,Ledger.is_active.is_(True)
+            ))).all()
+            label=inventory_key(exact[0])
+            rows=[r for r in mapped if inventory_key(r.name)==label]
+            if len(rows)>1:
+                raise HTTPException(409,"Resolve duplicate company ledger mappings for "+exact[0])
+            if rows and inventory_key(rows[0].tally_name)!=label:
+                row=rows[0]
+                target=inventory_key(row.tally_name)
+                names=[(name,group) for name,group in candidates if inventory_key(name) in {target,label}]
+                if (not target or row.group!=exact[1] or names!=[(row.tally_name,exact[1])]
+                        or catalog["ledger_groups"].get(target)!=exact[1]
+                        or sum(inventory_key(r.tally_name)==target for r in mapped)!=1):
+                    raise HTTPException(409,"Check the saved alias, live name and group for "+exact[0])
+                return {**result,"invoice_subtype":"accounting_invoice","default_expense_ledger":row.tally_name}
         if exact == NONSTOCK_ACCOUNTS["warehouse rent"]:
             from app.services.source_decisions import equivalent_account
             rents = [(name, group) for name,group in candidates if equivalent_account(name) == equivalent_account(exact[0])]

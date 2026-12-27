@@ -55,7 +55,7 @@ const path=require('node:path');
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
    if(url.pathname.endsWith('/continuous-validation'))body={state:'checked',checked_at:'2026-05-20T10:00:00Z',documents:1,vouchers:1,total:1,
-     checks:{extracted:1,balanced:1,bank_corroborated:2},counts:{conflict:1},findings:[{severity:'conflict',area:'Source',code:'line_vat',fields:['vat_amount'],message:'Review VAT variance',occurrences:4,documents:[]}]};
+     checks:{extracted:1,balanced:1,bank_corroborated:2,verified_dependencies:3,bank_transactions:5,bank_matches:2,invoices_outstanding:4},counts:{conflict:1},findings:[{severity:'conflict',area:'Source',code:'line_vat',fields:['vat_amount'],message:'Review VAT variance',occurrences:4,documents:[]}]};
    if(url.pathname.endsWith('/autopilot'))body={company_id:'company-one',source_version:'v1',tasks:[decision],
        counts:{all:all.length,needs_attention:1,waiting_for_documents:1},setup:{master_discovery:'done'}};
    if(url.pathname.endsWith('/autopilot/messages')){
@@ -101,6 +101,8 @@ const path=require('node:path');
   const checks=page.getByRole('region',{name:'Continuous checks'});
   await checks.locator('summary').click();
   await checks.getByText('Review VAT variance').waitFor();
+  await checks.getByText('2 of 5 statement entries matched to verified postings').waitFor();
+  await checks.getByText(/4 outstanding/).waitFor();
   await checks.getByText('4 related findings').waitFor();
   await checks.getByText(/and 2 bank movements/).waitFor();
   await checks.locator('summary').click();

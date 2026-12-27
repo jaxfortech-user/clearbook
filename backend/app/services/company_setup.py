@@ -13,9 +13,12 @@ from app.services.trading_details import normalize_stock_items, require_xml_text
 from app.services.audit_service import log as audit_log
 from app.core.tally_routing import route_tally_xml
 
-async def refresh_company(db, client):
+async def refresh_company(db, client, *, automatic=False):
     if not client.tally_company:
         raise HTTPException(409, "Select the Tally company first")
+    if automatic:
+        binding=(client.tenant_id,client.id,client.tally_company,client.connector_id,
+                 (client.tally_setup or {}).get("company_guid"))
     gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
     catalog = await gateway.inventory_masters()
     previous = client.tally_setup or {}
@@ -25,13 +28,30 @@ async def refresh_company(db, client):
     # when the ledger export is unavailable. Never carry a prior list forward.
     from app.services.ledger_import import live
     try:
-        catalog["ledger_names"] = sorted(await live(client,catalog["company_guid"]))
+        chart=await live(client,catalog["company_guid"])
+        catalog["ledger_names"] = sorted(chart)
+        if isinstance(chart,dict):
+            from app.services.linked_tally import txt
+            catalog["ledger_groups"]={name:txt(node,"PARENT") for name,node in chart.items()
+                                      if hasattr(node,"find")}
     except HTTPException as exc:
         if exc.status_code==409:
             raise
         catalog["ledger_names_unavailable"]=True
     except Exception:
         catalog["ledger_names_unavailable"]=True
+    if automatic:
+        from app.services.linked_tally import txt
+        identity=await gateway.object("Company",binding[2],["Name","GUID"])
+        await db.refresh(client,with_for_update=True)
+        if (not client.is_active or not binding[4] or txt(identity,"GUID")!=binding[4]
+                or (identity.get("NAME") or txt(identity,"NAME"))!=binding[2]
+                or catalog.get("company")!=binding[2] or client.tally_setup!=previous
+                or binding!=(client.tenant_id,client.id,client.tally_company,client.connector_id,
+                             (client.tally_setup or {}).get("company_guid"))):
+            raise HTTPException(409,"Tally connection changed during discovery. Refresh the company.")
+        if catalog.get("ledger_names_unavailable") or catalog.get("master_warnings"):
+            raise HTTPException(503,"Incomplete company catalog. Retry discovery.")
     client.tally_setup = {**previous, "company_guid": catalog["company_guid"], "company": catalog["company"],
         "status": "needs_review" if catalog.get("master_warnings") else ("inventory_empty" if not catalog["stock_items"] else "inventory_discovered"),
         "checked_at": catalog["synced_at"], "catalog": catalog}

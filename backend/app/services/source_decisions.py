@@ -52,7 +52,21 @@ def account_table(data):
               if [s.lower() for s in lines[i:i+n]] == header
               and re.fullmatch(("Amount" if contra else "Charge") + r" [A-Z]{3}", lines[i+n], re.I)]
     if not starts:
-        return data
+        if not contra:
+            return data
+        # Some PDF generators put every label and value on the same line.
+        pairs = {}
+        for text in lines:
+            labelled = re.fullmatch(r"(From|To|Amount)\s*:\s*(.+)",text,re.I)
+            if labelled:
+                pairs.setdefault(labelled[1].casefold(),[]).append(labelled[2])
+        if set(pairs)!={"from","to","amount"} or any(len(v)!=1 for v in pairs.values()):
+            return data
+        money=re.fullmatch(r"([A-Z]{3})\s+("+TABLE_MONEY.pattern+r")",pairs["amount"][0])
+        if not money or any(TABLE_MONEY.fullmatch(x) for x in lines):
+            return data
+        lines=["From","To","Amount "+money[1],pairs["from"][0],pairs["to"][0],money[2]]
+        starts=[2]
     hold = {**data, "account_review": "Check the printed account, transfer direction, currency and amount."}
     i = starts[0]
     if len(starts) != 1 or i+n+1 >= len(lines):

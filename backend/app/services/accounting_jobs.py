@@ -171,6 +171,9 @@ async def execute_job(job):
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
         from app.services.subscriptions import subscription, require_active
         require_active(await subscription(db, job.tenant_id))
+        if job.action in ("decision_prepare","catalog_read"):
+            from app.services.decision_jobs import execute
+            return await execute(db,job,user)
         if job.action == "batch_analysis":
             from app.api.v1.accounting_review import refresh_batch_analysis
             analysis = await refresh_batch_analysis(job.client_id, db, user)
