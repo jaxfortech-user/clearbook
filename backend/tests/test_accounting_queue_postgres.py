@@ -26,6 +26,55 @@ TEST_URL=os.environ.get('CLEARBOOK_TEST_POSTGRES_URL')
 
 @unittest.skipUnless(TEST_URL,'Requires an explicitly configured isolated PostgreSQL test database')
 class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_benchmark_read_only_capture(self):
+        from app.models.audit_log import AuditLog
+        from app.services.benchmark_provenance import extraction_digest, proposal_digest
+        from scripts.benchmark_capture import capture
+        from scripts.benchmark_schema import Scope
+        scope = Scope(version=1,tenant="t",company="one",catalog="cold",dataset="blind",
+                      sources=[dict(sha256="a"*64,layout="scan")])
+        async with self.sessions() as db:
+            for company,tenant in [("one","t"),("two","t"),("other","b")]:
+                db.add(Client(id=company,tenant_id=tenant,name="Example"))
+                await db.flush()
+                d=Document(id=company,tenant_id=tenant,client_id=company,file_name="a.pdf",
+                    status="extracted",content_hash="a"*64,document_type="purchase_invoice",
+                    extracted_data={"document_type":"purchase_invoice","document_number":company})
+                db.add(d)
+                db.add(AuditLog(entity_type="document",entity_id=company,tenant_id=tenant,client_id=company,
+                    action="extraction_complete",details={"extraction_digest_v1":extraction_digest(d),
+                                                          "extraction_release":"test"}))
+            await db.commit()
+        async def read(stage):
+            result=await capture(scope,stage,"test","test",self.sessions)
+            self.assertEqual(len(result.documents),1)
+            return result.documents[0]
+        self.assertEqual((await read("first_pass")).fields["document_number"],"one")
+        with self.assertRaises(ValueError):
+            await capture(scope.model_copy(update={"tenant":"b"}),"current","test","test",self.sessions)
+        async with self.sessions() as db:
+            d=await db.get(Document,"one")
+            d.extracted_data={**d.extracted_data,"document_number":"changed"}
+            v=Voucher(id="v",tenant_id="t",client_id="one",document_id="one",voucher_type="Purchase",
+                      currency="CAD",voucher_date=date(2025,5,1),amount=42,
+                      ledger_entries=[dict(ledger_name=name,amount=42,is_debit=side)
+                                      for name,side in [("Supplies",True),("Payable",False)]])
+            db.add(v)
+            db.add(AuditLog(entity_type="voucher",entity_id="v",tenant_id="t",client_id="one",
+                action="created_from_document",details={"proposal_digest_v1":proposal_digest(v),
+                                                        "proposal_release":"test"}))
+            await db.commit()
+        self.assertEqual((await read("first_pass")).exclusions,["no_original_proof"])
+        current=await read("current")
+        self.assertEqual(current.fields["document_number"],"changed")
+        self.assertEqual(len(current.original),1)
+        self.assertFalse(current.verified)
+        async with self.sessions() as db:
+            v=await db.get(Voucher,"v")
+            v.currency="USD"
+            await db.commit()
+        self.assertEqual((await read("current")).unproven_proposals,1)
+
     async def asyncSetUp(self):
         self.schema='clearbook_queue_test_'+uuid.uuid4().hex
         self.engine=create_async_engine(TEST_URL,execution_options={'schema_translate_map':{None:self.schema}})

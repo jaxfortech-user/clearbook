@@ -11,3 +11,4 @@ output
 **/*.key
 .git
 .github
+**/.accounting-benchmark

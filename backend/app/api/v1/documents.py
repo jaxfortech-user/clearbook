@@ -245,9 +245,13 @@ async def _run_extraction(doc_id: str):
             doc.updated_at = datetime.utcnow()
 
             await meter(db, doc.tenant_id, doc.id, event="used", tokens=tokens)
+            from app.services.benchmark_provenance import extraction_digest
             await audit_log(db, "document", doc.id, "extraction_complete",
                             client_id=doc.client_id,tenant_id=doc.tenant_id,actor=doc.uploaded_by,
                             details={"usage": usage, "document_type": doc.document_type,
+                                     "extraction_digest_v1": extraction_digest(doc) if doc.content_hash and
+                                     not (doc.corrections or result_data.get("corrected_fields") or doc.declared_side) else None,
+                                     "extraction_release": settings.RELEASE_SHA,
                                      "confidence": confidence,
                                      "status": doc.status,
                                      "is_handwritten": is_handwritten})
@@ -1425,9 +1429,12 @@ async def prepare_document_voucher(doc_id, db, user):
         voucher.review_flags.append({"code": "delivery_allocation_review", "message": allocation_review})
 
     from app.services.audit_service import log as audit_log
+    from app.services.benchmark_provenance import proposal_digest
     await audit_log(db, "voucher", voucher.id, "created_from_document",
                     client_id=doc.client_id,
                     details={"document_id": doc.id, "invoice_number": invoice_number,
+                             "proposal_digest_v1": proposal_digest(voucher),
+                             "proposal_release": settings.RELEASE_SHA,
                              "voucher_type": voucher.voucher_type, "amount": float(voucher.amount)},
                     tenant_id=tenant_filter(user))
 
