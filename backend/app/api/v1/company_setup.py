@@ -501,6 +501,7 @@ async def reconnect_company(client_id: str, body: ReconnectApproval, db=Depends(
     return {"setup": client.tally_setup}
 
 class PolicyApproval(BaseModel):
+    evidence_version: str = Field(pattern="^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     company_guid: str = Field(min_length=1, max_length=255)
     expected_revision: int = Field(ge=0)
@@ -515,36 +516,27 @@ class PolicyApproval(BaseModel):
 @router.get("/{client_id}/tally-setup/discovery-health")
 async def read_discovery_health(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     from app.core.tally_routing import discovery_health
-    return await discovery_health(await scoped_client(client_id, db, user))
+    from sqlalchemy import text
+    client = await scoped_client(client_id, db, user)
+    health = await discovery_health(client)
+    if db.get_bind().dialect.name == "postgresql":
+        health["generation"] = await db.scalar(text("""
+            SELECT result->>'generation' FROM company_validation
+            WHERE tenant_id=:tenant AND client_id=:client AND failures=0
+        """), {"tenant":client.tenant_id,"client":client.id})
+    return health
 
 
 @router.get("/{client_id}/tally-setup/accounting-policy")
 async def read_policy(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     from app.models.company_policy import CompanyPolicy
-    from app.services.autonomous_policy import suggestions, conflicts, effective_policy, rate_evidence, policy_diagnostics
+    from app.services.autonomous_policy import rate_evidence
     client = await scoped_client(client_id, db, user)
     guid = (client.tally_setup or {}).get("company_guid")
     row = await db.scalar(select(CompanyPolicy).filter_by(tenant_id=client.tenant_id,
         client_id=client.id, company_guid=guid)) if guid else None
-    facts=suggestions(client)
-    approved=row.policy if row else {}
-    effective=effective_policy(approved,facts)
-    evidence=await rate_evidence(db,client)
-    rate=approved.get("vat_rate")
-    evidence["approved_rate"]=rate
-    evidence["corroborated"]=rate is not None and any(float(r)==rate for r in evidence["rates"])
-    sources={key:("approved_policy" if approved.get(key) is not None else "verified_tally")
-             for key in effective}
-    unresolved=[key for key in ("currency","inventory_tracking","tax_registered")
-                if effective.get(key) is None]
-    if effective.get("tax_registered") is True and effective.get("vat_rate") is None:
-        unresolved.append("vat_rate")
-    if effective.get("capitalization_threshold") is None:
-        unresolved.append("capitalization_threshold")
-    return {"company_guid":guid, "revision":row.revision if row else 0, "policy":row.policy if row else {},
-            "suggestions":facts,"conflicts":conflicts(approved,facts), "effective_policy":effective,
-            **policy_diagnostics(client, unresolved, facts),
-            "sources":sources,"unresolved":unresolved,"rate_evidence":evidence}
+    from app.services.policy_evidence import project
+    return project(client,row,await rate_evidence(db,client))
 
 
 @router.put("/{client_id}/tally-setup/accounting-policy")
@@ -565,7 +557,12 @@ async def approve_policy(client_id: str, body: PolicyApproval, db=Depends(get_db
         raise HTTPException(409, "Policy changed. Reload before approving.")
     if body.vat_rate is not None and body.tax_registered is not True:
         raise HTTPException(422, "Confirm tax registration before setting a tax rate.")
-    policy = body.model_dump(exclude={"company_guid","expected_revision","confirmed"})
+    from app.services.policy_evidence import project
+    from app.services.autonomous_policy import rate_evidence
+    current = project(client,row,await rate_evidence(db,client))
+    if body.evidence_version != current["evidence_version"]:
+        raise HTTPException(409,"The company evidence changed. Reload and review the updated settings.")
+    policy = body.model_dump(exclude={"company_guid","expected_revision","confirmed","evidence_version"})
     from app.services.autonomous_policy import suggestions, conflicts
     if conflicts(policy,suggestions(client)):
         raise HTTPException(409, "Policy conflicts with verified Tally settings. Refresh and review the differences.")
@@ -579,7 +576,8 @@ async def approve_policy(client_id: str, body: PolicyApproval, db=Depends(get_db
         row.policy, row.verified_by, row.updated_at = policy,user.id,datetime.utcnow()
     await log(db,"client",client.id,"accounting_policy_approved",tenant_id=client.tenant_id,
               client_id=client.id,actor=user.email,details={"company_guid":body.company_guid,
-              "revision":row.revision,"previous":previous,"policy":policy})
+              "revision":row.revision,"previous":previous,"policy":policy,
+              "evidence_version":body.evidence_version,"provenance":current["provenance"]})
     from sqlalchemy import text
     await db.execute(text("INSERT INTO validation_changes(tenant_id,client_id) VALUES (:t,:c) ON CONFLICT DO NOTHING"),
                      {"t":client.tenant_id,"c":client.id})

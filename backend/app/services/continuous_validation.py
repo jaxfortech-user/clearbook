@@ -103,6 +103,8 @@ async def process_one(factory=AsyncSessionLocal):
                                       " AND change_id=txid_current()"),scope)
                 result = await asyncio.to_thread(assess,*inputs,batch=batch)
                 from app.services.decision_jobs import schedule
+                from app.services.policy_evidence import recheck
+                result["policy_discovery"] = await recheck(db,client,inputs[1])
                 result["resolution_version"]=5
                 result["generation"]=uuid.uuid4().hex
                 await schedule(db,client,inputs[1],inputs[4],inputs[2],result)
@@ -126,7 +128,7 @@ async def queue_legacy_reports(factory=AsyncSessionLocal):
             SELECT c.tenant_id,c.id FROM clients c
             LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
             WHERE c.is_active AND c.tenant_id IS NOT NULL
-              AND (v.result->>'resolution_version') IS DISTINCT FROM '5'
+              AND ((v.result->>'resolution_version') IS DISTINCT FROM '5' OR v.result->'policy_discovery' IS NULL)
               AND NOT EXISTS (SELECT 1 FROM validation_changes q
                               WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ON CONFLICT DO NOTHING
@@ -208,7 +210,7 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
           (SELECT count(*) FROM accounting_jobs WHERE tenant_id=:tid AND client_id=:cid
              AND action='decision_prepare' AND state IN ('queued','running','retry')) AS preparing,
           EXISTS(SELECT 1 FROM validation_changes WHERE tenant_id=:tid AND client_id=:cid) AS dirty,
-          v.result - 'findings' - 'decision_graph' - 'generation' AS summary,jsonb_array_length(v.result->'findings') AS total,
+          v.result - 'findings' - 'decision_graph' - 'generation' - 'policy_discovery' AS summary,jsonb_array_length(v.result->'findings') AS total,
           (SELECT jsonb_agg(f.item ORDER BY f.idx) FROM jsonb_array_elements(v.result->'findings')
            WITH ORDINALITY f(item,idx) WHERE idx>:offset AND idx<=:offset+20) AS findings
         FROM clients c LEFT JOIN company_validation v ON (c.tenant_id,c.id)=(v.tenant_id,v.client_id)

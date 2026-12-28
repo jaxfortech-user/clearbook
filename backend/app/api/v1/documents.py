@@ -220,6 +220,12 @@ async def _run_extraction(doc_id: str):
             threshold = HANDWRITTEN_THRESHOLD if is_handwritten else REVIEW_THRESHOLD
 
             result_data = _with_corrections(result_data, doc.corrections)
+            result_data.pop("policy_vat_cells", None)
+            if result_data.get("source_text_method") == "pdf_text":
+                from app.services.policy_evidence import vat_cells
+                cells = vat_cells(rows)
+                if cells:
+                    result_data["policy_vat_cells"] = cells
             doc.extracted_data = result_data
             if doc.declared_side:
                 _write_back_resolution(doc, _client)

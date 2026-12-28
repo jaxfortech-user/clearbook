@@ -36,7 +36,14 @@ async function test() {
       if (path.endsWith("/clients/sample")) json = client;
       if (path.endsWith("/tally-setup")) json = { configured: true, setup: { checked_at: new Date().toISOString() } };
       if (path.endsWith("/automation")) json = { master_discovery: { state: "done", updated: "1" } };
+      if (path.endsWith("/accounting-policy")) json = {
+        company_guid:"guid",revision:0,evidence_version:"a".repeat(64),effective_policy:{inventory_tracking:true},
+        unresolved:["currency","vat_rate"],candidates:{vat_rate:12.5},sources:{inventory_tracking:"verified_tally"},
+        rate_evidence:{documents_checked:2,currencies:{EUR:2},rates:{"12.5":2},issuer_rates:{"12.5":2},
+          sources:[{document_id:"doc",file_name:"invoice-reference.pdf",role:"issuer",methods:["table"]}]}
+      };
       if (path.endsWith("/generate-masters")) json = {
+        client_id:"sample",
         company: "Example", generation_key: "original", documents: 1, warnings: ["Bank pending"],
         warehouses:[{source:"East Depot",files:["Invoice"],target:"",can_create:true,conflict:false}],
         godowns:["West Depot"], stock_groups:["Packaging"],
@@ -68,6 +75,12 @@ async function test() {
     await page.goto(origin + "/clients/sample?tab=tally");
     const approve = page.getByRole("button", { name: "Approve and verify selected masters" });
     await approve.waitFor();
+    await page.getByText(/Company accounting policy/).first().click();
+    await page.getByText(/Issued documents suggest 12\.5%/).waitFor();
+    assert.equal(await page.getByLabel("Currency code").inputValue(),"");
+    assert.equal(await page.getByLabel(/Applicable standard tax rate/).inputValue(),"");
+    await page.getByText("Sources and exclusions").click();
+    await page.getByText(/invoice-reference\.pdf/).waitFor();
     await page.getByText("2 documents in direct review scope").click();
     await page.getByText("delivery.pdf",{exact:true}).waitFor();
     assert.deepEqual(previews[0].parties, [party]);
