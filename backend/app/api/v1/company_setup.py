@@ -512,10 +512,16 @@ class PolicyApproval(BaseModel):
     inventory_tracking: bool | None = None
 
 
+@router.get("/{client_id}/tally-setup/discovery-health")
+async def read_discovery_health(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.core.tally_routing import discovery_health
+    return await discovery_health(await scoped_client(client_id, db, user))
+
+
 @router.get("/{client_id}/tally-setup/accounting-policy")
 async def read_policy(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     from app.models.company_policy import CompanyPolicy
-    from app.services.autonomous_policy import suggestions, conflicts, effective_policy, rate_evidence
+    from app.services.autonomous_policy import suggestions, conflicts, effective_policy, rate_evidence, policy_diagnostics
     client = await scoped_client(client_id, db, user)
     guid = (client.tally_setup or {}).get("company_guid")
     row = await db.scalar(select(CompanyPolicy).filter_by(tenant_id=client.tenant_id,
@@ -537,6 +543,7 @@ async def read_policy(client_id: str, db=Depends(get_db), user=Depends(get_curre
         unresolved.append("capitalization_threshold")
     return {"company_guid":guid, "revision":row.revision if row else 0, "policy":row.policy if row else {},
             "suggestions":facts,"conflicts":conflicts(approved,facts), "effective_policy":effective,
+            **policy_diagnostics(client, unresolved, facts),
             "sources":sources,"unresolved":unresolved,"rate_evidence":evidence}
 
 

@@ -440,7 +440,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await _auto_match_and_suggest([txn],'c','t',db,'Main Bank')
         self.assertFalse(txn.is_matched)
 
-    async def test_tally_export_retries_once_but_import_is_never_retried(self):
+    @patch.dict("app.core.tally_routing._report_backoff", clear=True)
+    async def test_tally_export_pauses_before_recovery_and_import_is_never_replayed(self):
         from app.core.tally_routing import route_tally_xml
         client=NS(id='client',name='Test Client',tenant_id='tenant',tally_host='localhost',
             tally_port=9000,tally_direct_mode=True)
@@ -448,7 +449,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         write='<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER></ENVELOPE>'
         with patch('app.core.tally_routing._connector_for_client',AsyncMock(return_value=None)), \
              patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=[TimeoutError('slow'),'<ENVELOPE/>'])) as send:
-            self.assertEqual(await route_tally_xml(client,export),'<ENVELOPE/>')
+            with self.assertRaises(TimeoutError):
+                await route_tally_xml(client,export)
+            with self.assertRaises(ConnectionError):
+                await route_tally_xml(client,export)
+            with self.assertRaises(ConnectionError):
+                await route_tally_xml(client,write)
+            self.assertEqual(send.await_count,1)
+            with patch('app.core.tally_routing.monotonic', return_value=float("inf")):
+                self.assertEqual(await route_tally_xml(client,export),'<ENVELOPE/>')
             self.assertEqual(send.await_count,2)
         with patch('app.core.tally_routing._connector_for_client',AsyncMock(return_value=None)), \
              patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=TimeoutError('ambiguous'))) as send:

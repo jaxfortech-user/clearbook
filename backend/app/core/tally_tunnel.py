@@ -12,6 +12,7 @@ ever scaled to several workers/hosts, the registry must move to Redis.
 import asyncio
 import logging
 import hashlib
+from time import monotonic
 from typing import Dict, Optional
 from uuid import uuid4
 
@@ -30,6 +31,8 @@ class TallyTunnelManager:
         # connector_id → whether Tally answers on that PC (from the heartbeat)
         self._companies: dict[str, set[str]] = {}
         self._company_names: dict[str, list[str]] = {}
+        self._recovery_until: dict[str, float] = {}
+        self._heartbeat: dict[str, float] = {}
         self._tally_alive: Dict[str, bool] = {}
 
     # ── Connection lifecycle ──────────────────────────────────────────────────
@@ -60,6 +63,8 @@ class TallyTunnelManager:
         self._companies.pop(connector_id, None)
         self._company_names.pop(connector_id, None)
         self._tally_alive.pop(connector_id, None)
+        self._heartbeat.pop(connector_id, None)
+        self._recovery_until.pop(connector_id, None)
         prefix = f"{connector_id}:"
         for fk in [k for k in self._pending if k.startswith(prefix)]:
             future = self._pending.pop(fk, None)
@@ -104,12 +109,24 @@ class TallyTunnelManager:
     def company_names(self, connector_id):
         return self._company_names.get(connector_id, [])
 
-    def set_tally_alive(self, connector_id: str, alive: bool) -> None:
+    def set_tally_alive(self, connector_id: str, alive: bool, pause_seconds=0) -> None:
+        seconds = min(120, max(0, pause_seconds)) if type(pause_seconds) is int else 0
+        self._recovery_until[connector_id] = monotonic() + seconds
+        self._heartbeat[connector_id] = monotonic()
         self._tally_alive[connector_id] = bool(alive)
 
+    def recovery_seconds(self, connector_id):
+        return max(0, int(self._recovery_until.get(connector_id, 0) - monotonic() + 0.999))
+
+    def heartbeat_age(self, connector_id):
+        last = self._heartbeat.get(connector_id)
+        return int(monotonic() - last) if last is not None else None
+
     def tally_alive(self, connector_id: str) -> bool:
-        """True unless the PC has reported that Tally is not open."""
-        return self._tally_alive.get(connector_id, True)
+        """Require recent independent confirmation from the connector."""
+        age = self.heartbeat_age(connector_id)
+        return (age is not None and age < 50 and not self.recovery_seconds(connector_id)
+                and self._tally_alive.get(connector_id, False))
 
     def is_connected(self, connector_id: str) -> bool:
         return bool(connector_id) and connector_id in self._connections

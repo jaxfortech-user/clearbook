@@ -6,16 +6,33 @@ type Policy = {currency:string;tax_registered:boolean|null;vat_rate:number|null;
   capitalization_threshold:number|null;inventory_tracking:boolean|null};
 type Saved = {company_guid:string|null;revision:number;policy:Partial<Policy>;suggestions?:Partial<Policy>;
   effective_policy?:Partial<Policy>;sources?:Record<string,string>;unresolved?:string[];conflicts?:string[];
-  rate_evidence?:{rates:Record<string,number>;documents_checked:number;truncated:boolean;corroborated:boolean}};
+  reasons?:Record<string,string>;previous?:Record<string,{at:string;value:boolean|string|number}>;
+  rate_evidence?:{reason?:string;rates:Record<string,number>;documents_checked:number;truncated:boolean;corroborated:boolean}};
 const labels:Record<string,string>={currency:"Currency",tax_registered:"VAT registration",
   inventory_tracking:"Inventory tracking",vat_rate:"Standard VAT rate",capitalization_threshold:"Capitalization threshold"};
 export function CompanyPolicy({client,onSaved}:{client:string;onSaved:()=>void}) {
+  type Health={connector:string;tally?:string;heartbeat_seconds?:number;pause_seconds:number};
+  const [health,setHealth]=useState<Health>();
+  useEffect(()=>{
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    async function check(){
+      if(!document.hidden){
+        try {
+          const result=await api.get<Health>("/api/v1/clients/"+encodeURIComponent(client)+"/tally-setup/discovery-health");
+          if(active)setHealth(result);
+        } catch {if(active)setHealth(undefined);}
+      }
+      if(active)timer=setTimeout(check,15000);
+    }
+    void check();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[client]);
   const [saved,setSaved]=useState<Saved>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   useEffect(()=>{
     let active=true;
-    setSaved(undefined);setError("");
     api.get<Saved>("/api/v1/clients/"+encodeURIComponent(client)+"/tally-setup/accounting-policy")
       .then(r=>{if(active)setSaved(r);}).catch(()=>{if(active)setError("Could not load company policies.");});
     return ()=>{active=false;};
@@ -42,13 +59,22 @@ export function CompanyPolicy({client,onSaved}:{client:string;onSaved:()=>void})
   const values=saved?.effective_policy||saved?.policy||saved?.suggestions;
   return <details className="my-3 rounded-lg border bg-white p-3">
     <summary className="cursor-pointer font-semibold">Company accounting policy · {saved?.revision ? "Approved" : "Discovery"}</summary>
+    <p className="text-sm">Connector {health?.connector||"status unavailable"}
+      {health?.tally && " / Tally "+health.tally}
+      {health?.heartbeat_seconds!=null && " / Last heartbeat "+health.heartbeat_seconds+"s ago"}
+      {!!health?.pause_seconds && " / Requests paused for "+health.pause_seconds+"s"}</p>
     {error&&<p role="alert">{error}</p>}
     {!!saved?.conflicts?.length&&<p role="alert">Tally conflicts with approved policy for {saved.conflicts.join(", ")}. Automatic writes are paused until reviewed.</p>}
     {saved?.company_guid&&<div className="my-2 text-sm">
       <p>Settings are populated automatically from verified Tally facts and approved policy.</p>
       {Object.entries(saved.sources||{}).map(([key,source])=><p key={key}>{labels[key]||key} · {source==="approved_policy"?"Approved policy":"Verified Tally"}</p>)}
-      {!!saved.unresolved?.length&&<p>Evidence or approval needed for {saved.unresolved.map(k=>labels[k]||k).join(", ")}. Review when applicable.</p>}
-      {saved.rate_evidence&&<p>Printed VAT rates in {saved.rate_evidence.documents_checked} recent documents{saved.rate_evidence.truncated?" (sample)":""} · {Object.keys(saved.rate_evidence.rates).join(", ")||"None found"}
+      {saved.unresolved?.map(k=>{
+        const old=saved.previous?.[k];
+        return <p key={k}><strong>{labels[k]||k}</strong> {saved.reasons?.[k]||"Evidence or approval needed."}
+          {old && <span> Previously verified {String(old.value)} on {new Date(old.at).toLocaleString()} (history only).</span>}</p>;
+      })}
+      {saved.rate_evidence?.reason&&<p>{saved.rate_evidence.reason}</p>}
+      {saved.rate_evidence&&<p>Printed VAT rates in {saved.rate_evidence.documents_checked} recent documents{saved.rate_evidence.truncated?" (sample)":""} · {Object.entries(saved.rate_evidence.rates).map(([rate,count])=>rate+"% ("+count+")").join(", ")||"None found"}
         {saved.rate_evidence.corroborated?" · Approved rate corroborated":""}</p>}
     </div>}
     {!saved?.company_guid?<p>Verify the Tally company before approving a policy.</p>:

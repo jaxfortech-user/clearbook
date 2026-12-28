@@ -78,6 +78,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
     async def test_connector_timeout_is_not_a_missing_collection(self):
         manager = routing.tunnel_manager
         with patch.object(manager, "is_connected", return_value=True), patch.object(
+                manager, "tally_alive", return_value=True), patch.object(
                 manager, "send_and_wait", AsyncMock(return_value="<ERROR>Tally did not respond.</ERROR>")) as send:
             async with routing.dashboard_tally_read(self.client):
                 xml = "<TALLYREQUEST>Export</TALLYREQUEST>"

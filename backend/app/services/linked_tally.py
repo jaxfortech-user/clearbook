@@ -346,23 +346,22 @@ class TallyGateway:
         bound_guid = (getattr(self.client, "tally_setup", None) or {}).get("company_guid")
         if bound_guid and bound_guid != guid:
             raise LinkedPostingError("The connected company GUID differs from the verified setup. Reconnect and review this company before posting")
-        master_results = await asyncio.gather(
-            self.collection("Godowns", "Godown", ["Name", "Parent"]),
-            self.collection("StockItems", "StockItem", ["Name", "BaseUnits", "IsBatchwiseOn", "Parent"]),
-            self.collection("StockGroups", "StockGroup", ["Name", "Parent"]),
-            self.collection("Units", "Unit", ["Name", "FormalName", "IsSimpleUnit", "DecimalPlaces"]),
-            return_exceptions=True)
-        godown_nodes, item_nodes, group_nodes, unit_nodes = master_results
-        if isinstance(godown_nodes, Exception): raise godown_nodes
-        if isinstance(item_nodes, Exception): raise item_nodes
+        # Fail fast on a busy PC. Do not queue additional exports behind a timeout.
+        godown_nodes = await self.collection("Godowns", "Godown", ["Name", "Parent"])
+        item_nodes = await self.collection("StockItems", "StockItem",
+                                           ["Name", "BaseUnits", "IsBatchwiseOn", "Parent"])
         master_warnings = []
         failed_sections = []
-        if isinstance(group_nodes, Exception):
-            master_warnings.append("Tally stock groups could not be read: " + str(group_nodes))
+        try:
+            group_nodes = await self.collection("StockGroups", "StockGroup", ["Name", "Parent"])
+        except LinkedPostingError as exc:
+            master_warnings.append("Tally stock groups could not be read: " + str(exc))
             failed_sections.append("stock_groups")
             group_nodes = []
-        if isinstance(unit_nodes, Exception):
-            master_warnings.append("Tally units could not be read: " + str(unit_nodes))
+        try:
+            unit_nodes = await self.collection("Units", "Unit", ["Name", "FormalName", "IsSimpleUnit", "DecimalPlaces"])
+        except LinkedPostingError as exc:
+            master_warnings.append("Tally units could not be read: " + str(exc))
             failed_sections.append("units")
             unit_nodes = []
         godowns = sorted({txt(n, "NAME") or n.get("NAME", "") for n in godown_nodes if txt(n, "NAME") or n.get("NAME")})
@@ -370,7 +369,7 @@ class TallyGateway:
         # Primary is Tally's reserved root, not a stored StockGroup object.
         # Offer it explicitly after a successful company-scoped group export.
         # Never select it for the user, and never offer it on a failed export.
-        if not isinstance(master_results[2], Exception) and not any(
+        if "stock_groups" not in failed_sections and not any(
                 name.casefold() == "primary" for name in stock_groups):
             stock_groups.append("Primary")
             stock_groups.sort(key=str.casefold)
@@ -391,8 +390,8 @@ class TallyGateway:
         # Batches are transaction allocations, not globally unique masters. Fetch the
         # batches actually used by each invoice item, scoped to this company/item.
         batches = await self.batch_masters(stock_names) if stock_names else {}
-        from app.services.autonomous_policy import tally_facts
-        return {"company_guid": guid, "company": self.company, "policy_facts": tally_facts(company, getattr(self.client, "trn", None)),
+        from app.services.autonomous_policy import discover_facts
+        return {"company_guid": guid, "company": self.company, "policy_facts": await discover_facts(self, company, self.client),
                 "policy_tax_identity": tax_identity_key(getattr(self.client, "trn", None)),
                 "tracking_enabled": txt(company, "ISTRACKINGON").lower() == "yes",
                 "books_begin": txt(company, "BOOKSFROM"),

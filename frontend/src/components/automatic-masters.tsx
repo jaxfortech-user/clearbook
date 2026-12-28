@@ -201,18 +201,18 @@ export function AutomaticMasters(props: Props) {
     </div>}
     {plan && <>
       {plan.readiness && <section className="my-3 rounded-lg border bg-white p-3" aria-label="Company readiness">
-        <h3 className="font-semibold">Company setup ? {plan.readiness.mode === "partial" ? "Partially configured" : plan.readiness.mode}</h3>
-        <p>{plan.readiness.counts.required ?? 0} required ? {plan.readiness.counts.recommended ?? 0} recommended ? {plan.readiness.counts.optional ?? 0} optional</p>
+        <h3 className="font-semibold">Company setup &middot; {plan.readiness.mode === "partial" ? "Partially configured" : plan.readiness.mode}</h3>
+        <p>{plan.readiness.counts.required ?? 0} required &middot; {plan.readiness.counts.recommended ?? 0} recommended &middot; {plan.readiness.counts.optional ?? 0} optional</p>
         {!plan.readiness.can_execute && <p role="alert">Verify the connected company and its master catalog before approval.</p>}
         {!!plan.readiness.questions.length && <details open><summary>Questions requiring attention ({plan.readiness.questions.length})</summary>
           <ul className="list-disc pl-5">{plan.readiness.questions.map(q=><li key={q.id}>
-            <strong>{q.label}</strong> ? {q.prompt} {q.reasons.join(" ")}
+            <strong>{q.label}</strong> &middot; {q.prompt} {q.reasons.join(" ")}
           </li>)}</ul></details>}
         {!plan.readiness.questions.length && <p>No required setup questions were identified in this proposal.</p>}
       </section>}
       <AutomationAuthorization key={plan.client_id} client={plan.client_id} generation={plan.generation_key}
         names={plan.ledgers.filter(l=>l.selected && l.automation_eligible).map(l=>l.name)}/>
-      <CompanyPolicy key={plan.client_id} client={plan.client_id} onSaved={()=>{
+      <CompanyPolicy key={plan.client_id+":"+plan.generation_key} client={plan.client_id} onSaved={()=>{
         setPlan(undefined);setPreview(undefined);seen.current="";
         setMessage("Policy saved. Generate a fresh setup proposal before approval.");
       }}/>
