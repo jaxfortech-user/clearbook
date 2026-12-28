@@ -4,13 +4,18 @@ import {api} from "@/lib/api";
 
 type Policy = {currency:string;tax_registered:boolean|null;vat_rate:number|null;
   capitalization_threshold:number|null;inventory_tracking:boolean|null};
-type Saved = {company_guid:string|null;revision:number;policy:Partial<Policy>;suggestions?:Partial<Policy>;conflicts?:string[]};
+type Saved = {company_guid:string|null;revision:number;policy:Partial<Policy>;suggestions?:Partial<Policy>;
+  effective_policy?:Partial<Policy>;sources?:Record<string,string>;unresolved?:string[];conflicts?:string[];
+  rate_evidence?:{rates:Record<string,number>;documents_checked:number;truncated:boolean;corroborated:boolean}};
+const labels:Record<string,string>={currency:"Currency",tax_registered:"VAT registration",
+  inventory_tracking:"Inventory tracking",vat_rate:"Standard VAT rate",capitalization_threshold:"Capitalization threshold"};
 export function CompanyPolicy({client,onSaved}:{client:string;onSaved:()=>void}) {
   const [saved,setSaved]=useState<Saved>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   useEffect(()=>{
     let active=true;
+    setSaved(undefined);setError("");
     api.get<Saved>("/api/v1/clients/"+encodeURIComponent(client)+"/tally-setup/accounting-policy")
       .then(r=>{if(active)setSaved(r);}).catch(()=>{if(active)setError("Could not load company policies.");});
     return ()=>{active=false;};
@@ -21,23 +26,33 @@ export function CompanyPolicy({client,onSaved}:{client:string;onSaved:()=>void})
     const tri=(key:string)=>form.get(key)==="yes"?true:form.get(key)==="no"?false:null;
     const num=(key:string)=>form.get(key)===""?null:Number(form.get(key));
     try {
-      const result=await api.put<{revision:number;policy:Policy}>(
+      await api.put<{revision:number;policy:Policy}>(
         "/api/v1/clients/"+encodeURIComponent(client)+"/tally-setup/accounting-policy",
         {company_guid:saved.company_guid,expected_revision:saved.revision,confirmed:form.get("confirm")==="on",
           currency:form.get("currency"),tax_registered:tri("tax"),vat_rate:num("rate"),
           capitalization_threshold:num("threshold"),inventory_tracking:tri("inventory")});
-      setSaved({...saved,...result});onSaved();
+      onSaved();
+      try {
+        const refreshed=await api.get<Saved>("/api/v1/clients/"+encodeURIComponent(client)+"/tally-setup/accounting-policy");
+        setSaved(refreshed);
+      } catch {setError("Policy approved. Reload to see the updated settings.");}
     } catch(e) {setError(e instanceof Error?e.message:"Policy approval failed.");}
     finally {setBusy(false);}
   }
-  const values=saved?.revision?saved.policy:{...saved?.suggestions,...saved?.policy};
+  const values=saved?.effective_policy||saved?.policy||saved?.suggestions;
   return <details className="my-3 rounded-lg border bg-white p-3">
-    <summary className="cursor-pointer font-semibold">Company accounting policy ? {saved?.revision ? "Verified" : "Setup"}</summary>
+    <summary className="cursor-pointer font-semibold">Company accounting policy · {saved?.revision ? "Approved" : "Discovery"}</summary>
     {error&&<p role="alert">{error}</p>}
     {!!saved?.conflicts?.length&&<p role="alert">Tally conflicts with approved policy for {saved.conflicts.join(", ")}. Automatic writes are paused until reviewed.</p>}
+    {saved?.company_guid&&<div className="my-2 text-sm">
+      <p>Settings are populated automatically from verified Tally facts and approved policy.</p>
+      {Object.entries(saved.sources||{}).map(([key,source])=><p key={key}>{labels[key]||key} · {source==="approved_policy"?"Approved policy":"Verified Tally"}</p>)}
+      {!!saved.unresolved?.length&&<p>Evidence or approval needed for {saved.unresolved.map(k=>labels[k]||k).join(", ")}. Review when applicable.</p>}
+      {saved.rate_evidence&&<p>Printed VAT rates in {saved.rate_evidence.documents_checked} recent documents{saved.rate_evidence.truncated?" (sample)":""} · {Object.keys(saved.rate_evidence.rates).join(", ")||"None found"}
+        {saved.rate_evidence.corroborated?" · Approved rate corroborated":""}</p>}
+    </div>}
     {!saved?.company_guid?<p>Verify the Tally company before approving a policy.</p>:
-    <form key={`${saved.company_guid}:${saved.revision}`} className="grid gap-3" onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget));}}>
-      {!saved.revision&&Object.keys(saved.suggestions||{}).length>0&&<p>Values filled from the verified Tally company export. Confirm them before approval.</p>}
+    <form key={`${saved.company_guid}:${saved.revision}:${JSON.stringify(values)}`} className="grid gap-3" onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget));}}>
       <label>Currency code <input className="border p-1" name="currency" required pattern="[A-Z]{3}" maxLength={3} defaultValue={values?.currency||""}/></label>
       {([["tax","Registered for VAT or equivalent?",values?.tax_registered],
          ["inventory","Track inventory?",values?.inventory_tracking]] as const).map(([key,label,value])=>

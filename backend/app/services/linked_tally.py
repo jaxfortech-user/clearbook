@@ -338,7 +338,8 @@ class TallyGateway:
 
     async def inventory_masters(self, stock_names=()):
         """Fetch the live company inventory catalog; never create or infer masters."""
-        company = await self.object("Company", self.company, ["Name", "GUID", "IsTrackingOn", "BaseCurrencyName", "StartingFrom", "BooksFrom"])
+        from app.services.autonomous_policy import POLICY_COMPANY_FIELDS, tax_identity_key
+        company = await self.object("Company", self.company, POLICY_COMPANY_FIELDS + ["StartingFrom", "BooksFrom"])
         guid = txt(company, "GUID")
         if not guid:
             raise LinkedPostingError("Tally company identity could not be verified")
@@ -391,7 +392,8 @@ class TallyGateway:
         # batches actually used by each invoice item, scoped to this company/item.
         batches = await self.batch_masters(stock_names) if stock_names else {}
         from app.services.autonomous_policy import tally_facts
-        return {"company_guid": guid, "company": self.company, "policy_facts": tally_facts(company),
+        return {"company_guid": guid, "company": self.company, "policy_facts": tally_facts(company, getattr(self.client, "trn", None)),
+                "policy_tax_identity": tax_identity_key(getattr(self.client, "trn", None)),
                 "tracking_enabled": txt(company, "ISTRACKINGON").lower() == "yes",
                 "books_begin": txt(company, "BOOKSFROM"),
                 "financial_year_start": txt(company, "STARTINGFROM"),
