@@ -186,7 +186,10 @@ def invoice_entries(v):
 def invoice_xml(v, company, details, plan):
     from app.api.v1.tally import _build_voucher_xml
     root = ET.fromstring(_build_voucher_xml(company, v.voucher_type, v.voucher_date, v.narration or "",
-        invoice_entries(v), stock_items=[item.model_dump(mode="json") for item in details.stock_items],
+        # Stock moves once, on the notes. A warehouse printed on the invoice must not add
+        # a second untracked allocation beside the tracked ones below.
+        invoice_entries(v), stock_items=[{**item.model_dump(mode="json"), "godown": "", "batch": ""}
+                                         for item in details.stock_items],
         invoice_subtype="item_invoice", reference=v.bill_ref or ""))
     node = root.find(".//VOUCHER"); node.set("REMOTEID", v.id); put(node, "GUID", v.id)
     put(node, "REFERENCEDATE", v.voucher_date.strftime("%Y%m%d"))

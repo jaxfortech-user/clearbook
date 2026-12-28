@@ -417,6 +417,27 @@ class ExportSafetyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(LinkedPostingError,'absence cannot'):
                 await gateway.find('remote')
 
+    def test_warehouse_on_a_linked_invoice_never_moves_stock_twice(self):
+        for kind in ('Purchase','Sales'):
+            purchase=kind=='Purchase'
+            notes=[{'receipt_note_no' if purchase else 'delivery_note_no':number,'date':'2026-06-03',
+                    'allocations':[dict(stock_line_index=0,quantity=quantity,godown=godown,batch='C01')]}
+                   for number,quantity,godown in (('N-1',12,'Main'),('N-2',8,'Other'))]
+            def lines(**place):
+                v=SimpleNamespace(id='v',voucher_type=kind,invoice_subtype='item_invoice',logistics_mode='linked_notes',
+                    stock_items=[dict(name='Reel',quantity=20,unit_price=40,per='Pcs',amount=800,ledger_name='Goods',**place)],
+                    receipt_notes=notes if purchase else [],delivery_notes=[] if purchase else notes,party_address=None,
+                    voucher_date=date(2026,6,3),party_name='Party',narration='',bill_ref='I-1',approved_entries=None,
+                    ledger_entries=[dict(ledger_name='Goods',amount=800,is_debit=purchase),
+                                    dict(ledger_name='Party',amount=800,is_debit=not purchase)])
+                details=details_for(v)
+                xml=invoice_xml(v,'Test',details,linked_note_plan(v.id,details))
+                return xml,ET.fromstring(xml).findall('.//BATCHALLOCATIONS.LIST')
+            xml,rows=lines(godown='Main',batch='C01')
+            self.assertEqual([r.findtext('ACTUALQTY') for r in rows],['12.000000 Pcs','8.000000 Pcs'])
+            self.assertTrue(all(r.findtext('TRACKINGNUMBER') for r in rows))
+            self.assertEqual(xml,lines()[0])
+
     async def test_new_batch_waits_in_preparation_but_never_posts(self):
         gateway=TallyGateway(SimpleNamespace(),'Test',date(2026,6,8),date(2026,6,8))
         catalog=dict(tracking_enabled=True,company_guid='g',godowns=['Main'],unit_precision={},batches={},
