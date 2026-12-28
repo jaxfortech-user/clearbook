@@ -43,6 +43,9 @@ async def policy_for(db, client, guid):
 
 
 def eligible(row, policy):
+    # A filled-in bank or tax account is for a reviewer to approve, never for a grant.
+    if row.get("prefilled"):
+        return False
     if (not row.get("selected") or row.get("action") != "Create"
             or row.get("group") not in SAFE_GROUPS or row.get("source") in (None,"Starter suggestion")
             or row.get("review_reasons") or not row.get("sources") or not row.get("name")

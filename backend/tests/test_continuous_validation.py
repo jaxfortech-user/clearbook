@@ -428,7 +428,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await worker.process_one(self.factory))
         async with self.factory() as db:
             version = await db.scalar(text("SELECT result->'policy_discovery'->>'discovery_version' FROM company_validation"))
-            self.assertEqual(version,"14")
+            self.assertEqual(version,"15")
         await worker.queue_legacy_reports(self.factory)
         self.assertFalse(await worker.process_one(self.factory))
 

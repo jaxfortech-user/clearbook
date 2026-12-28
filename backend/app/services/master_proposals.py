@@ -949,11 +949,13 @@ async def generate(db, client, user, *, discovery=False):
         CompanyPolicy.client_id == client.id, CompanyPolicy.company_guid == guid))).scalar_one_or_none()
     proposal["policy"] = {"revision": policy.revision, "values": policy.policy} if policy else {"revision": 0, "values": {}}
     from app.services.autonomous_setup import eligible
-    for row in proposal["ledgers"]:
-        row["automation_eligible"] = bool(policy and eligible(row,policy.policy))
     from app.services.autonomous_policy import effective_policy, conflicts
     approved = proposal["policy"]["values"]
     facts = catalog.get("policy_facts") or {}
     verified = effective_policy(approved,facts) if not conflicts(approved,facts) else {}
+    from app.services.prefill import accounts
+    accounts(proposal, verified, nodes)
+    for row in proposal["ledgers"]:
+        row["automation_eligible"] = bool(policy and eligible(row,policy.policy))
     proposal["readiness"] = readiness({**proposal,"policy":{"values":verified}}, catalog)
     return {**proposal, "generation_key": chart.fingerprint(proposal)}, catalog, nodes, saved

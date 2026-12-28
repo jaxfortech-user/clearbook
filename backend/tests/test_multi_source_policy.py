@@ -99,7 +99,7 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sample["issues"]["duplicate"],1)
         self.assertFalse(project(self.client,None,sample)["candidates"])
         result=project(self.client,None,summarize([one,two],COMPANY))
-        self.assertEqual(result["candidates"],{"vat_rate":12})
+        self.assertEqual(result["candidates"],{"vat_rate":12,"tax_registered":True,"currency":"EUR"})
         self.assertFalse(result["effective_policy"])
         self.assertNotIn("capitalization_threshold",result["unresolved"])
         self.assertNotIn(COMPANY,str(result))
@@ -135,7 +135,7 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
         before=await recheck(db,self.client,[first,wrong])
         self.assertFalse(before["candidates"])
         after=await recheck(db,self.client,[first,second,wrong])
-        self.assertEqual(after["candidates"],{"vat_rate":12})
+        self.assertEqual(after["candidates"],{"vat_rate":12,"tax_registered":True,"currency":"EUR"})
         second.status="archived"
         self.assertFalse((await recheck(db,self.client,[first,second]))["candidates"])
 
@@ -167,7 +167,7 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(evidence["issues"],{"supporting_document":5})
         self.assertEqual(evidence["sources"][-1]["document_roles"],["issuer"])
         result = project(self.client,None,evidence)
-        self.assertEqual(result["candidates"],{"vat_rate":12})
+        self.assertEqual(result["candidates"],{"vat_rate":12,"tax_registered":True,"currency":"EUR"})
         self.assertEqual(result["fields"]["vat_rate"]["confidence"],"corroborated")
         self.assertTrue(result["fields"]["vat_rate"]["review_required"])
         self.assertNotIn("vat_rate",result["effective_policy"])
@@ -219,7 +219,7 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
         sample = summarize([doc("one"),doc("two")],COMPANY)
         result = project(self.client,None,sample)
         self.assertEqual(result["fields"]["currency"]["status"],"conflict")
-        self.assertEqual(result["candidates"],{"vat_rate":12})
+        self.assertEqual(result["candidates"],{"vat_rate":12,"tax_registered":True})
         facts["tax_identity_mismatch"] = True
         self.assertFalse(project(self.client,None,sample)["candidates"])
 

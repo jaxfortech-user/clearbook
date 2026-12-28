@@ -430,6 +430,14 @@ def project(client, row, evidence):
     if candidates:
         provenance["suggested_vat_rate"] = {"source":"issued_documents","at":evidence["verified_at"],
             "documents":[s["document_id"] for s in evidence["sources"] if s.get("rates") and s["role"]=="issuer"]}
+    # Fill in the review form from agreeing documents. These values stay candidates
+    # until an administrator approves them.
+    from app.services.prefill import settings as document_settings
+    held = rate_blockers + (["currency_conflict"] if "currency_evidence_conflict" in disagreements else [])
+    values, support = document_settings(effective,evidence,held,rate=candidates.get("vat_rate"))
+    candidates.update(values)
+    for key, documents in support.items():
+        provenance["suggested_"+key] = {"source":"issued_documents","at":evidence["verified_at"],"documents":documents}
     # Exclude wall-clock evaluation time. Repeated checks of the same evidence
     # must not invalidate a form already under review.
     fields = {}
@@ -444,11 +452,11 @@ def project(client, row, evidence):
         }.get(status,"unresolved" if status!="not_required" else "not_applicable"),
             review_required=conflict or key in unresolved or
             (key=="vat_rate" and bool(evidence["different_issuer_rates"] or "registration_disagreement" in rate_blockers)))
-    payload = [14,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
+    payload = [15,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
                tax_id(client.trn),facts,approved,row.revision if row else 0,
                {k:v for k,v in evidence.items() if k!="verified_at"}]
     version = hashlib.sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    return dict(discovery_version=14,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
+    return dict(discovery_version=15,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
                 policy=approved, suggestions=facts, effective_policy=effective, conflicts=disagreements,
                 sources=sources, provenance=provenance, candidates=candidates, unresolved=unresolved,
                 rate_evidence=evidence, **policy_diagnostics(client,unresolved,facts))
