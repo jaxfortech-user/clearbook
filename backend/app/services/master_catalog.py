@@ -115,6 +115,17 @@ def build_setup(client, catalog):
     snapshot = {**catalog, "connector_id":connector, "failed_sections":failed,
                 "section_times":{key:stamp for key in valid}}
     # Keep prior evidence separately. It must never authorize selection or creation.
+    history = dict(old.get("last_policy_facts") or {})
+    for field in ("currency", "inventory_tracking", "tax_registered", "vat_rate"):
+        if field in ("tax_registered", "vat_rate") and old.get("policy_tax_identity") != catalog.get("policy_tax_identity"):
+            history.pop(field, None)
+            continue
+        if field in (catalog.get("policy_facts") or {}):
+            history.pop(field, None)
+        elif field in (old.get("policy_facts") or {}) and timestamp(old.get("synced_at")):
+            history[field] = {"value": old["policy_facts"][field], "at": old["synced_at"]}
+    if history:
+        snapshot["last_policy_facts"] = history
     saved = dict(old.get("last_verified") or {})
     old_valid = sections(old)
     for key in SECTIONS:

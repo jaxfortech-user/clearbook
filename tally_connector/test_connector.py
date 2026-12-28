@@ -69,6 +69,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await c.probe("localhost", 9000))[0], "no_company")
             read.assert_awaited_once()
 
+    async def test_unsafe_export_never_reaches_http(self):
+        with patch.object(c.httpx, "AsyncClient") as http:
+            with self.assertRaises(ValueError):
+                await c.forward_to_tally("<HEADER><SUBTYPE>Company</SUBTYPE></HEADER>", "localhost", 9000)
+            http.assert_not_called()
+        c.validate_export(c._HEALTH_XML)
+
     async def test_application_response(self):
         body = '<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><COLLECTION>{}</COLLECTION></ENVELOPE>'
         for value, expected in [

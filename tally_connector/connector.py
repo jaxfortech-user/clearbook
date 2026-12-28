@@ -24,6 +24,7 @@ from pathlib import Path
 import httpx
 import websockets
 
+from tally_guard import validate_export
 from config import get_config_dir, load_config, change_credentials
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -212,6 +213,7 @@ def requested_company(xml):
 
 
 async def forward_to_tally(xml_payload: str, host: str, port: int) -> str:
+    validate_export(xml_payload)
     url = f"http://{host}:{port}"
     async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
         response = await client.post(
@@ -220,6 +222,8 @@ async def forward_to_tally(xml_payload: str, host: str, port: int) -> str:
             headers={"Content-Type": "text/xml; charset=utf-8"},
         )
         response.raise_for_status()
+        if not response.content.strip():
+            raise httpx.ReadError("Empty Tally response")
         return response.text
 
 
@@ -327,7 +331,9 @@ async def session(ws, stop_event):
         _state, companies = state, names
         _tally_alive = state == "online"
         _update_tray()
+        remaining = _recovering.get((_tally_host, _tally_port), 0) - monotonic()
         await ws.send(json.dumps({"tally_alive": _tally_alive, "state": state,
+                                  "pause_seconds": max(0, int(remaining + 0.999)),
                                   "company_ids": sorted(names),
                                   "company_names": [_company_names[n] for n in sorted(names) if n in _company_names]}))
         due = loop.time() + HEALTH_INTERVAL
@@ -362,8 +368,8 @@ async def session(ws, stop_event):
             error = "Tally did not respond. Check the books before resending any posting."
             log.warning("Tally request %s failed (%s)", rid[:8], type(exc).__name__)
             await publish("offline" if isinstance(exc, httpx.ConnectError) else "unresponsive", set())
-        except ET.ParseError:
-            error = "Invalid Tally company field."
+        except (ET.ParseError, ValueError):
+            error = "Invalid Tally company field or unsafe export."
         await ws.send(json.dumps({"request_id": rid, "response_xml": response, "error": error}))
 
 
