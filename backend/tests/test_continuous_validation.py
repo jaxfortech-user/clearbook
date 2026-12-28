@@ -360,6 +360,25 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             db.add(Client(id="new",tenant_id="t",name="New"))
         self.assertTrue(await worker.process_one(self.factory))
 
+    async def test_linked_stock_voucher_is_checked_with_its_saved_notes(self):
+        from test_dependency_closure import setup
+        async with self.factory.begin() as db:
+            c=await db.get(Client,"c")
+            setup(c)
+            catalog={**c.tally_setup["catalog"],"stock_items":[dict(name="Reel",unit="Pcs",batchwise=True)],
+                     "units":["Pcs"],"unit_precision":{"Pcs":0},"stock_groups":["Primary"],"godowns":["Main","Other"]}
+            c.tally_setup={**c.tally_setup,"catalog":catalog}
+            db.add(Voucher(id="v",tenant_id="t",client_id="c",document_id="one",voucher_type="Purchase",status="draft",
+                voucher_date=date(2026,1,1),party_name="Example",amount=100,currency="AED",created_by="x",
+                stock_items=[dict(name="Reel",quantity=2,unit_price=50,per="Pcs",amount=100)],
+                receipt_notes=[dict(receipt_note_no="N",allocations=[dict(stock_line_index=0,quantity="2",godown="Main")])],
+                ledger_entries=[dict(ledger_name="Purchase Account",amount=100,is_debit=True),
+                                dict(ledger_name="Example",amount=100,is_debit=False)]))
+        await worker.process_one(self.factory)
+        report=await self.read()
+        self.assertEqual(report["state"],"checked")
+        self.assertEqual(report["checks"].get("stock_matches"),1)
+
     async def test_failure_and_recovery(self):
         with patch.object(worker,"assess",side_effect=ValueError("internal")):
             await worker.process_one(self.factory)
