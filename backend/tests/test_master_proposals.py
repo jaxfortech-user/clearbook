@@ -21,6 +21,7 @@ class GeneratedMastersTests(unittest.IsolatedAsyncioTestCase):
         self.db = NS(execute=AsyncMock(), commit=AsyncMock(), add=MagicMock())
         result = MagicMock()
         result.scalars.return_value.all.return_value = []
+        result.scalar_one_or_none.return_value = None
         self.db.execute.return_value = result
         self.enterContext(patch.object(api, "scoped_client", AsyncMock(return_value=self.client)))
         self.inventory = self.enterContext(patch.object(service.TallyGateway, "inventory_masters",
