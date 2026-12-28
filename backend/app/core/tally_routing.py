@@ -128,6 +128,7 @@ async def discovery_health(client):
     connected = tunnel_manager.is_connected(cid)
     return {"connector": "disconnected" if not connected else "checking" if age is None
             else "stale" if age >= 50 else "connected",
+            "policy_scalars": tunnel_manager.supports_policy_scalars(cid),
             "heartbeat_seconds": age, "pause_seconds": remaining,
             "tally": "unknown" if not connected or age is None or age >= 50 else
             "busy" if tunnel_manager.has_pending_request(cid) else
@@ -151,6 +152,13 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
         if _report_backoff.get(key, 0) > monotonic():
             raise ConnectionError("Tally is recovering from a timeout. Wait two minutes before retrying.")
         _report_backoff.pop(key, None)
+        # Older Windows connectors reject unknown company fields. Negotiate
+        # within the existing request, without retries or unbounded exports.
+        if connector and "<SUBTYPE>Company</SUBTYPE>" in xml_payload and not tunnel_manager.supports_policy_scalars(connector.id):
+            from app.core.tally_guard import POLICY_SCALARS
+            for field in POLICY_SCALARS:
+                xml_payload = xml_payload.replace(f"<FETCH>{field}</FETCH>", "")
+            validate_export(xml_payload)
         return await _dispatch(client, xml_payload, connector, key)
     finally:
         lock.release()

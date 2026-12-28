@@ -332,7 +332,7 @@ async def session(ws, stop_event):
         _tally_alive = state == "online"
         _update_tray()
         remaining = _recovering.get((_tally_host, _tally_port), 0) - monotonic()
-        await ws.send(json.dumps({"tally_alive": _tally_alive, "state": state,
+        await ws.send(json.dumps({"tally_alive": _tally_alive, "state": state, "policy_scalars": True,
                                   "pause_seconds": max(0, int(remaining + 0.999)),
                                   "company_ids": sorted(names),
                                   "company_names": [_company_names[n] for n in sorted(names) if n in _company_names]}))

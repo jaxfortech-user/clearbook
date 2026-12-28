@@ -32,6 +32,7 @@ class TallyTunnelManager:
         self._companies: dict[str, set[str]] = {}
         self._company_names: dict[str, list[str]] = {}
         self._recovery_until: dict[str, float] = {}
+        self._policy_scalars: set[str] = set()
         self._heartbeat: dict[str, float] = {}
         self._tally_alive: Dict[str, bool] = {}
 
@@ -63,6 +64,7 @@ class TallyTunnelManager:
         self._companies.pop(connector_id, None)
         self._company_names.pop(connector_id, None)
         self._tally_alive.pop(connector_id, None)
+        self._policy_scalars.discard(connector_id)
         self._heartbeat.pop(connector_id, None)
         self._recovery_until.pop(connector_id, None)
         prefix = f"{connector_id}:"
@@ -117,6 +119,15 @@ class TallyTunnelManager:
 
     def recovery_seconds(self, connector_id):
         return max(0, int(self._recovery_until.get(connector_id, 0) - monotonic() + 0.999))
+
+    def set_policy_scalars(self, connector_id, supported):
+        if supported is True:
+            self._policy_scalars.add(connector_id)
+        else:
+            self._policy_scalars.discard(connector_id)
+
+    def supports_policy_scalars(self, connector_id):
+        return connector_id in self._policy_scalars
 
     def heartbeat_age(self, connector_id):
         last = self._heartbeat.get(connector_id)

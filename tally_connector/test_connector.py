@@ -95,7 +95,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         stop = threading.Event()
         states = []
         async def send(data):
-            states.append(json.loads(data)["state"])
+            message = json.loads(data)
+            self.assertIs(message["policy_scalars"],True)
+            states.append(message["state"])
             if len(states) == 3:
                 stop.set()
 

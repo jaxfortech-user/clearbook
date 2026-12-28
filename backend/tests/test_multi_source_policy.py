@@ -154,3 +154,93 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tally_facts(company,"OTHER1")["tax_identity_mismatch"])
         company.append(fromstring("<VATREGISTRATION.LIST/>"))
         self.assertTrue(tally_facts(company,COMPANY)["tax_identity_mismatch"])
+
+    def test_supporting_roles_are_independent_of_invoice_fields(self):
+        docs = [doc("a"),doc("b")]
+        for kind in ("receipt","payment_voucher","purchase_order","journal_voucher","delivery_note"):
+            item = doc(kind)
+            item.document_type = kind
+            item.extracted_data = dict(source_text_method="pdf_text", buyer_trn=COMPANY,
+                vendor_trn="ZZ987654",source_text=f"{kind}\nIssued by\nIssued to\nTRN: {COMPANY}\nTRN: ZZ987654")
+            docs.append(item)
+        evidence = summarize(docs,COMPANY)
+        self.assertEqual(evidence["issues"],{"supporting_document":5})
+        self.assertEqual(evidence["sources"][-1]["document_roles"],["issuer"])
+        result = project(self.client,None,evidence)
+        self.assertEqual(result["candidates"],{"vat_rate":12})
+        self.assertEqual(result["fields"]["vat_rate"]["confidence"],"corroborated")
+        self.assertTrue(result["fields"]["vat_rate"]["review_required"])
+        self.assertNotIn("vat_rate",result["effective_policy"])
+        self.assertNotIn(COMPANY,str(result))
+
+    def test_payer_recipient_and_buyer_roles(self):
+        for heading,role in [("Paid by","payer"),("Paid to","payee"),("Issued to","recipient"),
+                             ("Supplier","supplier"),("Buyer","buyer")]:
+            item = observation(dict(source_text_method="pdf_text",
+                source_text=f"{heading}\nTRN: {COMPANY}"),COMPANY,"payment_voucher")
+            self.assertEqual(item["document_roles"],[role])
+        ambiguous = observation(dict(source_text_method="pdf_text",
+            source_text=f"Paid by\nTRN: {COMPANY}\nPaid to\nTRN: {COMPANY}"),COMPANY,"receipt")
+        self.assertEqual(ambiguous["document_roles"],[])
+
+    def test_conflicting_tax_sources_and_truncated_sets_remain_blocked(self):
+        for kind,changes,reason in [
+            ("payment_voucher",{},"tax_scope_conflict"),
+            ("unknown",{},"tax_scope_conflict"),
+            ("purchase_invoice",{},"direction_conflict"),
+            ("sales_invoice",{"buyer_trn":COMPANY},"identity_conflict"),
+            ("sales_invoice",{"vat_rate":13},"rate_conflict"),
+            ("sales_invoice",{"invoice_number":"one"},"reference_conflict")]:
+            bad = doc("bad",**changes)
+            bad.document_type = kind
+            sample = summarize([doc("one"),doc("two"),bad],COMPANY)
+            result = project(self.client,None,sample)
+            self.assertIn(reason,result["rate_evidence"]["rate_blockers"])
+            if reason=="identity_conflict":
+                self.assertIn("tax ID",sample["sources"][-1]["detail"])
+            self.assertFalse(result["candidates"])
+        sample = summarize([doc("one"),doc("two")],COMPANY,truncated=True)
+        self.assertFalse(project(self.client,None,sample)["candidates"])
+
+    def test_cached_registration_expires_and_cannot_supply_rate(self):
+        from app.services.autonomous_policy import tax_identity_key, suggestions
+        self.client.tally_setup = dict(company_guid="g",catalog=dict(company_guid="g",
+            company="Company",synced_at=NOW.isoformat(),policy_facts={"tax_registered":True,
+            "registration_until":"2001-01-01","vat_rate":17,"currency":"NZD"},
+            policy_tax_identity=tax_identity_key(COMPANY)))
+        self.assertEqual(suggestions(self.client,NOW),{"currency":"NZD","tax_identity_mismatch":True})
+
+    def test_field_isolation_and_statutory_conflict(self):
+        from app.services.autonomous_policy import tax_identity_key
+        facts = {"currency_evidence_conflict":True}
+        self.client.tally_setup = dict(company_guid="g",catalog=dict(company_guid="g",
+            company="Company",synced_at=NOW.isoformat(),policy_facts=facts,
+            policy_tax_identity=tax_identity_key(COMPANY)))
+        sample = summarize([doc("one"),doc("two")],COMPANY)
+        result = project(self.client,None,sample)
+        self.assertEqual(result["fields"]["currency"]["status"],"conflict")
+        self.assertEqual(result["candidates"],{"vat_rate":12})
+        facts["tax_identity_mismatch"] = True
+        self.assertFalse(project(self.client,None,sample)["candidates"])
+
+    def test_explicit_currency_and_dated_statutory_history(self):
+        xml = """<COMPANY><CURRENCYNAME>?</CURRENCYNAME><BASECURRENCYCODE>NZD</BASECURRENCYCODE>
+        <ISVATENABLED>Yes</ISVATENABLED>
+        <VATREGISTRATION.LIST><REGISTRATIONDATE>20150101</REGISTRATIONDATE>
+        <DEREGISTRATIONDATE>20170101</DEREGISTRATIONDATE><TRN>OLD12345</TRN></VATREGISTRATION.LIST>
+        <VATREGISTRATION.LIST><REGISTRATIONDATE>20180101</REGISTRATIONDATE>
+        <REGISTRATIONNUMBER>AB123456</REGISTRATIONNUMBER></VATREGISTRATION.LIST></COMPANY>"""
+        self.assertEqual(tally_facts(fromstring(xml),COMPANY),{"currency":"NZD","tax_registered":True})
+        for bad in ("29990101","invalid"):
+            self.assertTrue(tally_facts(fromstring(xml.replace("20170101",bad)),COMPANY)["tax_identity_mismatch"])
+        self.assertTrue(tally_facts(fromstring(xml),"OTHER1")["tax_identity_mismatch"])
+        self.assertEqual(tally_facts(fromstring('<COMPANY><BASECURRENCY ISOCODE="PLN"/></COMPANY>')),{"currency":"PLN"})
+        self.assertEqual(tally_facts(fromstring('<COMPANY><CURRENCYNAME>?</CURRENCYNAME></COMPANY>')),{})
+
+    async def test_currency_code_requires_matching_master(self):
+        company=fromstring("<COMPANY><GUID>g</GUID><CURRENCYNAME>?</CURRENCYNAME></COMPANY>")
+        row=fromstring('<CURRENCY><ISOCODE>NOK</ISOCODE></CURRENCY>')
+        gateway=NS(collection=AsyncMock(return_value=[row]),object=AsyncMock(return_value=company))
+        self.assertEqual(await discover_facts(gateway,company,self.client),{})
+        row.set("ISBASECURRENCY","Yes")
+        self.assertEqual(await discover_facts(gateway,company,self.client),{"currency":"NOK"})

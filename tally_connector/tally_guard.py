@@ -2,7 +2,10 @@
 import re
 import xml.etree.ElementTree as ET
 
-FIELDS = set("""name guid booksfrom startingfrom istrackingon basecurrencyname
+POLICY_SCALARS = ("BaseCurrencyCode", "BaseCurrencyISOCode", "CurrencyFormalName",
+                  "VATRegistrationEndDate", "VATDeregistrationDate", "VATRegistrationNo",
+                  "VATApplicableFrom", "VATRegistrationType")
+FIELDS = {field.lower() for field in POLICY_SCALARS} | set("""name guid booksfrom startingfrom istrackingon basecurrencyname
 basecurrencysymbol basecurrencyformalname currencyname countryname
 vatregistrationstatus vatregistrationnumber vatstandardrate vatregno
 vattrn trn isvatenabled vatregistrationdate vatregdate""".split())

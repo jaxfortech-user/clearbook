@@ -38,6 +38,7 @@ async function test() {
       if (path.endsWith("/automation")) json = { master_discovery: { state: "done", updated: "1" } };
       if (path.endsWith("/accounting-policy")) json = {
         company_guid:"guid",revision:0,evidence_version:"a".repeat(64),effective_policy:{inventory_tracking:true},
+        fields:{currency:{review_required:true},vat_rate:{review_required:true},inventory_tracking:{review_required:false}},
         unresolved:["currency","vat_rate"],candidates:{vat_rate:12.5},sources:{inventory_tracking:"verified_tally"},
         rate_evidence:{documents_checked:2,currencies:{EUR:2},rates:{"12.5":2},issuer_rates:{"12.5":2},
           sources:[{document_id:"doc",file_name:"invoice-reference.pdf",role:"issuer",methods:["table"]}]}
@@ -79,6 +80,12 @@ async function test() {
     await page.getByText(/Issued documents suggest 12\.5%/).waitFor();
     assert.equal(await page.getByLabel("Currency code").inputValue(),"");
     assert.equal(await page.getByLabel(/Applicable standard tax rate/).inputValue(),"");
+    assert.equal(await page.getByLabel(/Track inventory/).isVisible(),false);
+    await page.getByRole("button",{name:"Show all policy fields"}).click();
+    assert.equal(await page.getByLabel(/Track inventory/).inputValue(),"yes");
+    await page.getByRole("button",{name:"Use suggested 12.5% for review"}).click();
+    assert.equal(await page.getByLabel(/Applicable standard tax rate/).inputValue(),"12.5");
+    assert.equal(await page.getByLabel(/I have verified these company settings/).isChecked(),false);
     await page.getByText("Sources and exclusions").click();
     await page.getByText(/invoice-reference\.pdf/).waitFor();
     await page.getByText("2 documents in direct review scope").click();

@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from fastapi import HTTPException
 from app.services.currency_names import CODES
+from app.core.tally_guard import POLICY_SCALARS
 
 from app.services.master_catalog import TTL, timestamp
 
@@ -12,7 +13,7 @@ from app.services.master_catalog import TTL, timestamp
 POLICY_COMPANY_FIELDS = ["Name", "GUID", "BaseCurrencyName", "IsTrackingOn",
                          "BaseCurrencySymbol", "BaseCurrencyFormalName",
                          "CurrencyName", "VATRegNo", "VATTRN", "TRN", "IsVATEnabled",
-                         "VATRegistrationDate", "VATRegDate", "VATRegistrationStatus", "VATRegistrationNumber", "VATStandardRate"]
+                         "VATRegistrationDate", "VATRegDate", "VATRegistrationStatus", "VATRegistrationNumber", "VATStandardRate", *POLICY_SCALARS]
 
 # Tally commonly exports the configured formal currency name rather than its
 # ISO code. Only map exact, unambiguous names. A custom or ambiguous name stays
@@ -70,8 +71,10 @@ def valid_tax_id(value):
 
 
 def values(node, *keys):
-    return {(child.text or "").strip() for child in node
-            if child.tag.rsplit("}", 1)[-1].upper() in keys and (child.text or "").strip()}
+    children = {(child.text or "").strip() for child in node
+                if child.tag.rsplit("}", 1)[-1].upper() in keys and (child.text or "").strip()}
+    return children | {v.strip() for k,v in node.attrib.items()
+                       if k.upper() in keys and v.strip()}
 
 
 def normalized_symbol(name):
@@ -86,15 +89,73 @@ def currency_codes(names):
                          else CURRENCY_NAMES.get(" ".join(name.lower().split()))))}
 
 
-def registration_current(dates):
+def registration_date(dates):
     if len(dates) != 1:
-        return False
+        return None
+    raw = next(iter(dates))
+    if raw.isdigit() and len(raw)!=8:
+        return None
     for fmt in ("%Y%m%d", "%Y-%m-%d", "%d-%b-%Y", "%d-%b-%y", "%d %b %Y"):
         try:
-            return datetime.strptime(next(iter(dates)), fmt).date() <= datetime.now(timezone.utc).date()
+            return datetime.strptime(raw, fmt).date()
         except ValueError:
             continue
-    return False
+    return None
+
+
+def registration_current(dates):
+    start = registration_date(dates)
+    return start is not None and start <= datetime.now(timezone.utc).date()
+
+
+def statutory_record(company):
+    """Select a single active VAT period. Never pick by XML order."""
+    from xml.etree.ElementTree import Element
+    records = [n for n in company if n.tag.rsplit("}",1)[-1].upper() in
+               ("VATREGISTRATION.LIST","VATREGISTRATIONDETAILS.LIST","VATREGISTRATION")]
+    if not records:
+        records = [company]
+    today = datetime.now(timezone.utc).date()
+    active = []
+    for record in records:
+        starts = values(record,"VATREGISTRATIONDATE","VATREGDATE","VATAPPLICABLEFROM")
+        ends = values(record,"VATDEREGISTRATIONDATE","VATREGISTRATIONENDDATE")
+        if record is not company:
+            starts |= values(record,"REGISTRATIONDATE","APPLICABLEFROM")
+            ends |= values(record,"DEREGISTRATIONDATE","APPLICABLETO")
+        start, end = registration_date(starts), registration_date(ends)
+        if ends and (not end or start and end <= start):
+            return None
+        if len(records)>1 and not start:
+            return None
+        if end and end <= today or len(records)>1 and start > today:
+            continue
+        active.append((record,starts,end))
+    if len(active)!=1:
+        return None
+    record, _, end = active[0]
+    if record is not company:
+        company_ends = values(company,"VATDEREGISTRATIONDATE","VATREGISTRATIONENDDATE")
+        if company_ends:
+            company_end = registration_date(company_ends)
+            if not company_end or company_end <= today or end and end != company_end:
+                return None
+            end = company_end
+    merged = Element("COMPANY",company.attrib)
+    merged.extend(company)
+    if record is not company:
+        from xml.etree.ElementTree import SubElement
+        merged.extend(record)
+        for k,v in record.attrib.items():
+            SubElement(merged,k).text = v
+        for key, aliases in {
+            "VATREGNO": ("REGISTRATIONNUMBER",),
+            "VATREGISTRATIONSTATUS": ("REGISTRATIONSTATUS",),
+            "VATREGISTRATIONDATE": ("REGISTRATIONDATE","APPLICABLEFROM"),
+        }.items():
+            for value in values(record,*aliases):
+                SubElement(merged,key).text = value
+    return merged,end
 
 
 async def discover_facts(gateway, company, client, trace=None):
@@ -104,6 +165,8 @@ async def discover_facts(gateway, company, client, trace=None):
         trace = {}
     trace["returned_fields"] = sorted(key for key in POLICY_COMPANY_FIELDS
                                       if key not in ("Name","GUID") and values(company,key.upper()))
+    trace["statutory_records"] = sum(1 for node in company if node.tag.rsplit("}",1)[-1].upper()
+                                     in ("VATREGISTRATION.LIST","VATREGISTRATIONDETAILS.LIST","VATREGISTRATION"))
     trace["currency_lookup"] = "company" if "currency" in facts else "unresolved"
     trace["vat_record"] = ("conflicting" if facts.get("tax_identity_mismatch") else
                            "verified" if "tax_registered" in facts else "incomplete")
@@ -114,7 +177,8 @@ async def discover_facts(gateway, company, client, trace=None):
         raise LinkedPostingError("Missing company identity for currency discovery")
     try:
         rows = await gateway.collection("PolicyCurrencies", "Currency",
-            ["Name", "FormalName", "OriginalName", "ISOCurrencyCode", "IsBaseCurrency"])
+            ["Name", "FormalName", "OriginalName", "ISOCurrencyCode", "IsBaseCurrency",
+             "CurrencyCode", "ISOCode", "IsBase"])
     except LinkedPostingError:
         trace["currency_lookup"] = "unavailable"
         # Unsupported optional master. Never escalate to a complete company export.
@@ -126,17 +190,17 @@ async def discover_facts(gateway, company, client, trace=None):
                if normalized_symbol(n)}
     trace["currency_lookup"] = "no_match" if symbols else "unreadable_symbol"
     candidates = []
+    trace["currency_records"] = len(rows)
     for row in rows:
         if row.tag.rsplit("}", 1)[-1].upper() != "CURRENCY":
             continue
-        names = values(row, "NAME") | {(row.get("NAME") or "").strip()}
-        flags = {x.lower() for x in values(row, "ISBASECURRENCY")}
-        flags.update(v.strip().lower() for k,v in row.attrib.items() if k.upper()=="ISBASECURRENCY")
+        names = values(row, "NAME")
+        flags = {x.lower() for x in values(row, "ISBASECURRENCY","ISBASE")}
         aliases = {normalized_symbol(n) for n in names | values(row,"ORIGINALNAME")}
         if flags & {"yes","true","1"} or symbols & aliases:
             if flags and not flags <= {"yes","true","1"}:
                 return {**facts, "currency_evidence_conflict": True}
-            candidates.append(currency_codes(names | values(row, "FORMALNAME", "ORIGINALNAME", "ISOCURRENCYCODE")))
+            candidates.append(currency_codes(names | values(row, "FORMALNAME", "ORIGINALNAME", "ISOCURRENCYCODE","CURRENCYCODE","ISOCODE")))
     if len(candidates) > 1 or candidates and len(candidates[0]) > 1:
         facts["currency_evidence_conflict"] = True
     elif candidates and candidates[0]:
@@ -149,11 +213,15 @@ def tally_facts(company, client_trn=None):
     # Read direct company fields only. Missing values and currency symbols do
     # not establish an ISO currency, tax registration or accounting policy.
     def field(name):
-        values = [(n.text or "").strip() for n in company if n.tag.rsplit("}", 1)[-1].upper() == name]
-        return values[0] if len(values) == 1 else ""
+        found = values(company,name)
+        return next(iter(found)) if len(found)==1 else ""
     facts = {}
     codes = currency_codes(values(company, "BASECURRENCYNAME", "BASECURRENCYFORMALNAME",
-                                  "BASECURRENCYSYMBOL", "CURRENCYNAME"))
+                                  "BASECURRENCYSYMBOL", "CURRENCYNAME", "BASECURRENCYCODE",
+                                  "BASECURRENCYISOCODE", "CURRENCYFORMALNAME", "BASECURRENCY"))
+    for base in company:
+        if base.tag.rsplit("}",1)[-1].upper() in ("BASECURRENCY","BASECURRENCY.LIST","BASECURRENCYNAME","CURRENCYNAME"):
+            codes.update(currency_codes(values(base,"FORMALNAME","ISOCURRENCYCODE","ISOCODE","CURRENCYCODE")))
     if len(codes) == 1:
         facts["currency"] = next(iter(codes))
     elif codes:
@@ -163,26 +231,25 @@ def tally_facts(company, client_trn=None):
         facts["inventory_tracking"] = tracking in ("yes","true","1")
     # Registration must be explicit and bound to this client's tax identity.
     # Restrict statutory parsing to direct fields or one explicit company VAT record.
-    records = [n for n in company if n.tag.upper() in ("VATREGISTRATION.LIST","VATREGISTRATIONDETAILS.LIST")]
-    if len(records)>1:
+    current = statutory_record(company)
+    if current is None:
         return {**facts,"tax_identity_mismatch":True}
-    if records:
-        from xml.etree.ElementTree import Element
-        merged = Element("COMPANY")
-        merged.extend(company)
-        merged.extend(records[0])
-        company = merged
-    status = field("VATREGISTRATIONSTATUS").casefold()
-    if status == "unregistered":
-        status = "not registered"
-    numbers = {tax_id(v) for v in values(company, "VATREGISTRATIONNUMBER", "VATREGNO", "VATTRN", "TRN")}
+    company, expiry = current
+    statuses = {s.casefold() for s in values(company,"VATREGISTRATIONSTATUS")}
+    statuses.update(s.casefold() for s in values(company,"VATREGISTRATIONTYPE")
+                    if s.casefold() in ("registered","unregistered","not registered"))
+    if "unregistered" in statuses:
+        statuses.discard("unregistered")
+        statuses.add("not registered")
+    status = next(iter(statuses),"")
+    numbers = {tax_id(v) for v in values(company, "VATREGISTRATIONNUMBER", "VATREGISTRATIONNO", "VATREGNO", "VATTRN", "TRN")}
     number = next(iter(numbers), "")
     expected = tax_id(client_trn)
-    dates = values(company, "VATREGISTRATIONDATE", "VATREGDATE")
+    dates = values(company, "VATREGISTRATIONDATE", "VATREGDATE", "VATAPPLICABLEFROM")
     enabled = field("ISVATENABLED").lower()
     if (len(numbers) > 1 or number and expected and number != expected
             or status == "not registered" and (number or dates)
-            or len(values(company, "VATREGISTRATIONSTATUS")) > 1
+            or len(statuses) > 1
             or len(values(company, "ISVATENABLED")) > 1
             or len(values(company, "VATSTANDARDRATE")) > 1
             or len(dates)>1
@@ -192,6 +259,8 @@ def tally_facts(company, client_trn=None):
     elif (valid_tax_id(number) and (not dates or registration_current(dates))
           and (status == "registered" or (not status and enabled in ("yes","true","1") and dates and expected == number))):
         facts["tax_registered"] = True
+        if expiry:
+            facts["registration_until"] = expiry.isoformat()
     elif status == "not registered" and not number:
         # A missing number alone cannot establish non-registration.
         facts["tax_registered"] = False
@@ -222,7 +291,7 @@ def suggestions(client, now=None):
         return {}
     facts = catalog.get("policy_facts") or {}
     if catalog.get("policy_tax_identity") != tax_identity_key(getattr(client, "trn", None)):
-        facts = {k: v for k, v in facts.items() if k not in ("tax_registered", "vat_rate", "tax_identity_mismatch")}
+        facts = {k: v for k, v in facts.items() if k not in ("tax_registered", "vat_rate", "tax_identity_mismatch", "registration_until")}
     result = {}
     if facts.get("currency_evidence_conflict") is True:
         result["currency_evidence_conflict"] = True
@@ -230,7 +299,12 @@ def suggestions(client, now=None):
         result["currency"] = facts["currency"]
     if type(facts.get("inventory_tracking")) is bool:
         result["inventory_tracking"] = facts["inventory_tracking"]
-    if type(facts.get("tax_registered")) is bool:
+    until = facts.get("registration_until")
+    expired = until is not None and (not isinstance(until,str) or not registration_date({until})
+                                     or registration_date({until}) <= now.date())
+    if expired:
+        result["tax_identity_mismatch"] = True
+    elif type(facts.get("tax_registered")) is bool:
         result["tax_registered"] = facts["tax_registered"]
     rate = facts.get("vat_rate")
     if result.get("tax_registered") is True and type(rate) in (int, float) and 0 <= rate <= 100:
@@ -272,7 +346,9 @@ def inline_rates(data, client_trn):
 
 
 def document_rates(data, client_trn):
-    from app.services.policy_evidence import observation
+    from app.services.policy_evidence import observation, document_scope
+    if isinstance(data,dict) and document_scope(data) != "tax":
+        return []
     if isinstance(data, dict) and ("vat_rate" in data or "subtotal" in data or "policy_vat_cells" in data):
         return observation(data,client_trn).get("rates",[])
     return inline_rates(data,client_trn) or observation(data,client_trn).get("rates",[])
@@ -283,7 +359,7 @@ async def rate_evidence(db, client):
     from sqlalchemy import select
     from app.models.document import Document
     from app.services.policy_evidence import summarize
-    rows = (await db.execute(select(Document.id, Document.file_name, Document.extracted_data, Document.updated_at,
+    rows = (await db.execute(select(Document.id, Document.file_name, Document.document_type, Document.extracted_data, Document.updated_at,
         Document.content_hash, Document.shared_source_hash, Document.source_document_id,
         Document.corrections, Document.is_handwritten).where(
         Document.tenant_id == client.tenant_id, Document.client_id == client.id,
@@ -330,7 +406,8 @@ def policy_diagnostics(client, unresolved, facts):
 def conflicts(policy, facts):
     return [key for key, value in facts.items()
             if key in ("tax_identity_mismatch", "currency_evidence_conflict")
-            or policy.get(key) is not None and policy[key] != value]
+            or key in ("tax_registered","currency","inventory_tracking","vat_rate")
+            and policy.get(key) is not None and policy[key] != value]
 
 
 async def check_live_policy(client, policy):

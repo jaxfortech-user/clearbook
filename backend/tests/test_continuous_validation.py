@@ -417,6 +417,21 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await worker.process_one(self.factory))
         self.assertEqual((await self.read())["documents"],1)
 
+    async def test_policy_upgrade_requeues_existing_snapshot_exactly_once(self):
+        await worker.process_one(self.factory)
+        async with self.factory.begin() as db:
+            await db.execute(text("UPDATE company_validation SET result=result #- '{policy_discovery,discovery_version}'"))
+        await worker.queue_legacy_reports(self.factory)
+        await worker.queue_legacy_reports(self.factory)
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM validation_changes")),1)
+        self.assertTrue(await worker.process_one(self.factory))
+        async with self.factory() as db:
+            version = await db.scalar(text("SELECT result->'policy_discovery'->>'discovery_version' FROM company_validation"))
+            self.assertEqual(version,"14")
+        await worker.queue_legacy_reports(self.factory)
+        self.assertFalse(await worker.process_one(self.factory))
+
     async def test_upgrade_recovers_reports_consumed_by_previous_worker(self):
         await worker.process_one(self.factory)
         async with self.factory.begin() as db:

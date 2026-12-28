@@ -105,8 +105,13 @@ def legacy_table(lines):
     return []
 
 
-def identity(lines, data, expected):
+def identity(lines, data, expected, diagnostics=None):
     """Bind labelled tax numbers in source order, including two adjacent party headers."""
+    def conflict(message):
+        if diagnostics is not None:
+            diagnostics["detail"] = message
+        return "conflict"
+
     expected = tax_id(expected)
     if not valid_tax_id(expected):
         return None
@@ -129,15 +134,17 @@ def identity(lines, data, expected):
                 roles[queue.pop(0)].add(value)
     for role, key in (("issuer","vendor_trn"),("buyer","buyer_trn")):
         extracted = tax_id(data.get(key))
-        if len(roles[role]) > 1 or (roles[role] and extracted and extracted not in roles[role]):
-            return "conflict"
+        if len(roles[role]) > 1:
+            return conflict(f"Multiple printed tax IDs for the {role}.")
+        if roles[role] and extracted and extracted not in roles[role]:
+            return conflict(f"The extracted {role} tax ID differs from the printed ID.")
     matched = [k for k,v in roles.items() if expected in v]
     if len(matched) > 1:
-        return "conflict"
+        return conflict("The company appears on both sides of the tax document.")
     if matched:
         other = "buyer_trn" if matched[0] == "issuer" else "vendor_trn"
         if tax_id(data.get(other)) == expected:
-            return "conflict"
+            return conflict("The extracted counterparty uses the company tax ID.")
         return matched[0]
     if roles["issuer"] or roles["buyer"]:
         return None
@@ -147,7 +154,7 @@ def identity(lines, data, expected):
     if role in ("issuer","buyer"):
         own, other = ("vendor_trn","buyer_trn") if role == "issuer" else ("buyer_trn","vendor_trn")
         if tax_id(data.get(own)) not in ("",expected) or tax_id(data.get(other)) == expected:
-            return "conflict"
+            return conflict("The letterhead and extracted party IDs disagree.")
         return role
     return None
 
@@ -172,14 +179,89 @@ def amounts(data, lines, currency):
     return values
 
 
-def observation(data, trn):
+# Only explicit trading documents can vote on a company rate. Historic rows
+# without a type still go through full source, identity and arithmetic checks.
+TAX_DOCUMENTS = frozenset({
+    "purchase_invoice", "supplier_invoice", "sales_invoice", "sale_invoice", "our_credit_note", "supplier_credit_note", "invoice", "tax_invoice",
+    "credit_note", "debit_note", "purchase_credit_note", "sales_credit_note",
+    "purchase_debit_note", "sales_debit_note", "tax_credit_note", "tax_debit_note",
+})
+SUPPORTING = frozenset({
+    "payment_voucher", "receipt", "receipt_voucher", "purchase_order", "sales_order",
+    "bank_statement", "contra_voucher", "journal_voucher", "bank_charges_voucher",
+    "supplier_return_note", "customer_return_note", "receipt_note", "delivery_note",
+    "goods_receipt_note", "payment_advice", "payment", "refund_receipt",
+})
+PARTY_LABELS = {
+    "issued by": "issuer", "issued to": "recipient", "payer": "payer",
+    "paid by": "payer", "paid to": "payee", "payee": "payee",
+    "received from": "payer", "received by": "payee", "recipient": "recipient",
+    "buyer": "buyer", "customer": "buyer", "supplier": "supplier", "vendor": "supplier",
+    "seller": "supplier", "bill to": "buyer", "sold to": "buyer",
+}
+
+
+def supporting_roles(lines, expected):
+    """Keep printed roles independent of the extraction's invoice-shaped fields."""
+    target = tax_id(expected)
+    if not valid_tax_id(target):
+        return []
+    pending, bound = [], defaultdict(set)
+    for line in lines[:60]:
+        label = line.rstrip(":").strip().casefold()
+        if label in PARTY_LABELS:
+            pending.append(PARTY_LABELS[label])
+        elif END.match(line) or HEADER.fullmatch(line):
+            break
+        elif match := ID.fullmatch(line):
+            value = tax_id(match[1])
+            if not pending or not valid_tax_id(value):
+                return []
+            bound[pending.pop(0)].add(value)
+    if pending or any(len(ids) != 1 for ids in bound.values()):
+        return []
+    roles = [role for role, ids in bound.items() if target in ids]
+    if any(a in roles and b in roles for a,b in
+           (("issuer","recipient"),("payer","payee"),("buyer","supplier"))):
+        return []
+    return roles
+
+
+def document_scope(data, document_type=None):
+    kind = str(document_type or data.get("document_type") or "").strip().lower()
+    if kind in SUPPORTING:
+        return "supporting"
+    if kind and kind not in TAX_DOCUMENTS:
+        return "unclassified"
+    return "tax"
+
+
+def observation(data, trn, document_type=None):
     if not isinstance(data,dict) or not usable(data):
         return {"issue":"unverified_source"}
     text = normalized(data["source_text"])
     lines = [" ".join(s.split()) for s in text.splitlines() if s.strip()]
-    role = identity(lines,data,trn)
+    scope = document_scope(data, document_type)
+    if scope != "tax":
+        # A receipt or order can mention tax. Never silently disregard
+        # contradictory tax evidence just because a classifier said "receipt".
+        tax_signal = (any(data.get(k) is not None for k in ("vat_amount","vat_rate"))
+                      or bool(data.get("policy_vat_cells"))
+                      or any(isinstance(line,dict) and line.get("vat_rate") is not None
+                             for line in (data["line_items"] if isinstance(data.get("line_items"),list) else []))
+                      or bool(re.search(r"\b(?:VAT|value added tax)\b", text, re.I)
+                              and "%" in text) or bool(inline_rates(data,trn)))
+        roles = supporting_roles(lines,trn)
+        return {"issue": "tax_scope_conflict" if tax_signal else scope+"_document",
+                "document_roles":roles, "scope":scope}
+    diagnostics = {}
+    role = identity(lines,data,trn,diagnostics)
+    kind = str(document_type or data.get("document_type") or "").strip().lower()
     if role not in ("issuer","buyer"):
-        return {"issue":"identity_conflict" if role else "unbound_identity"}
+        return {"issue":"identity_conflict" if role else "unbound_identity", **diagnostics}
+    if (kind in {"purchase_invoice","supplier_invoice","supplier_credit_note"} and role!="buyer"
+            or kind in {"sale_invoice","sales_invoice","our_credit_note"} and role!="issuer"):
+        return {"issue":"direction_conflict"}
     result = {"role":role}
     codes = currency_codes([str(data.get("currency") or "").strip()])
     currency = next(iter(codes),None)
@@ -238,14 +320,20 @@ def stamp(value):
 def summarize(documents, trn, *, truncated=False):
     rates, issuer_rates, currencies, issues = Counter(), Counter(), Counter(), Counter()
     from app.services.line_classification import line_kind
-    sources, seen = [], set()
+    sources, seen, references = [], set(), {}
     assets = False
     for doc in documents:
         data = doc.extracted_data
+        kind = getattr(doc, "document_type", None)
+        source = dict(document_id=str(doc.id),file_name=getattr(doc,"file_name",None),
+                      document_type=kind, observed_at=stamp(getattr(doc,"updated_at",None)))
+        sources.append(source)
         if getattr(doc,"corrections",None) or getattr(doc,"is_handwritten",False):
+            source["issue"] = "reviewed_or_handwritten"
             issues["reviewed_or_handwritten"] += 1
             continue
         if not isinstance(data,dict) or not usable(data):
+            source["issue"] = "unverified_source"
             issues["unverified_source"] += 1
             continue
         lines = data.get("line_items")
@@ -258,13 +346,25 @@ def summarize(documents, trn, *, truncated=False):
                 keys.add(("file" if field!="source_document_id" else "source",getattr(doc,field)))
         ref = str(data.get("invoice_number") or "").strip().casefold()
         vendor = tax_id(data.get("vendor_trn"))
-        if ref and valid_tax_id(vendor):
-            keys.add(("invoice",vendor,ref))
+        if document_scope(data,kind) == "tax" and ref and valid_tax_id(vendor):
+            # Same reference with different text requires reconciliation.
+            # Never let ordering hide a conflicting duplicate.
+            prior = references.setdefault((vendor,ref),fingerprint)
+            if prior != fingerprint:
+                source["issue"] = "reference_conflict"
+                issues["reference_conflict"] += 1
+                continue
         if seen & keys:
+            source["issue"] = "duplicate"
             issues["duplicate"] += 1
             continue
         seen.update(keys)
-        item = observation(data,trn)
+        item = observation(data,trn,kind)
+        source.update(item, fingerprint=fingerprint)
+        if item.get("role"):
+            source["document_roles"] = [item["role"]]
+            if item["role"]=="issuer" and kind in ("sales_invoice","sale_invoice"):
+                source["document_roles"].append("supplier")
         if item.get("issue"):
             issues[item["issue"]] += 1
         if item.get("currency"):
@@ -273,10 +373,7 @@ def summarize(documents, trn, *, truncated=False):
             rates[str(value)] += 1
             if item["role"] == "issuer":
                 issuer_rates[str(value)] += 1
-        if "role" in item:
-            sources.append(dict(document_id=str(doc.id),file_name=getattr(doc,"file_name",None),
-                                observed_at=stamp(getattr(doc,"updated_at",None)),
-                                fingerprint=fingerprint,**item))
+
     return dict(verified_at=datetime.now(timezone.utc).isoformat(),assets=assets,rates=dict(rates),issuer_rates=dict(issuer_rates),currencies=dict(currencies),
                 issues=dict(issues),sources=sources,documents_checked=len(documents),truncated=truncated,
                 multiple_rates=len(rates)>1,
@@ -312,9 +409,21 @@ def project(client, row, evidence):
     if evidence["assets"] and effective.get("capitalization_threshold") is None:
         unresolved.append("capitalization_threshold")
     candidates = {}
-    if (rate is None and effective.get("tax_registered") is not False and not disagreements
-            and len(issued)==1 and not evidence["multiple_rates"] and not evidence["truncated"]
-            and not any(k.endswith("conflict") for k in evidence["issues"])):
+    rate_blockers = sorted(k for k,n in evidence["issues"].items()
+                           if n and (k.endswith("_conflict") or k=="mixed_lines_unverified"))
+    if evidence["issues"].get("unbound_identity"):
+        rate_blockers.append("unbound_identity")
+    if evidence["multiple_rates"]:
+        rate_blockers.append("multiple_rates")
+    if evidence["truncated"]:
+        rate_blockers.append("incomplete_sample")
+    if set(disagreements) & {"tax_registered","vat_rate","tax_identity_mismatch"}:
+        rate_blockers.append("statutory_conflict")
+    if effective.get("tax_registered") is False and issued:
+        rate_blockers.append("registration_disagreement")
+    evidence["rate_blockers"] = rate_blockers
+    if (rate is None and effective.get("tax_registered") is not False and not rate_blockers
+            and len(issued)==1):
         candidate, count = next(iter(issued.items()))
         if count >= 2 and float(candidate)>0:
             candidates["vat_rate"] = float(candidate)
@@ -323,11 +432,23 @@ def project(client, row, evidence):
             "documents":[s["document_id"] for s in evidence["sources"] if s.get("rates") and s["role"]=="issuer"]}
     # Exclude wall-clock evaluation time. Repeated checks of the same evidence
     # must not invalidate a form already under review.
-    payload = [client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
+    fields = {}
+    for key in ("currency","inventory_tracking","tax_registered","vat_rate","capitalization_threshold"):
+        conflict = (key in disagreements or
+                    key=="currency" and "currency_evidence_conflict" in disagreements or
+                    key in ("tax_registered","vat_rate") and "tax_identity_mismatch" in disagreements)
+        status = ("conflict" if conflict else sources.get(key) or
+                  ("suggested" if key in candidates else "missing" if key in unresolved else "not_required"))
+        fields[key] = dict(status=status, confidence={
+            "approved_policy":"approved", "verified_tally":"verified", "suggested":"corroborated"
+        }.get(status,"unresolved" if status!="not_required" else "not_applicable"),
+            review_required=conflict or key in unresolved or
+            (key=="vat_rate" and bool(evidence["different_issuer_rates"] or "registration_disagreement" in rate_blockers)))
+    payload = [14,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
                tax_id(client.trn),facts,approved,row.revision if row else 0,
                {k:v for k,v in evidence.items() if k!="verified_at"}]
     version = hashlib.sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    return dict(evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
+    return dict(discovery_version=14,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
                 policy=approved, suggestions=facts, effective_policy=effective, conflicts=disagreements,
                 sources=sources, provenance=provenance, candidates=candidates, unresolved=unresolved,
                 rate_evidence=evidence, **policy_diagnostics(client,unresolved,facts))
