@@ -38,8 +38,8 @@ async function test() {
       if (path.endsWith("/automation")) json = { master_discovery: { state: "done", updated: "1" } };
       if (path.endsWith("/accounting-policy")) json = {
         company_guid:"guid",revision:0,evidence_version:"a".repeat(64),effective_policy:{inventory_tracking:true},
-        fields:{currency:{review_required:true},vat_rate:{review_required:true},inventory_tracking:{review_required:false}},
-        unresolved:["currency","vat_rate"],candidates:{vat_rate:12.5},sources:{inventory_tracking:"verified_tally"},
+        fields:{currency:{review_required:true},tax_registered:{review_required:true},vat_rate:{review_required:true},inventory_tracking:{review_required:false}},
+        unresolved:["currency","tax_registered","vat_rate"],candidates:{vat_rate:12.5,tax_registered:true,currency:"EUR"},sources:{inventory_tracking:"verified_tally"},
         rate_evidence:{documents_checked:2,currencies:{EUR:2},rates:{"12.5":2},issuer_rates:{"12.5":2},
           sources:[{document_id:"doc",file_name:"invoice-reference.pdf",role:"issuer",methods:["table"]}]}
       };
@@ -55,7 +55,9 @@ async function test() {
           warehouses: [{name:"East Depot",verified:true}], batches:[{name:"LOT-46",verified:false}] }],
         ledgers: [{ name: "Cash", selected: true, group: "Cash-in-Hand", action: "Verify" },
           {name:"Petty Cash", selected:false, group:"Cash-in-Hand", action:"Create",
-           source_count:2, evidence_score:95, review_reasons:["Check the printed cash ledger"]}]
+           source_count:2, evidence_score:95, review_reasons:["Check the printed cash ledger"]},
+          {name:"North Bank", selected:true, group:"Bank Accounts", action:"Create", purpose:"Required by documents",
+           prefilled:{reason:"The only bank account named in the documents.",files:["bank.pdf"]}}]
       };
       if (path.endsWith("/generated-import")) {
         const body = req.postDataJSON();
@@ -77,14 +79,13 @@ async function test() {
     const approve = page.getByRole("button", { name: "Approve and verify selected masters" });
     await approve.waitFor();
     await page.getByText(/Company accounting policy/).first().click();
-    await page.getByText(/Issued documents suggest 12\.5%/).waitFor();
-    assert.equal(await page.getByLabel("Currency code").inputValue(),"");
-    assert.equal(await page.getByLabel(/Applicable standard tax rate/).inputValue(),"");
+    await page.getByText("Filled in from your documents. Check and confirm once.").waitFor();
+    assert.equal(await page.getByLabel("Currency code").inputValue(),"EUR");
+    assert.equal(await page.getByLabel(/Registered for VAT/).inputValue(),"yes");
+    assert.equal(await page.getByLabel(/Applicable standard tax rate/).inputValue(),"12.5");
     assert.equal(await page.getByLabel(/Track inventory/).isVisible(),false);
     await page.getByRole("button",{name:"Show all policy fields"}).click();
     assert.equal(await page.getByLabel(/Track inventory/).inputValue(),"yes");
-    await page.getByRole("button",{name:"Use suggested 12.5% for review"}).click();
-    assert.equal(await page.getByLabel(/Applicable standard tax rate/).inputValue(),"12.5");
     assert.equal(await page.getByLabel(/I have verified these company settings/).isChecked(),false);
     await page.getByText("Sources and exclusions").click();
     await page.getByText(/invoice-reference\.pdf/).waitFor();
@@ -94,6 +95,8 @@ async function test() {
     assert.equal(previews[0].items.length, 1);
     assert.match(previews[0].ledger_csv, /Cash-in-Hand/);
     assert.doesNotMatch(previews[0].ledger_csv, /Petty Cash/);
+    assert.match(previews[0].ledger_csv, /North Bank/);
+    await page.getByText(/Filled in for you\. The only bank account named/).waitFor({state:"attached"});
     assert.equal(previews[0].warehouses, undefined);
     await page.getByText("Check 2 exceptions", {exact:true}).waitFor();
     await page.getByText("Existing Tally group").waitFor({state:"attached"});

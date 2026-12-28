@@ -41,7 +41,7 @@ type Item = Decision & { evidence?:Proof[];
   source: string; existing: boolean; selected?: boolean;
   match_candidates?: {name:string;unit:string;confidence:number;reasons:string[];compatible:boolean}[];
 };
-type Ledger = Decision & { automation_eligible?:boolean; evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
+type Ledger = Decision & { prefilled?:{reason:string;files:string[]}; automation_eligible?:boolean; evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
 type Work = { id: string; state: string; message?: string; updated: string };
 type Status = { master_discovery?: Work; master_setup?: Work; autonomous_setup?:Work };
 type Preview = {
@@ -361,7 +361,8 @@ export function AutomaticMasters(props: Props) {
               <td>{r.group}</td><td>{r.purpose && <strong className="block">{r.purpose}</strong>}{r.source} · {r.confidence}/100
                 <DecisionSummary row={r}/><SourceProof rows={r.evidence}/>
                 {(["Bank Accounts","Duties & Taxes"].includes(r.group) || (r.group==="Cash-in-Hand" && r.action==="Create")) &&
-                  <p className="text-amber-800">Verify this account and the company settings before approval.</p>}
+                  (r.prefilled?<p className="text-emerald-800">Filled in for you. {r.prefilled.reason} Check it before approval.</p>:
+                  <p className="text-amber-800">Verify this account and the company settings before approval.</p>)}
               </td><td>{r.action}{r.action === "Conflict" && !r.review_reasons?.includes(r.note) && <p className="text-amber-800">{r.note}</p>}</td></tr>;
           })}</tbody>
         </table></div>

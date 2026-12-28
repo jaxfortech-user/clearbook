@@ -1,0 +1,23 @@
+# Filled-in settings and accounts
+
+Agreeing documents now fill in the company policy form and tick the accounts they settle. This supersedes the "currency is never suggested" rule in the A.13 and A.14 notes for the review form only. Document values never become effective settings by themselves.
+
+| Item | Filled in when | Stays a question when |
+| --- | --- | --- |
+| VAT registration and rate | Two distinct invoices issued under the company's own tax number show the same positive, reconciled rate | One invoice, several rates, a tax identity or reference conflict, an incomplete sample |
+| Currency | The same two invoices print one currency and no checked document shows another | A second currency, conflicting Tally currency records, an unidentified document, an incomplete sample |
+| Bank account | The documents name exactly one bank account with strong evidence and Tally has none | Tally already has any bank-like account, or the documents name two |
+| Input and Output VAT accounts | The policy is confirmed or verified in Tally and the account rate matches it | The policy is unconfirmed or the rate differs |
+
+Petty cash, warehouses, returns, courier and fixed assets are unchanged and still ask.
+
+## What did not change
+
+- An administrator still confirms the policy and approves the accounts. Nothing is written to Tally before that.
+- Approved and verified Tally values always win over documents.
+- Automatic ledger grants never cover a filled-in bank or tax account.
+- Voucher posting keeps its separate approval and the Phase 1A checks.
+
+## Release
+
+There is no database migration. Deploy the API first, then the web app. Startup queues one recheck per active company because the discovery version is now 15. In a test company check that the form is filled in, that the confirmation box is empty, and that a changed document asks for a fresh review. To roll back, restore the previous API and web release. Approved policies remain valid.
