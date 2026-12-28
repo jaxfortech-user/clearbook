@@ -18,7 +18,7 @@ function SourceProof({rows}:{rows?:Proof[]}) {
 }
 type Decision = { purpose?:string; selected?:boolean; review_reasons?:string[]; source_count?:number; evidence_score?:number|null };
 type WarehouseChoice = {source:string; target:string; create:boolean};
-type Warehouse = {source:string; files:string[]; target:string; conflict:boolean; can_create:boolean; choice?:WarehouseChoice;
+type Warehouse = Filled & {source:string; files:string[]; target:string; conflict:boolean; can_create:boolean; choice?:WarehouseChoice;
   suggestion?:string; match_method?:"saved"|"exact"|"similar"};
 function DecisionSummary({row}:{row:Decision}) {
   return <div className="ml-6 text-xs">
@@ -27,6 +27,7 @@ function DecisionSummary({row}:{row:Decision}) {
     {!row.selected && row.review_reasons?.map(reason=><p key={reason} className="mt-1 text-amber-800">{reason}</p>)}
   </div>;
 }
+type Filled = { prefilled?:{reason:string;files:string[]} };
 type Party = Decision & { evidence?:Proof[];
   invoices?: { id: string; file: string }[];
   confidence: number; sources: string[]; missing: string[];
@@ -34,14 +35,14 @@ type Party = Decision & { evidence?:Proof[];
     phone?: string | null; email?: string | null; credit_days: number; maintain_billwise: boolean };
   source: string; saved: boolean; existing: boolean; conflict: boolean; selected?: boolean;
 };
-type Item = Decision & { evidence?:Proof[];
+type Item = Decision & Filled & { evidence?:Proof[];
   warehouses?:{name:string;verified:boolean}[]; batches?:{name:string;verified:boolean}[];
   confidence: number; reason: string; sources?: string[];
   name: string; unit: string; decimal_places: number; parent_group: string; batchwise: boolean;
   source: string; existing: boolean; selected?: boolean;
   match_candidates?: {name:string;unit:string;confidence:number;reasons:string[];compatible:boolean}[];
 };
-type Ledger = Decision & { prefilled?:{reason:string;files:string[]}; automation_eligible?:boolean; evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
+type Ledger = Decision & Filled & { automation_eligible?:boolean; evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
 type Work = { id: string; state: string; message?: string; updated: string };
 type Status = { master_discovery?: Work; master_setup?: Work; autonomous_setup?:Work };
 type Preview = {
@@ -200,6 +201,7 @@ export function AutomaticMasters(props: Props) {
       })}>Recheck and resume</Button>}
     </div>}
     {plan && <>
+      <CompanyPolicy key={plan.client_id+":"+plan.generation_key} client={plan.client_id} onSaved={generate}/>
       {plan.readiness && <section className="my-3 rounded-lg border bg-white p-3" aria-label="Company readiness">
         <h3 className="font-semibold">Company setup &middot; {plan.readiness.mode === "partial" ? "Partially configured" : plan.readiness.mode}</h3>
         <p>{plan.readiness.counts.required ?? 0} required &middot; {plan.readiness.counts.recommended ?? 0} recommended &middot; {plan.readiness.counts.optional ?? 0} optional</p>
@@ -212,10 +214,6 @@ export function AutomaticMasters(props: Props) {
       </section>}
       <AutomationAuthorization key={plan.client_id} client={plan.client_id} generation={plan.generation_key}
         names={plan.ledgers.filter(l=>l.selected && l.automation_eligible).map(l=>l.name)}/>
-      <CompanyPolicy key={plan.client_id+":"+plan.generation_key} client={plan.client_id} onSaved={()=>{
-        setPlan(undefined);setPreview(undefined);seen.current="";
-        setMessage("Policy saved. Generate a fresh setup proposal before approval.");
-      }}/>
       <strong>{plan.company}</strong> · {plan.documents} documents
       <div className="break-all text-xs">Tally company ID · {plan.company_guid}</div>
       {staged > 0 && <p role="status">{staged} {staged===1?"decision":"decisions"} selected for verification. Approval and Tally readback are still pending.</p>}
@@ -225,6 +223,7 @@ export function AutomaticMasters(props: Props) {
       </details>}
       <p>Suggested selections are checked automatically. Review the exceptions and adjust any selection before approval. Unchecked masters will be skipped.</p>
       <p role="status"><strong>{parties.length} parties · {items.length} stock items · {ledgers.length} ledgers selected</strong></p>
+      {!pending.length && !!count && <p role="status">Everything your documents need is filled in. Check the list, then approve once.</p>}
       <fieldset disabled={busy}>
         <legend>Customers and suppliers · {parties.length} of {plan.parties.length} selected</legend>
         {!plan.parties.length && <p>Save parties or extract invoices with a confirmed customer or supplier side to generate party details.</p>}
@@ -290,6 +289,7 @@ export function AutomaticMasters(props: Props) {
                 {plan.godowns?.map(g=><option key={g} value={"map:"+g}>Use {g}{w.suggestion===g?" · Similar name, verify location":""}</option>)}
                 {w.can_create&&<option value="create">Create {w.source} under Primary</option>}
               </select></label>}
+            {w.prefilled&&w.choice&&<p className="text-emerald-800">Filled in for you. {w.prefilled.reason} Check it before approval.</p>}
           </div>)}
         </section>}
 
@@ -304,6 +304,7 @@ export function AutomaticMasters(props: Props) {
               onChange={e => change({ selected: e.target.checked })} />
               {item.name} · {item.unit} · {item.parent_group} · Selection confidence {item.confidence}/100 · {item.reason}</label>
             <DecisionSummary row={item}/>
+            {item.prefilled&&item.selected&&<p className="ml-6 text-sm text-emerald-800">Filled in for you. {item.prefilled.reason} Check it before approval.</p>}
             <div className="ml-6 text-sm">
               {item.warehouses?.map(w=><p key={w.name}>Warehouse · {w.name} · {w.verified?"Found in Tally":selection.warehouses.some(v=>v.source===w.name)?"Included for verification":"Match or approve this warehouse first"}</p>)}
               {item.batches?.map(b=><p key={b.name}>Batch · {b.name} · {b.verified?"Found for this item in Tally":"Check at allocation"}</p>)}
@@ -360,7 +361,7 @@ export function AutomaticMasters(props: Props) {
                 onChange={e => change({ name: e.target.value, selected: !!e.target.value.trim() })} /></details>}</td>
               <td>{r.group}</td><td>{r.purpose && <strong className="block">{r.purpose}</strong>}{r.source} · {r.confidence}/100
                 <DecisionSummary row={r}/><SourceProof rows={r.evidence}/>
-                {(["Bank Accounts","Duties & Taxes"].includes(r.group) || (r.group==="Cash-in-Hand" && r.action==="Create")) &&
+                {(r.prefilled || ["Bank Accounts","Duties & Taxes"].includes(r.group) || (r.group==="Cash-in-Hand" && r.action==="Create")) &&
                   (r.prefilled?<p className="text-emerald-800">Filled in for you. {r.prefilled.reason} Check it before approval.</p>:
                   <p className="text-amber-800">Verify this account and the company settings before approval.</p>)}
               </td><td>{r.action}{r.action === "Conflict" && !r.review_reasons?.includes(r.note) && <p className="text-amber-800">{r.note}</p>}</td></tr>;
@@ -376,7 +377,7 @@ export function AutomaticMasters(props: Props) {
         </details>}
         <p>New groups · {preview.masters.groups.join(", ") || "None"}<br/>New units · {preview.masters.units.join(", ") || "None"}</p>
         {plan.ledgers.some(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify") &&
-          <p role="status" className="text-amber-800">This selection leaves required accounts unresolved. Affected vouchers still need review. {plan.ledgers.filter(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify").map(l=>l.name).join(", ")}</p>}
+          <p role="note" className="my-2 rounded-lg bg-amber-50 p-3 font-medium text-amber-900">This selection leaves required accounts unresolved. Affected vouchers still need review. {plan.ledgers.filter(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify").map(l=>l.name).join(", ")}</p>}
         <ul className="max-h-80 divide-y overflow-auto text-sm">
           {preview.masters.warehouses?.map(w=><li key={"w"+w.source} className="py-2">
             {w.create?"Create warehouse under Primary · "+w.target:"Map warehouse · "+w.source+" → "+w.target}</li>)}

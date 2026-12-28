@@ -78,7 +78,9 @@ async function test() {
     await page.goto(origin + "/clients/sample?tab=tally");
     const approve = page.getByRole("button", { name: "Approve and verify selected masters" });
     await approve.waitFor();
-    await page.getByText(/Company accounting policy/).first().click();
+    // An unconfirmed policy is open and comes before every other setup section.
+    await page.getByText("Company accounting policy · Confirm this first").waitFor();
+    assert.equal(await page.getByText("Filled in from your documents. Check and confirm once.").isVisible(),true);
     await page.getByText("Filled in from your documents. Check and confirm once.").waitFor();
     assert.equal(await page.getByLabel("Currency code").inputValue(),"EUR");
     assert.equal(await page.getByLabel(/Registered for VAT/).inputValue(),"yes");
@@ -103,6 +105,7 @@ async function test() {
     await page.getByLabel("Match warehouse East Depot").selectOption("create");
     await page.getByText("Check 1 exception", {exact:true}).waitFor();
     await page.getByText("Create warehouse under Primary · East Depot").waitFor();
+    assert.equal(await page.getByRole("note").count(),0);
     assert.deepEqual(previews[1].warehouses,[{source:"East Depot",target:"East Depot",create:true}]);
     for (const label of ["2 supporting documents", "Check the printed cash ledger", "East Depot", "LOT-46"])
       await page.getByText(label, {exact:false}).first().waitFor({state:"attached"});

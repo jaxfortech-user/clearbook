@@ -954,7 +954,7 @@ async def generate(db, client, user, *, discovery=False):
     facts = catalog.get("policy_facts") or {}
     verified = effective_policy(approved,facts) if not conflicts(approved,facts) else {}
     from app.services.prefill import accounts
-    accounts(proposal, verified, nodes)
+    accounts(proposal, verified, nodes, catalog)
     for row in proposal["ledgers"]:
         row["automation_eligible"] = bool(policy and eligible(row,policy.policy))
     proposal["readiness"] = readiness({**proposal,"policy":{"values":verified}}, catalog)

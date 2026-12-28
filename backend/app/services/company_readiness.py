@@ -27,7 +27,7 @@ def readiness(proposal, catalog):
             selected = bool(row.get("selected") if kind != "warehouses" else row.get("choice"))
             identity = digest([proposal.get("client_id"), proposal.get("company_guid"), kind, inventory_key(label)])
             reasons = list(row.get("review_reasons") or [])
-            if kind == "warehouses" and not verified:
+            if kind == "warehouses" and not verified and not row.get("prefilled"):
                 reasons.append("Confirm the warehouse match or creation.")
             if row.get("conflict"):
                 reasons.append("Resolve conflicting identity evidence.")
