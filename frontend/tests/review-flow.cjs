@@ -208,7 +208,7 @@ const path=require('node:path');
   await page.goto('http://127.0.0.1:3105/review');
   await page.getByRole('combobox',{name:'Company',exact:true}).selectOption('company-one');
   await page.getByRole('button',{name:'Professional Review',exact:true}).click();
-  await page.getByRole('tab',{name:/Waiting for supporting documents/}).click();
+  await page.getByRole('tab',{name:/Waiting for documents or earlier entries/}).click();
   await page.getByRole('button',{name:/Goods-invoice.pdf/}).waitFor();
   await page.getByRole('button',{name:/Service-invoice.png/}).waitFor({state:'hidden'});
   assert.equal(await page.getByRole('button',{name:/Service-invoice.png/}).count(),0);

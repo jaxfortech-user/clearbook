@@ -149,7 +149,8 @@ def proposal_fingerprint(doc,voucher,client,*,for_posting=False):
 def issue_state(message):
     text=str(message).casefold()
     waiting=('upload ','source delivery notes are missing','no extracted delivery note','supporting return note',
-             'verified original invoice','original purchase invoice','original sales invoice')
+             'verified original invoice','original purchase invoice','original sales invoice',
+             'to be posted and verified in tally')
     return 'waiting_for_documents' if any(term in text for term in waiting) else 'needs_attention'
 
 def source_kind(data):
@@ -161,6 +162,24 @@ def source_kind(data):
                          (r'Customer(?: goods)? return note','customer_return_note')):
         if re.search(r'^\s*'+heading+r'\s*$',source,re.I|re.M): return kind
     return str(data.get('document_type') or '').lower().replace(' ','_')
+
+async def check_return_original(db, v):
+    """Its original invoice brings a return's batch into Tally, so that must post first."""
+    if v.voucher_type not in ('Credit Note','Debit Note') or not v.reference_invoice:
+        return
+    kind='Sales' if v.voucher_type=='Credit Note' else 'Purchase'
+    rows=(await db.execute(select(Voucher).where(Voucher.tenant_id==v.tenant_id,Voucher.client_id==v.client_id,
+        Voucher.voucher_type==kind,func.lower(Voucher.bill_ref)==str(v.reference_invoice).strip().casefold(),
+        func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
+        Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
+    if len(rows)!=1 or (rows[0].status in POSTED and rows[0].tally_verified_at):
+        return  # The existing return checks handle a missing, repeated or verified original.
+    error=HTTPException(422,f'Waiting for {rows[0].bill_ref} to be posted and verified in Tally. '
+                            'This return is checked again automatically.')
+    error.review_issues=[dict(code='posting_dependency',category='workflow_review',message=error.detail,
+                              fields=['reference_invoice_number'],subject=rows[0].bill_ref)]
+    raise error
+
 
 REVIEWABLE = ('ready_for_review', 'awaiting_purchase')
 
@@ -265,6 +284,7 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
                 raise HTTPException(422, str(exc)) from exc
         if live:
             if details.stock_items:
+                await check_return_original(db,v)
                 from app.services.linked_tally import TallyGateway,resolve_inventory_mappings
                 gateway=TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date)
                 catalog=await gateway.inventory_masters({s.name for s in details.stock_items})

@@ -122,6 +122,17 @@ class Resolution(unittest.TestCase):
         v.stock_items[0]["quantity"]=2
         client.tally_inventory_mappings={"other":client.tally_inventory_mappings["g"]}
         self.assertIn("stock_master",{f["code"] for f in run()["findings"]})
+        # A linked invoice's warehouse is on its note, so a blank line is not unassigned.
+        client.tally_inventory_mappings={}
+        def note(*places):
+            return [dict(receipt_note_no="N",allocations=[
+                dict(stock_line_index=0,quantity=1,godown=p) for p in places])]
+        v.stock_items=[dict(name="Cable",quantity=2,amount=10,unit_price=5,per="Each")]
+        for places,ok in ((("Remote",),True),(("Home","Remote"),True),(("Unknown",),False),
+                          (("Home","Unknown"),False),(("",),False),((),False)):
+            v.receipt_notes=note(*places) if places else []
+            with self.subTest(places=places):
+                self.assertEqual("stock_master" not in {f["code"] for f in run()["findings"]},ok)
 
 
 class Discovery(unittest.IsolatedAsyncioTestCase):
