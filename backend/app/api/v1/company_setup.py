@@ -515,14 +515,29 @@ class PolicyApproval(BaseModel):
 @router.get("/{client_id}/tally-setup/accounting-policy")
 async def read_policy(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     from app.models.company_policy import CompanyPolicy
-    from app.services.autonomous_policy import suggestions, conflicts
+    from app.services.autonomous_policy import suggestions, conflicts, effective_policy, rate_evidence
     client = await scoped_client(client_id, db, user)
     guid = (client.tally_setup or {}).get("company_guid")
     row = await db.scalar(select(CompanyPolicy).filter_by(tenant_id=client.tenant_id,
         client_id=client.id, company_guid=guid)) if guid else None
     facts=suggestions(client)
+    approved=row.policy if row else {}
+    effective=effective_policy(approved,facts)
+    evidence=await rate_evidence(db,client)
+    rate=approved.get("vat_rate")
+    evidence["approved_rate"]=rate
+    evidence["corroborated"]=rate is not None and any(float(r)==rate for r in evidence["rates"])
+    sources={key:("approved_policy" if approved.get(key) is not None else "verified_tally")
+             for key in effective}
+    unresolved=[key for key in ("currency","inventory_tracking","tax_registered")
+                if effective.get(key) is None]
+    if effective.get("tax_registered") is True and effective.get("vat_rate") is None:
+        unresolved.append("vat_rate")
+    if effective.get("capitalization_threshold") is None:
+        unresolved.append("capitalization_threshold")
     return {"company_guid":guid, "revision":row.revision if row else 0, "policy":row.policy if row else {},
-            "suggestions":facts,"conflicts":conflicts(row.policy,facts) if row else []}
+            "suggestions":facts,"conflicts":conflicts(approved,facts), "effective_policy":effective,
+            "sources":sources,"unresolved":unresolved,"rate_evidence":evidence}
 
 
 @router.put("/{client_id}/tally-setup/accounting-policy")
@@ -544,6 +559,9 @@ async def approve_policy(client_id: str, body: PolicyApproval, db=Depends(get_db
     if body.vat_rate is not None and body.tax_registered is not True:
         raise HTTPException(422, "Confirm tax registration before setting a tax rate.")
     policy = body.model_dump(exclude={"company_guid","expected_revision","confirmed"})
+    from app.services.autonomous_policy import suggestions, conflicts
+    if conflicts(policy,suggestions(client)):
+        raise HTTPException(409, "Policy conflicts with verified Tally settings. Refresh and review the differences.")
     previous = row.policy if row else {}
     if not row:
         row = CompanyPolicy(tenant_id=client.tenant_id,client_id=client.id,company_guid=body.company_guid,

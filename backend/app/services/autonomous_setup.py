@@ -183,9 +183,10 @@ async def check_document_policy(db,client,doc):
     if not guid:
         return
     policy=await policy_for(db,client,guid)
-    if policy:
-        from app.services.autonomous_policy import suggestions, conflicts
-        if conflicts(policy.policy,suggestions(client)):
-            raise HTTPException(409,"Tally settings conflict with the approved company policy. Review the policy.")
-        from app.services.extended_accounting import reviewed_terms
-        enforce_policy(policy.policy,doc.extracted_data or {},reviewed_terms(doc,client))
+    from app.services.autonomous_policy import suggestions, conflicts, effective_policy
+    facts=suggestions(client)
+    approved=policy.policy if policy else {}
+    if conflicts(approved,facts):
+        raise HTTPException(409,"Tally settings conflict with the approved company policy. Review the policy.")
+    from app.services.extended_accounting import reviewed_terms
+    enforce_policy(effective_policy(approved,facts),doc.extracted_data or {},reviewed_terms(doc,client))
