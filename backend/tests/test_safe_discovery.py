@@ -20,6 +20,24 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
                          tally_setup={"company_guid": "g"})
         self.company = fromstring("<COMPANY><GUID>g</GUID><CURRENCYNAME>?</CURRENCYNAME></COMPANY>")
 
+    async def test_connector_capability_is_connection_scoped(self):
+        manager = TallyTunnelManager()
+        socket = object()
+        manager.register("pc",socket)
+        xml = ("<ENVELOPE><HEADER><TYPE>Object</TYPE><SUBTYPE>Company</SUBTYPE><ID>River</ID></HEADER>"
+               "<BODY><DESC><FETCHLIST><FETCH>GUID</FETCH><FETCH>BaseCurrencyCode</FETCH>"
+               "</FETCHLIST></DESC></BODY></ENVELOPE>")
+        dispatch = AsyncMock(return_value="ok")
+        with patch.object(routing,"tunnel_manager",manager), patch.object(routing,"_dispatch",dispatch), patch.object(
+                routing,"_connector_for_client",AsyncMock(return_value=NS(id="pc"))):
+            await routing.route_tally_xml(self.client,xml)
+            self.assertNotIn("BaseCurrencyCode",dispatch.await_args.args[1])
+            manager.set_policy_scalars("pc",True)
+            await routing.route_tally_xml(self.client,xml)
+            self.assertEqual(dispatch.await_args.args[1],xml)
+            manager.deregister("pc",socket)
+            self.assertFalse(manager.supports_policy_scalars("pc"))
+
     def test_reject_unsafe_exports(self):
         header = "<HEADER><TYPE>Object</TYPE><SUBTYPE>Company</SUBTYPE><ID>River</ID></HEADER>"
         for fields in ("", "<FETCH>*</FETCH>", "<FETCH>All</FETCH>", "<FETCH>VAT.*</FETCH>"):
