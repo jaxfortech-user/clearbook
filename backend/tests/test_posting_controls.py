@@ -89,6 +89,43 @@ class FinancialWriteTests(IsolatedAsyncioTestCase):
                 self.assertEqual(send.await_count,1)
                 self.assertIn("Export",send.await_args.args[1])
 
+    async def test_every_master_reaches_the_verified_company_despite_tally_counters(self):
+        from contextlib import asynccontextmanager
+        from app.api.v1.parties import party_xml
+        from app.api.v1.tally import _create_stock_group_xml, _create_stock_item_xml, _create_unit_xml
+        from app.services import ledger_import, warehouse_review
+        company = self.client.tally_company
+        party = NS(kind="supplier", name="Courier & Co", address="Office 2", city="Dubai", country="UAE",
+                   trn="100000000000007", email=None, phone=None, maintain_billwise=True, credit_days=0)
+        masters = [party_xml(party, company, "Create", "20260101"),
+                   warehouse_review.create_xml(company, "Main Warehouse"),
+                   _create_stock_group_xml(company, "Electrical Supplies"),
+                   _create_unit_xml(company, "Pcs", 0),
+                   _create_stock_item_xml(company, "Cable reel", "Pcs", "Electrical Supplies", True),
+                   ledger_import.create_xml(company, {"name":"Rent Expense","group":"Indirect Expenses","rate":""}),
+                   ledger_import.create_xml(company, {"name":"Input VAT 5%","group":"Duties & Taxes","rate":"5"})]
+        row = ('<COMPANY NAME="Alpha &amp; Co" RESERVEDNAME=""><GUID TYPE="String">G</GUID>'
+               '<NAME TYPE="String">Alpha &amp; Co</NAME></COMPANY>')
+        reply = ('<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DESC><CMPINFO>'
+                 '<COMPANY>0</COMPANY><LEDGER>2</LEDGER></CMPINFO></DESC><DATA><TALLYMESSAGE>%s</TALLYMESSAGE>'
+                 '</DATA></BODY></ENVELOPE>')
+        ack = '<RESPONSE><CREATED>1</CREATED><ERRORS>0</ERRORS></RESPONSE>'
+        @asynccontextmanager
+        async def fence(*args):
+            yield
+        with patch("app.services.posting_controls.dispatch_fence", fence):
+            for xml in masters:
+                with patch.object(routing,"_dispatch",AsyncMock(side_effect=[reply % row,ack])) as send:
+                    self.assertEqual(await routing._import_scoped(self.client,xml,NS(id="pc"),"pc"),ack)
+                    self.assertEqual(send.await_count,2)
+            for bad in ("", row+row, row.replace("Alpha","Other"),
+                        row.replace(">G<",">X<"), row.replace(">G<","><"),
+                        row.replace("</GUID>","</GUID><GUID>X</GUID>")):
+                with self.subTest(bad=bad), patch.object(routing,"_dispatch",AsyncMock(return_value=reply % bad)) as send:
+                    with self.assertRaises(LinkedPostingError):
+                        await routing._import_scoped(self.client,masters[0],NS(id="pc"),"pc")
+                    self.assertEqual(send.await_count,1)
+
     async def test_wrong_destination_and_alter_never_reach_transport(self):
         for body in (self.xml.replace("Alpha","Other"),self.xml.replace("Create","Alter")):
             with patch.object(routing,"_dispatch",AsyncMock()) as send:
