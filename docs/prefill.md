@@ -29,3 +29,9 @@ If a complete Tally read shows only built-in masters (Cash, Profit & Loss A/c, M
 One reviewed approval creates the selection. After that the company is no longer new, so later masters return to the normal questions. An existing company never gets this wider proposal.
 
 The policy section is now first and open until it is confirmed, and confirming it refreshes the proposal.
+
+## Entries that wait for an earlier posting
+
+- A sale whose batch comes from a prepared purchase waits as *Awaiting purchase posting*. Tally has no such batch until the purchase posts. Posting still requires a verified batch.
+- A physical return waits for its original invoice to be posted and verified. It then rechecks automatically.
+- Linked invoices take their warehouse from the receipt or delivery note. An empty invoice line is not reported as unassigned.

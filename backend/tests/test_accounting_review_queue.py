@@ -873,6 +873,33 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         return BatchApproval(reviewed=True,items=[ReviewedItem(document_id=r.document_id,fingerprint=r.fingerprint)
                                                  for r in (waiting,purchase)])
 
+    async def test_return_waits_for_its_own_original_to_be_verified(self):
+        from datetime import datetime
+        from app.services.accounting_pipeline import check_return_original
+        sale=Voucher(id='sold',tenant_id='tenant-a',client_id='company-a',voucher_type='Sales',bill_ref='SI-1',
+            voucher_date=date(2026,5,18),party_name='Buyer',amount=50,currency='AED',status='draft',created_by='x')
+        self.session.add(sale)
+        self.v.voucher_type='Credit Note'; self.v.party_name='Buyer'; self.v.reference_invoice='si-1'
+        self.session.commit()
+        for status in ('draft','approved','posted_to_tally'):
+            sale.status=status; self.session.commit()
+            with self.assertRaises(HTTPException) as caught:
+                await check_return_original(self.db,self.v)
+            self.assertIn('Waiting for SI-1',caught.exception.detail)
+            self.assertEqual(issue_state(caught.exception.detail),'waiting_for_documents')
+            self.assertEqual(caught.exception.review_issues[0]['code'],'posting_dependency')
+        sale.tally_verified_at=datetime(2026,5,19); self.session.commit()
+        await check_return_original(self.db,self.v)
+        # Another company's or party's invoice never explains this wait.
+        sale.tally_verified_at=None
+        for field,value in (('client_id','company-b'),('tenant_id','tenant-b'),('party_name','Other'),('status','rejected')):
+            old=getattr(sale,field); setattr(sale,field,value); self.session.commit()
+            await check_return_original(self.db,self.v)
+            setattr(sale,field,old)
+        self.session.commit()
+        self.v.voucher_type='Purchase'
+        await check_return_original(self.db,self.v)
+
     async def test_stock_approval_waits_for_verified_receipts_and_replays_safely(self):
         from app.api.v1.accounting_review import approve_batch
         body=await self.stock_batch()

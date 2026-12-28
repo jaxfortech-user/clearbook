@@ -33,7 +33,7 @@ type BatchFinding = {category:IssueCategory;code:string;status:string;message:st
 type BatchAnalysis = Comparisons & {documents:number;relationships:BatchRelationship[];findings:BatchFinding[];summary:{strong_candidates:number;candidates:number;conflicts:number;missing_support:number}};
 const reviewable=(row:Item)=>!!row.fingerprint&&["ready_for_review","awaiting_purchase"].includes(row.state);
 const labels:Record<string,string>={ready_for_review:"Ready for review",awaiting_purchase:"Awaiting purchase posting",needs_attention:"Needs attention",
-  waiting_for_documents:"Waiting for supporting documents",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
+  waiting_for_documents:"Waiting for documents or earlier entries",preparing:"Preparing",posting:"Posting",posted:"Posted and verified",
   supporting_document:"Supporting documents",unprepared:"Not prepared"};
 const button:React.CSSProperties={padding:"9px 14px",border:"1px solid var(--color-border-strong)",borderRadius:10,background:"white",cursor:"pointer"};
 const queueFilters=["all","ready_for_review","awaiting_purchase","needs_attention","waiting_for_documents","preparing","unprepared","posting","posted","supporting_document"];

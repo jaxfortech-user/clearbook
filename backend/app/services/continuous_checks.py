@@ -327,13 +327,22 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
                 items = []
             if not items:
                 flag("Inventory","invalid_stock",ids,"Check stock line amounts and units.",voucher=v.id)
-            for item in items:
+            # A linked invoice keeps its warehouse on the receipt or delivery note.
+            note_places = defaultdict(set)
+            for note in [*(v.receipt_notes or []),*(v.delivery_notes or [])]:
+                for row in (note.get("allocations") or [] if isinstance(note,dict) else []):
+                    if isinstance(row,dict):
+                        note_places[str(row.get("stock_line_index"))].add(row.get("godown") or None)
+            for line_index,item in enumerate(items):
                 if not isinstance(item,dict) or not item.get("name") or not item.get("per"):
                     flag("Inventory","invalid_stock",ids,"Check the stock name and unit.",voucher=v.id)
                     continue
-                location = item.get("godown")
-                warehouse = mappings.get("godowns",{}).get(inventory_key(location or ""),location)
-                location_ok = (warehouses[inventory_key(warehouse)]==1 if location else len(warehouses)<=1)
+                places = {item["godown"]} if item.get("godown") else note_places[str(line_index)] or {None}
+                def known_place(place):
+                    target = mappings.get("godowns",{}).get(inventory_key(place or ""),place)
+                    return warehouses[inventory_key(target)]==1 if place else len(warehouses)<=1
+                location = next((p for p in sorted(places,key=str) if not known_place(p)),None)
+                location_ok = all(map(known_place,places))
                 target = aliases.get(inventory_key(item["name"]))
                 name = target.get("name") if isinstance(target,dict) else target
                 matches = stock[inventory_key(name or item["name"])]

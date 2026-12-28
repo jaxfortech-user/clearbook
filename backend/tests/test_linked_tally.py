@@ -417,6 +417,24 @@ class ExportSafetyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(LinkedPostingError,'absence cannot'):
                 await gateway.find('remote')
 
+    async def test_new_batch_waits_in_preparation_but_never_posts(self):
+        gateway=TallyGateway(SimpleNamespace(),'Test',date(2026,6,8),date(2026,6,8))
+        catalog=dict(tracking_enabled=True,company_guid='g',godowns=['Main'],unit_precision={},batches={},
+                     stock_items=[dict(name='Reel',unit='Pcs',batchwise=True)])
+        plan=[dict(number='DN-1',voucher_type='Delivery Note',details={'date':'2026-06-08'},
+                   items=[dict(name='Reel',per='Pcs',quantity='6',godown='Main',batch='C01')])]
+        gateway.stock_collection=AsyncMock(return_value={'Reel':ET.fromstring('<STOCKITEM><OPENINGBALANCE/></STOCKITEM>')})
+        gateway._vouchers=AsyncMock(return_value=[]); gateway.stock=AsyncMock(return_value={'Reel':'0'})
+        snapshot=[]
+        result=await gateway.readiness(plan,catalog,availability=True,stock_snapshot=snapshot)
+        self.assertEqual([i['code'] for i in result['issues']],['insufficient_stock'])
+        self.assertEqual((snapshot[0]['key'],snapshot[0]['available']),(['Reel','Main','C01','Pcs'],'0'))
+        with self.assertRaisesRegex(LinkedPostingError,'verified batch'):
+            await gateway.preflight(plan,catalog)
+        plan[0]['items'][0]['batch']=''
+        result=await gateway.readiness(plan,catalog,availability=True,stock_snapshot=[])
+        self.assertEqual([i['code'] for i in result['issues']],['batch_review'])
+
     async def test_empty_collection_ignores_company_voucher_counter(self):
         gateway=TallyGateway(SimpleNamespace(),'Test',date(1900,1,1),date(2100,12,31))
         raw='<ENVELOPE><BODY><DESC><CMPINFO><VOUCHER>0</VOUCHER></CMPINFO></DESC><DATA><COLLECTION ISCMPDEPTYPE="Yes" /></DATA></BODY></ENVELOPE>'

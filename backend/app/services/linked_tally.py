@@ -482,7 +482,11 @@ class TallyGateway:
                     item_batches = next((batches for item_name, batches in catalog.get("batches", {}).items()
                                          if inventory_key(item_name) == inventory_key(name)), [])
                     known = {inventory_key(batch) for batch in item_batches}
-                    if not item.get("batch") or (note["voucher_type"] != "Receipt Note" and inventory_key(item["batch"]) not in known):
+                    # A new batch first exists in Tally when its purchase posts. While a
+                    # sale is only being prepared, count it as zero stock so the sale waits
+                    # for that purchase. Posting passes no snapshot and stays strict.
+                    unknown = inventory_key(item.get("batch")) not in known
+                    if not item.get("batch") or (note["voucher_type"] != "Receipt Note" and unknown and stock_snapshot is None):
                         issue("batch_review", f"Choose a verified batch for {name}", note["number"], name)
         if availability and not issues and any(n["voucher_type"] == "Delivery Note" for n in plan):
             try:
