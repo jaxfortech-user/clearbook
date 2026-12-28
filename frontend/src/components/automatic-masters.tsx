@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { MasterImport } from "./master-import";
 import { CompanyPolicy } from "./company-policy";
+import { AutomationAuthorization } from "./automation-authorization";
 
 type Props = Pick<ComponentProps<typeof MasterImport>, "busy" | "request" | "perform" | "load">;
 type Proof = {file:string;field:string;value:unknown;text?:string;page?:number;confidence?:number};
@@ -40,9 +41,9 @@ type Item = Decision & { evidence?:Proof[];
   source: string; existing: boolean; selected?: boolean;
   match_candidates?: {name:string;unit:string;confidence:number;reasons:string[];compatible:boolean}[];
 };
-type Ledger = Decision & { evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
+type Ledger = Decision & { automation_eligible?:boolean; evidence?:Proof[]; name: string; group: string; selected: boolean; source: string; action: string; note: string; confidence: number };
 type Work = { id: string; state: string; message?: string; updated: string };
-type Status = { master_discovery?: Work; master_setup?: Work };
+type Status = { master_discovery?: Work; master_setup?: Work; autonomous_setup?:Work };
 type Preview = {
   readiness_impact?: {masters:number; documents:string[]; unresolved_required:string[]};
   impact?: {scope:string;files:string[]};
@@ -187,6 +188,7 @@ export function AutomaticMasters(props: Props) {
     <p>Compare Tally with extracted invoices, saved parties, bank statements and pending stock entries for this client. Generation makes no changes. New accounts start at zero.</p>
     {message && <p role="status">{message}</p>}
     {pollError && <p role="alert">{pollError}</p>}
+    {status.autonomous_setup && <p role="status">Automatic setup ? {status.autonomous_setup.state.replaceAll("_"," ")} ? {status.autonomous_setup.message}</p>}
     {discovery && !plan && <p>Document discovery · {discovery.state.replaceAll("_", " ")} · {discovery.message}</p>}
     {setup && <div role={setup.state === "needs_attention" ? "alert" : "status"}>
       <strong>Approved setup · {setup.state.replaceAll("_", " ")}</strong> {setup.message}
@@ -208,6 +210,8 @@ export function AutomaticMasters(props: Props) {
           </li>)}</ul></details>}
         {!plan.readiness.questions.length && <p>No required setup questions were identified in this proposal.</p>}
       </section>}
+      <AutomationAuthorization key={plan.client_id} client={plan.client_id} generation={plan.generation_key}
+        names={plan.ledgers.filter(l=>l.selected && l.automation_eligible).map(l=>l.name)}/>
       <CompanyPolicy key={plan.client_id} client={plan.client_id} onSaved={()=>{
         setPlan(undefined);setPreview(undefined);seen.current="";
         setMessage("Policy saved. Generate a fresh setup proposal before approval.");

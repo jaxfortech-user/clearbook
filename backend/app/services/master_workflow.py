@@ -51,7 +51,7 @@ def work_query(client, action):
 
 async def status(db, client):
     result = {}
-    for action in ("master_discovery", "master_setup"):
+    for action in ("master_discovery", "master_setup", "autonomous_setup"):
         job = (await db.execute(work_query(client, action))).scalar_one_or_none()
         if job:
             result[action] = dict(id=job.id, state=job.state, message=(job.result or {}).get("message"),
@@ -59,7 +59,7 @@ async def status(db, client):
     return result
 
 
-async def queue_batch(db, client, user, proposal, master_plan, saved, sources, chart_plan, csv, snapshot, approval):
+async def queue_batch(db, client, user, proposal, master_plan, saved, sources, chart_plan, csv, snapshot, approval, authority=None):
     if user.tenant_id != client.tenant_id:
         raise HTTPException(403, "Use a company administrator from this tenant for background setup.")
     active = (await db.execute(work_query(client, "master_setup").where(
@@ -80,6 +80,8 @@ async def queue_batch(db, client, user, proposal, master_plan, saved, sources, c
                    affected=affected_documents(proposal, master_plan, chart_plan),
                    source_versions=proposal["source_versions"],
                    generation_key=proposal["generation_key"], approval=approval, actor=user.id)
+    if authority:
+        payload["automation_authority"]=authority
     batch = TallySetupJob(id=str(uuid4()), tenant_id=client.tenant_id, client_id=client.id,
         company_guid=proposal["company_guid"], request_key=ledger_import.fingerprint(payload),
         payload=payload, state="pending", progress={})
@@ -139,6 +141,12 @@ async def process(db, work, user):
             client.tally_setup = build_setup(client, catalog)
             client.tally_last_sync = datetime.utcnow()
             await db.commit()
+        from app.services.autonomous_setup import valid_grant
+        grant=await valid_grant(db,client)
+        if grant:
+            await enqueue(db,tenant_id=client.tenant_id,client_id=client.id,actor_id=grant.actor_id,
+                action="autonomous_setup",target_id=client.id,request_key="autonomous:"+work.id)
+            await db.commit()
         counts = (len(plan["parties"]), len(plan["items"]), len(plan["warnings"]))
         return {"state": "done", "generation_key": plan["generation_key"],
                 "message": "%s parties · %s stock items · %s exceptions" % counts}
@@ -153,6 +161,9 @@ async def process(db, work, user):
         raise HTTPException(409, "Approval no longer matches this operation.")
     if batch.state == "verified":
         return {"state": "done", "message": "Masters verified. Voucher preparation queued."}
+    if payload.get("automation_authority"):
+        from app.services.autonomous_setup import assert_authority
+        await assert_authority(db,client,user,payload["automation_authority"])
     versions = payload["source_versions"]
     if versions:
         current = (await db.execute(select(Document.id, Document.updated_at).where(

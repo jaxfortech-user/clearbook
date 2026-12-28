@@ -89,6 +89,10 @@ async def generate_masters(client_id: str, db=Depends(get_db), user=Depends(get_
 
 @router.post("/{client_id}/tally-setup/generated-import")
 async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(get_db), user=Depends(get_current_user)):
+    return await generated_import_internal(client_id, body, db, user)
+
+
+async def generated_import_internal(client_id, body, db, user, authority=None):
     from app.services.master_import import plan_import, reserve_import
     from app.services.linked_tally import inventory_key
     if body.warehouses and not body.unified:
@@ -96,7 +100,21 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
     if not body.parties and not body.items and not (body.unified and (body.ledger_csv or body.warehouses)):
         raise HTTPException(422, "Select a party, stock item or ledger.")
     client = await scoped_client(client_id, db, user, lock=True)
+    if authority:
+        from app.services.autonomous_setup import assert_authority
+        await assert_authority(db,client,user,authority)
     result, catalog, nodes, local = await proposals(db, client, user, body.generation_key)
+    if authority:
+        from app.services.autonomous_setup import eligible, policy_for
+        from app.services.ledger_import import parse_chart
+        grant = await assert_authority(db,client,user,authority)
+        policy = await policy_for(db,client,grant.company_guid)
+        allowed = {(s["name"],s["group"]) for s in grant.specs}
+        current = {(r["name"],r["group"]) for r in result["ledgers"]
+                   if eligible(r,policy.policy) and r["action"]=="Create"}
+        requested = {(r["name"],r["group"]) for r in parse_chart(body.ledger_csv or "")}
+        if body.parties or body.items or body.warehouses or not requested or not requested <= allowed & current:
+            raise HTTPException(409,"The selection is outside the current automation authorization.")
     candidates = {p["data"]["name"]: p for p in result["parties"] if not p["conflict"]}
     sources = {}
     for party in body.parties:
@@ -171,7 +189,7 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
         if approval != body.review_key:
             raise HTTPException(409, "Selection changed. Review the complete setup again.")
         return await queue_batch(db, client, user, result, plan if body.parties or body.items or body.warehouses else None,
-                                 saved, sources, ledger_plan, body.ledger_csv, (nodes, local), approval)
+                                 saved, sources, ledger_plan, body.ledger_csv, (nodes, local), approval, authority=authority)
     if not body.review_key:
         return plan
     if body.review_key != plan["review_key"]:
@@ -536,3 +554,73 @@ async def approve_policy(client_id: str, body: PolicyApproval, db=Depends(get_db
                      {"t":client.tenant_id,"c":client.id})
     await db.commit()
     return {"revision":row.revision,"policy":policy}
+
+class AutomationApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    generation_key: str = Field(pattern="^[a-f0-9]{64}$")
+    names: list[str] = Field(min_length=1,max_length=100)
+    confirmed: bool = Field(strict=True)
+
+
+@router.post("/{client_id}/tally-setup/automation-authorization")
+async def authorize_automation(client_id: str, body: AutomationApproval, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.models.automation_grant import AutomationGrant
+    from app.services.autonomous_setup import policy_for, eligible, spec
+    from app.services.audit_service import log
+    from app.services.master_workflow import schedule_discovery
+    from datetime import datetime, timedelta
+    if user.role!="ca_admin" or not user.is_active or not user.tenant_id or not body.confirmed:
+        raise HTTPException(403,"A company administrator must explicitly authorize automatic ledger creation.")
+    client=await scoped_client(client_id,db,user,lock=True)
+    if client.tenant_id!=user.tenant_id or not client.is_active:
+        raise HTTPException(403,"Company unavailable.")
+    guid=(client.tally_setup or {}).get("company_guid")
+    policy=await policy_for(db,client,guid) if guid else None
+    if not policy:
+        raise HTTPException(409,"Approve the company accounting policy first.")
+    result,*_=await proposals(db,client,user,body.generation_key)
+    rows=[r for r in result["ledgers"] if r["name"] in set(body.names) and eligible(r,policy.policy)]
+    if len(set(body.names))!=len(body.names) or len(rows)!=len(body.names):
+        raise HTTPException(409,"Only eligible, evidence-backed ledger selections can be authorized.")
+    grant=(await db.execute(select(AutomationGrant).filter_by(tenant_id=client.tenant_id,
+        client_id=client.id,company_guid=guid).with_for_update())).scalar_one_or_none()
+    if not grant:
+        grant=AutomationGrant(tenant_id=client.tenant_id,client_id=client.id,company_guid=guid,revision=1)
+        db.add(grant)
+    else:
+        grant.revision+=1
+    grant.actor_id,grant.policy_revision=user.id,policy.revision
+    grant.specs,grant.active,grant.expires_at=[spec(r) for r in rows],True,datetime.utcnow()+timedelta(days=30)
+    await log(db,"client",client.id,"automation_authorized",tenant_id=client.tenant_id,client_id=client.id,
+              actor=user.email,details={"specs":grant.specs,"revision":grant.revision,"expires_at":grant.expires_at.isoformat()})
+    await schedule_discovery(db,client.id,client.tenant_id,user.id)
+    await db.commit()
+    return {"revision":grant.revision,"expires_at":grant.expires_at,"specs":grant.specs}
+
+
+@router.delete("/{client_id}/tally-setup/automation-authorization")
+async def revoke_automation(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.models.automation_grant import AutomationGrant
+    from app.services.audit_service import log
+    if user.role!="ca_admin" or not user.is_active or not user.tenant_id:
+        raise HTTPException(403,"A company administrator must revoke authorization.")
+    client=await scoped_client(client_id,db,user,lock=True)
+    if client.tenant_id!=user.tenant_id:
+        raise HTTPException(403,"Company unavailable.")
+    grant=(await db.execute(select(AutomationGrant).filter_by(tenant_id=client.tenant_id,client_id=client.id,
+        company_guid=(client.tally_setup or {}).get("company_guid")).with_for_update())).scalar_one_or_none()
+    if grant:
+        grant.active=False
+        grant.revision+=1
+        await log(db,"client",client.id,"automation_revoked",tenant_id=client.tenant_id,client_id=client.id,
+                  actor=user.email,details={"revision":grant.revision})
+    await db.commit()
+    return {"revoked":True}
+
+@router.get("/{client_id}/tally-setup/automation-authorization")
+async def automation_status(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.autonomous_setup import valid_grant
+    client=await scoped_client(client_id,db,user)
+    grant=await valid_grant(db,client)
+    return {"active":bool(grant),"revision":grant.revision if grant else None,
+            "expires_at":grant.expires_at if grant else None,"specs":grant.specs if grant else []}

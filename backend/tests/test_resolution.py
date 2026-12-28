@@ -135,7 +135,8 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
         work=SimpleNamespace(action="master_discovery",client_id="c",tenant_id="t")
         catalog=dict(company_guid="g",company="Local",synced_at="2026-06-01T00:00:00")
         plan=dict(parties=[],items=[],warnings=[],generation_key="key")
-        with patch.object(master_workflow,"generate",AsyncMock(return_value=(plan,catalog,{"cash":1},{}))):
+        with patch("app.services.autonomous_setup.valid_grant",AsyncMock(return_value=None)), \
+             patch.object(master_workflow,"generate",AsyncMock(return_value=(plan,catalog,{"cash":1},{}))):
             await master_workflow.process(db,work,None)
             self.assertEqual(client.tally_setup["catalog"]["ledger_names"],["cash"])
             await master_workflow.process(db,work,None)

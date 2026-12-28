@@ -948,5 +948,8 @@ async def generate(db, client, user, *, discovery=False):
     policy = (await db.execute(select(CompanyPolicy).where(CompanyPolicy.tenant_id == client.tenant_id,
         CompanyPolicy.client_id == client.id, CompanyPolicy.company_guid == guid))).scalar_one_or_none()
     proposal["policy"] = {"revision": policy.revision, "values": policy.policy} if policy else {"revision": 0, "values": {}}
+    from app.services.autonomous_setup import eligible
+    for row in proposal["ledgers"]:
+        row["automation_eligible"] = bool(policy and eligible(row,policy.policy))
     proposal["readiness"] = readiness(proposal, catalog)
     return {**proposal, "generation_key": chart.fingerprint(proposal)}, catalog, nodes, saved

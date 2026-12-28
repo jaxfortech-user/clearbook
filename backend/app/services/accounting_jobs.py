@@ -189,6 +189,9 @@ async def execute_job(job):
         if job.action=='inventory_transform':
             from app.services.inventory_transformations import process
             return await process(db,job,user)
+        if job.action == "autonomous_setup":
+            from app.services.autonomous_setup import run_automatic
+            return await run_automatic(db,job,user)
         if job.action in ('master_discovery', 'master_setup'):
             from app.services.master_workflow import process
             return await process(db, job, user)
