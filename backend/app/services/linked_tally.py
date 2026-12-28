@@ -391,7 +391,9 @@ class TallyGateway:
         # batches actually used by each invoice item, scoped to this company/item.
         batches = await self.batch_masters(stock_names) if stock_names else {}
         from app.services.autonomous_policy import discover_facts
-        return {"company_guid": guid, "company": self.company, "policy_facts": await discover_facts(self, company, self.client),
+        trace = {}
+        facts = await discover_facts(self, company, self.client, trace)
+        return {"company_guid": guid, "company": self.company, "policy_facts": facts, "policy_trace":trace,
                 "policy_tax_identity": tax_identity_key(getattr(self.client, "trn", None)),
                 "tracking_enabled": txt(company, "ISTRACKINGON").lower() == "yes",
                 "books_begin": txt(company, "BOOKSFROM"),
