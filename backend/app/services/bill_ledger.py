@@ -58,7 +58,12 @@ async def validate_settlement(db, client, voucher):
                 reserved[str(row.get('bill_ref') or '').strip().upper()] += Decimal(str(row.get('amount') or 0))
     for ref, value in allocations.items():
         target = bills.get((party, ref))
-        if not target or target['side'] != ('ar' if kind == 'receipt' else 'ap'):
+        if target and target['side'] != ('ar' if kind == 'receipt' else 'ap'):
+            # A refund returns a verified credit balance on the original invoice.
+            if value + reserved[ref] > -target['outstanding'] + Decimal('.005'):
+                raise HTTPException(422, 'The refund exceeds the verified credit balance on this invoice. Review its allocation.')
+            continue
+        if not target:
             raise HTTPException(422, 'A settlement needs a verified original invoice or opening bill for the same company and party.')
         if value <= 0 or value + reserved[ref] > target['outstanding'] + Decimal('.005'):
             raise HTTPException(422, 'The settlement exceeds the verified outstanding invoice amount. Review its allocation.')

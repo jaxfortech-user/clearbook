@@ -708,6 +708,20 @@ def _digits(value) -> str:
     return re.sub(r"\D", "", str(value or ""))
 
 
+SETTLEMENT_SIDES = ("our_receipt_voucher", "our_payment_voucher", "cash_payment_voucher")
+
+
+def settlement_party(doc, client_row):
+    """The external party of our receipt or payment, with the address printed beside it."""
+    field = "buyer_name" if doc.declared_side == "our_receipt_voucher" else "vendor_name"
+    name = _apply_declared_side(doc, client_row)[field]
+    raw = doc.extracted_data or {}
+    for side in ("vendor", "buyer"):
+        if str(raw.get(side + "_name") or "").strip() == name:
+            return name, raw.get(side + "_address")
+    return name, None
+
+
 def _apply_declared_side(doc, client_row) -> dict:
     """Return the extracted data with the side the user declared.
     For invoices/credit notes, the side and counterparty are verified from the PDF text layer
@@ -1402,6 +1416,11 @@ async def prepare_document_voucher(doc_id, db, user, *, decision=None):
         "bank_interest_received_voucher": "vendor_name",
     }.get(doc.declared_side)
     voucher_party = extracted.get(side_party_field) if side_party_field else (own_name or "")
+    party_address = extracted.get("buyer_address") if side_party_field == "buyer_name" else extracted.get("vendor_address")
+    if doc.declared_side in SETTLEMENT_SIDES:
+        # Our own vouchers print us as issuer, so extraction can put us in the party slot.
+        # Use the counterparty already resolved for the ledger lines.
+        voucher_party, party_address = settlement_party(doc, client_row)
     if accounting_context and accounting_context.get('counterparty'):
         voucher_party=accounting_context['counterparty']
     delivery_notes = _delivery_notes_from_extracted(extracted) if str(suggestion.get("voucher_type", "")).lower() != "purchase" else []
@@ -1437,7 +1456,7 @@ async def prepare_document_voucher(doc_id, db, user, *, decision=None):
         ledger_entries=suggestion.get("entries", []),
         stock_items=normalize_stock_items(suggestion.get("stock_items") or [], suggestion.get("voucher_type")),
         party_name=voucher_party or extracted.get("vendor_name") or extracted.get("buyer_name"),
-        party_address=extracted.get("buyer_address") if side_party_field == "buyer_name" else extracted.get("vendor_address"),
+        party_address=party_address,
         created_by=getattr(user, "email", None) or getattr(user, "username", None),
         bill_ref=(next((e.get("bill_ref") for e in suggestion.get("entries", []) if e.get("bill_ref")), None)
                   if suggestion.get("voucher_type") in ("Receipt", "Payment") else invoice_number) or None,

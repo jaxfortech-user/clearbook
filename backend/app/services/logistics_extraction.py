@@ -11,6 +11,7 @@ def printed_locations(source):
         r"^(?:Delivery|GRN|PO)\s+[^|\n]+(?:\|[^|\n]*)*\|[ \t]*([^|.\n]{1,64} (?:warehouse|godown|depot))\.?$",
         r"^Against purchase order [\w/-]+\. ([^.\n]{1,64} (?:warehouse|godown|depot))\. Goods received\b",
         r"^([^.\n]{1,64} (?:warehouse|godown|depot))\. Delivery for\b",
+        r"^([^|.\n]{1,64} (?:warehouse|godown|depot))[ \t]*\|[ \t]*Payment (?:due|terms)\b",
         r"^(?:Dispatched from|Deliver to|Received at) ([^.\n]{1,64} (?:warehouse|godown|depot))\.",
     )
     return {s.strip() for pattern in patterns for s in re.findall(pattern, source, re.I | re.M) if s.strip()}

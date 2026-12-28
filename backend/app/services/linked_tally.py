@@ -702,17 +702,31 @@ class TallyGateway:
             raise LinkedPostingError("Tally did not confirm exactly one created voucher; recovery must read its identity before another write")
 
 
-async def verify_direct_stock(client, voucher, details, catalog):
-    """Conservative single-location stock proof for ordinary direct sales.
+class InsufficientStock(LinkedPostingError):
+    pass
 
-    Multiple locations or batch tracking require the existing allocated movement
-    workflow. Rechecked under the posting company lock before a new write.
+
+async def verify_direct_stock(client, voucher, details, catalog):
+    """Prove stock for a sale without a delivery note.
+
+    With several locations or batches, every line needs an exact warehouse and
+    batch, proved from dated Tally movements. Rechecked under the posting
+    company lock before a new write.
     """
     if voucher.voucher_type != 'Sales' or not details.stock_items:
         return
     masters = {row['name']: row for row in catalog['stock_items']}
     if len(catalog.get('godowns') or []) != 1 or any(masters.get(row.name, {}).get('batchwise') for row in details.stock_items):
-        raise LinkedPostingError('Review warehouse or batch allocations before posting this stock invoice.')
+        if any(row.godown not in catalog.get('godowns', []) or row.name not in masters
+               or (masters[row.name].get('batchwise') and not row.batch) for row in details.stock_items):
+            raise LinkedPostingError('Review warehouse or batch allocations before posting this stock invoice.')
+        gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
+        issues = await gateway.availability_issues([dict(number=voucher.bill_ref or str(voucher.id),
+            voucher_type='Delivery Note', details=dict(date=voucher.voucher_date.isoformat()),
+            items=[row.model_dump(mode='json') for row in details.stock_items])])
+        if issues:
+            raise InsufficientStock('; '.join(row['message'] for row in issues))
+        return
     gateway = TallyGateway(client, client.tally_company, voucher.voucher_date, voucher.voucher_date)
     needed = {}
     rows = [row.model_dump(mode='json') for row in details.stock_items]
@@ -721,7 +735,7 @@ async def verify_direct_stock(client, voucher, details, catalog):
     balances = await gateway.stock(rows)
     for name, quantity in needed.items():
         if num(balances[name]) < quantity:
-            raise LinkedPostingError(f'Insufficient verified stock for {name}. Post the matching purchase first or review the quantity.')
+            raise InsufficientStock(f'Insufficient verified stock for {name}. Post the matching purchase first or review the quantity.')
 
 
 def inventory_key(value):

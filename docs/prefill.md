@@ -35,3 +35,5 @@ The policy section is now first and open until it is confirmed, and confirming i
 - A sale whose batch comes from a prepared purchase waits as *Awaiting purchase posting*. Tally has no such batch until the purchase posts. Posting still requires a verified batch.
 - A physical return waits for its original invoice to be posted and verified. It then rechecks automatically.
 - Linked invoices take their warehouse from the receipt or delivery note. An empty invoice line is not reported as unassigned.
+- A refund waits for its credit note, then settles the credit balance on the original invoice.
+- A sale without a delivery note uses the warehouse printed on the invoice. Dated Tally stock must prove every item, warehouse and batch before posting, and read-back checks them again.
