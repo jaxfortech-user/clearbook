@@ -9,7 +9,48 @@ from app.services.master_catalog import TTL, timestamp
 
 
 POLICY_COMPANY_FIELDS = ["Name", "GUID", "BaseCurrencyName", "IsTrackingOn",
+                         "BaseCurrencySymbol", "BaseCurrencyFormalName",
                          "VATRegistrationStatus", "VATRegistrationNumber", "VATStandardRate"]
+
+# Tally commonly exports the configured formal currency name rather than its
+# ISO code. Only map exact, unambiguous names. A custom or ambiguous name stays
+# unresolved and is shown for review.
+CURRENCY_NAMES = {
+    "united arab emirates dirham": "AED",
+    "united arab emirates dirhams": "AED",
+    "uae dirham": "AED",
+    "uae dirhams": "AED",
+    "emirati dirham": "AED",
+    "emirati dirhams": "AED",
+    "us dollar": "USD",
+    "us dollars": "USD",
+    "united states dollar": "USD",
+    "united states dollars": "USD",
+    "pound sterling": "GBP",
+    "british pound": "GBP",
+    "british pounds": "GBP",
+    "euro": "EUR",
+    "euros": "EUR",
+    "indian rupee": "INR",
+    "indian rupees": "INR",
+    "saudi riyal": "SAR",
+    "saudi riyals": "SAR",
+    "qatari riyal": "QAR",
+    "qatari riyals": "QAR",
+    "kuwaiti dinar": "KWD",
+    "kuwaiti dinars": "KWD",
+    "bahraini dinar": "BHD",
+    "bahraini dinars": "BHD",
+    "omani rial": "OMR",
+    "omani rials": "OMR",
+    "japanese yen": "JPY",
+    "canadian dollar": "CAD",
+    "canadian dollars": "CAD",
+    "australian dollar": "AUD",
+    "australian dollars": "AUD",
+    "swiss franc": "CHF",
+    "swiss francs": "CHF",
+}
 
 
 def tax_identity_key(trn):
@@ -32,9 +73,20 @@ def tally_facts(company, client_trn=None):
         values = [(n.text or "").strip() for n in company if n.tag.rsplit("}", 1)[-1].upper() == name]
         return values[0] if len(values) == 1 else ""
     facts = {}
-    currency = field("BASECURRENCYNAME")
-    if re.fullmatch(r"[A-Z]{3}", currency):
-        facts["currency"] = currency
+    names = [field(key) for key in ("BASECURRENCYNAME", "BASECURRENCYFORMALNAME")]
+    symbol = field("BASECURRENCYSYMBOL")
+    codes = {name.upper() for name in names if re.fullmatch(r"[A-Za-z]{3}", name)}
+    if re.fullmatch(r"[A-Za-z]{3}", symbol):
+        codes.add(symbol.upper())
+    mapped = {CURRENCY_NAMES.get(re.sub(r"\s+", " ", name.casefold()).strip())
+              for name in names if name}
+    mapped.discard(None)
+    # A name/code disagreement or multiple aliases resolving differently is
+    # evidence of customization. Preserve the source and request review.
+    if len(codes | mapped) == 1:
+        facts["currency"] = next(iter(codes | mapped))
+    elif len(codes | mapped) > 1:
+        facts["currency_evidence_conflict"] = True
     tracking = field("ISTRACKINGON").casefold()
     if tracking in ("yes", "no"):
         facts["inventory_tracking"] = tracking == "yes"
@@ -45,7 +97,7 @@ def tally_facts(company, client_trn=None):
     if (number and expected and number != expected
             or status == "not registered" and number):
         facts["tax_identity_mismatch"] = True
-    if status == "registered" and valid_tax_id(number) and number == expected:
+    if status == "registered" and valid_tax_id(number) and (not expected or number == expected):
         facts["tax_registered"] = True
     elif status == "not registered" and not number:
         # A missing number alone cannot establish non-registration.
@@ -75,6 +127,8 @@ def suggestions(client, now=None):
     if catalog.get("policy_tax_identity") != tax_identity_key(getattr(client, "trn", None)):
         facts = {k: v for k, v in facts.items() if k not in ("tax_registered", "vat_rate", "tax_identity_mismatch")}
     result = {}
+    if facts.get("currency_evidence_conflict") is True:
+        result["currency_evidence_conflict"] = True
     if isinstance(facts.get("currency"), str) and re.fullmatch(r"[A-Z]{3}", facts["currency"]):
         result["currency"] = facts["currency"]
     if type(facts.get("inventory_tracking")) is bool:
@@ -130,7 +184,8 @@ async def rate_evidence(db, client):
 
 def conflicts(policy, facts):
     return [key for key, value in facts.items()
-            if key == "tax_identity_mismatch" or policy.get(key) is not None and policy[key] != value]
+            if key in ("tax_identity_mismatch", "currency_evidence_conflict")
+            or policy.get(key) is not None and policy[key] != value]
 
 
 async def check_live_policy(client, policy):
