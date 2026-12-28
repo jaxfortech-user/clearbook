@@ -1,5 +1,5 @@
 """Schedule preparation only under a prior, still active company work request."""
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy import select, text
 from app.models.accounting_work import AccountingJob, AccountingReview
@@ -14,13 +14,41 @@ def refresh_due(client, now):
     setup = client.tally_setup or {}
     if not client.tally_company or not setup.get("company_guid") or setup.get("company") != client.tally_company:
         return False
-    try:
-        checked = datetime.fromisoformat(setup["checked_at"])
-        if not checked.tzinfo:
-            checked = checked.replace(tzinfo=timezone.utc)
-        return checked <= now - timedelta(hours=6) or checked > now + timedelta(minutes=5)
-    except (TypeError, KeyError, ValueError):
-        return True
+    from app.services.master_catalog import health
+    return not health(client,now)["complete"]
+
+
+def waiting(code):
+    return {"state":"retry", "wait_reason":code, "message":{
+        "validation":"Waiting for current evidence.",
+        "connection":"Waiting for Tally and the selected company to reconnect."
+    }[code]}
+
+
+async def reconnected(factory, tenant_id, connector_id):
+    """Persist the request with the validation marker, without Tally I/O on the socket."""
+    from app.core.tally_tunnel import tunnel_manager
+    from sqlalchemy import update
+    async with factory() as db, db.begin():
+        await db.execute(text("SET LOCAL lock_timeout='2s'"))
+        clients = (await db.scalars(select(Client).filter_by(tenant_id=tenant_id,
+            connector_id=connector_id,is_active=True).order_by(Client.id).with_for_update())).all()
+        for client in clients:
+            setup = client.tally_setup or {}
+            if (not client.tally_company or not setup.get("company_guid")
+                    or setup.get("company")!=client.tally_company
+                    or tunnel_manager.company_open(connector_id,client.tally_company) is False):
+                continue
+            await db.execute(update(AccountingJob).where(AccountingJob.tenant_id==tenant_id,
+                AccountingJob.client_id==client.id,AccountingJob.state=="retry",
+                AccountingJob.action.in_(["decision_prepare","catalog_read","master_discovery","prepare"]),
+                AccountingJob.result["wait_reason"].as_string()=="connection"
+                ).values(available_at=datetime.utcnow()))
+            if not setup.get("refresh_requested"):
+                client.tally_setup = {**setup, "refresh_requested":datetime.now(timezone.utc).isoformat()}
+                from app.services.audit_service import log
+                await log(db,"client",client.id,"catalog_reconnect_requested",
+                          tenant_id=tenant_id,client_id=client.id)
 
 
 async def schedule(db, client, docs, reviews, vouchers, result):
@@ -37,7 +65,7 @@ async def schedule(db, client, docs, reviews, vouchers, result):
                   d.status in {"extracted","needs_review","voucher_created"} and not d.corrections
                   and not d.accounting_review and not nodes[d.id]["holds"] and
                   nodes[d.id]["version"] != old.get(d.id,{}).get("version")}
-    needs_refresh = refresh_due(client,now) and bool(docs)
+    needs_refresh = refresh_due(client,now)
     if not candidates and not needs_refresh:
         return
     # Never invent a service identity. Only reuse authorized extraction/preparation work.
@@ -49,17 +77,43 @@ async def schedule(db, client, docs, reviews, vouchers, result):
         .distinct(AccountingJob.target_id).order_by(AccountingJob.target_id,AccountingJob.created_at.desc(),
                                                    AccountingJob.id.desc()))).all()
     actors = dict(actor_rows)
-    if needs_refresh and actors:
-        await enqueue(db,tenant_id=client.tenant_id, client_id=client.id,actor_id=next(iter(actors.values())),
+    if needs_refresh:
+        # An authorized company discovery can outlive the original upload jobs.
+        actor = next(iter(actors.values()),None)
+        if not actor:
+            actor = await db.scalar(select(AccountingJob.actor_id).join(User,User.id==AccountingJob.actor_id)
+                .where(User.tenant_id==client.tenant_id,User.is_active.is_(True),
+                       User.role.in_(["ca_admin","ca_staff"]),AccountingJob.tenant_id==client.tenant_id,
+                       AccountingJob.client_id==client.id,AccountingJob.action.in_(["master_discovery","master_setup"]),
+                       AccountingJob.state=="done").order_by(AccountingJob.created_at.desc()).limit(1))
+        pending = await db.scalar(select(AccountingJob.id).filter_by(tenant_id=client.tenant_id,
+            client_id=client.id,action="catalog_read").where(AccountingJob.state.in_(["queued","running","retry"])).limit(1))
+    if needs_refresh and actor and not pending:
+        await enqueue(db,tenant_id=client.tenant_id, client_id=client.id,actor_id=actor,
                       action="catalog_read",target_id=client.id,
                       request_key="catalog:"+digest([client.id,client.tally_company,
-                          client.tally_setup["company_guid"],int(now.timestamp())//21600]))
+                          client.tally_setup["company_guid"],client.connector_id,
+                          client.tally_setup.get("refresh_requested"),int(now.timestamp())//1800]))
+    if needs_refresh:
+        result["master_health"]["eligible"] = bool(actor)
     if not candidates:
         return
     excluded = set((await db.scalars(select(Voucher.document_id).where(
         Voucher.tenant_id==client.tenant_id,Voucher.client_id==client.id,
         Voucher.status!="draft"))).all())
-    for key in sorted((candidates & actors.keys()) - excluded):
+    # Retire queued versions that cannot be executed. Running jobs recheck
+    # their decision under document locks and retain their original lease.
+    targets = (candidates & actors.keys()) - excluded
+    if not targets:
+        return
+    queued = (await db.scalars(select(AccountingJob).filter_by(tenant_id=client.tenant_id,
+        client_id=client.id,action="decision_prepare").where(AccountingJob.target_id.in_(targets),
+        AccountingJob.state.in_(["queued","retry"])).with_for_update())).all()
+    for prior in queued:
+        prior.state = "done"
+        prior.result = {"message":"Replaced by updated evidence.","superseded":True}
+        prior.updated_at = datetime.utcnow()
+    for key in sorted(targets):
         await enqueue(db,tenant_id=client.tenant_id,client_id=client.id,actor_id=actors[key],
                       action="decision_prepare",target_id=key,
                       request_key="decision:"+nodes[key]["version"]+":"+result["generation"])
@@ -76,6 +130,14 @@ async def current(db, job):
     return row.node
 
 
+def connected(client):
+    from app.core.tally_tunnel import tunnel_manager
+    pc = client.connector_id
+    return (not pc or getattr(client,"tally_direct_mode",False) or
+            (tunnel_manager.is_connected(pc) and tunnel_manager.tally_alive(pc)
+             and tunnel_manager.company_open(pc,client.tally_company) is not False))
+
+
 async def execute(db,job,user):
     if user.role not in ("ca_admin","ca_staff") or user.tenant_id!=job.tenant_id or not user.is_active:
         raise HTTPException(403,"Company preparation permission required.")
@@ -87,6 +149,8 @@ async def execute(db,job,user):
         from app.services.linked_tally import LinkedPostingError
         if not refresh_due(client,datetime.now(timezone.utc)):
             return {"state":"done"}
+        if not connected(client):
+            return waiting("connection")
         try:
             catalog=await refresh_company(db,client,automatic=True)
         except LinkedPostingError as exc:
@@ -97,11 +161,15 @@ async def execute(db,job,user):
             raise
         if catalog.get("ledger_names_unavailable"):
             raise HTTPException(503,"Ledger list temporarily unavailable.")
-        return {"state":"done","checked_at":catalog["synced_at"]}
+        return {"state":"done","checked_at":catalog["synced_at"],
+                "ledgers":len(catalog["ledger_names"]), "stock_items":len(catalog["stock_items"])}
     tenant_id, client_id, target_id = job.tenant_id, job.client_id, job.target_id
     node=await current(db,job)
     if not node:
-        raise HTTPException(503,"Waiting for a fresh decision.")
+        if await db.scalar(text("SELECT 1 FROM validation_changes WHERE tenant_id=:t AND client_id=:c LIMIT 1"),
+                           dict(t=tenant_id,c=client_id)):
+            return waiting("validation")
+        return {"state":"done","message":"Decision no longer active."}
     if node["holds"] or not job.request_key.startswith("decision:"+node["version"]+":"):
         return {"state":"done","message":"Decision superseded or blocked."}
     dependencies={target_id,*(e[1] for e in node["edges"] if e[0]!="bank_transaction")}
@@ -110,7 +178,7 @@ async def execute(db,job,user):
         .with_for_update())).all()
     doc=next((d for d in locked if d.id==target_id),None)
     if len(locked)!=len(dependencies) or await current(db,job)!=node:
-        raise HTTPException(503,"Dependencies changed during preparation. Waiting for fresh evidence.")
+        return waiting("validation")
     if (not doc or doc.corrections or doc.accounting_review or source_version(doc)!=node["source"]
             or doc.status not in ("needs_review","extracted","voucher_created")):
         return {"state":"done","message":"Source superseded."}
@@ -131,6 +199,8 @@ async def execute(db,job,user):
     from app.services.accounting_jobs import recover_pending_source
     try:
         if existing:
+            if not connected(client):
+                return waiting("connection")
             await _prepare_review(db,doc,existing[0],client,user)
         else:
             await recover_pending_source(db,doc,user)

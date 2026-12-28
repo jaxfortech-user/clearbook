@@ -136,6 +136,21 @@ class MasterDecisionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(row["selected"])
             self.assertIn(doc.file_name,row["sources"])
 
+    async def test_custom_mapped_ledger_needs_unique_live_match(self):
+        group = "Sales Accounts"
+        node = ET.fromstring('<LEDGER NAME="Regional reversals"><PARENT>Sales Accounts</PARENT></LEDGER>')
+        live = {"regional reversals":node}
+        local = {"regional reversals":NS(name="Sales Return", tally_name="Regional reversals", group=group)}
+        with patch.object(chart,"local",AsyncMock(return_value=local)), patch.object(chart,"live",AsyncMock(return_value=live)):
+            def draft():
+                return dict(voucher_type="Credit Note",entries=[dict(ledger_name="Sales Return",is_debit=True)])
+            result = draft()
+            await reuse_standard_account(None,self.client,result,{})
+            self.assertEqual(result["entries"][0]["ledger_name"], "Regional reversals")
+            live["sales return"] = node
+            with self.assertRaises(HTTPException):
+                await reuse_standard_account(None,self.client,draft(),{})
+
     async def test_equivalent_live_ledger_and_stock_move_together(self):
         group = "Sales Accounts"
         node = ET.fromstring('<LEDGER NAME="Sales Returns"><PARENT>Sales Accounts</PARENT></LEDGER>')

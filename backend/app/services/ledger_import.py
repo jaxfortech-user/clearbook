@@ -133,6 +133,10 @@ def compare(row, nodes, saved):
     if record and not migration and (record.tally_name != name or record.group != group):
         return "Conflict", f"Ledger Master has {record.tally_name} under {record.group}"
     if node is None:
+        aliases = [r for r in saved.values() if inventory_key(getattr(r,"name",""))==key
+                   and inventory_key(r.tally_name)!=key]
+        if aliases:
+            return "Conflict", "Check the existing company ledger mapping before creating another account."
         if group in PARTIES:
             return "Conflict", "Complete the separate party import first"
         if group == "Cash-in-Hand" and not named_cash(name):

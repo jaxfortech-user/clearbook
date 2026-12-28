@@ -143,8 +143,9 @@ async def connect_pc_company(pc, body, db, user):
     catalog = await TallyGateway(root, name, date.today(), date.today()).inventory_masters()
     if previous_guid and previous_guid != catalog['company_guid']:
         raise HTTPException(409, 'The Tally company identity has changed. Review the existing connection before continuing.')
-    root.tally_setup = {**(root.tally_setup or {}), 'company_guid': catalog['company_guid'], 'company': catalog['company'],
-        'catalog': catalog, 'checked_at': catalog['synced_at'], 'status': 'inventory_discovered'}
+    from app.services.master_catalog import read_chart, build_setup
+    await read_chart(root, catalog, optional=True)
+    root.tally_setup = build_setup(root, catalog)
     root.tally_last_sync = datetime.utcnow()
     await log(db, 'client', root.id, 'tally_pc_paired', client_id=root.id, tenant_id=root.tenant_id,
         actor=user.email, details={'connector_id': pc, 'company_guid': catalog['company_guid']})

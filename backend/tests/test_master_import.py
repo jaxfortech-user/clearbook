@@ -27,9 +27,9 @@ class MasterImportTests(unittest.IsolatedAsyncioTestCase):
         self.items = [r.model_dump() for r in self.body.items]
         self.catalog = dict(company_guid="g", company="Test", stock_items=[], stock_groups=["Primary"],
                             units=[], unit_precision={}, synced_at="2026-11-01")
-        self.client = NS(id="c", tenant_id="t", tally_company="Test", tally_setup={"company_guid": "g"})
+        self.client = NS(id="c", tenant_id="t", connector_id="pc", is_active=True, tally_company="Test", tally_setup={"company_guid": "g"})
         self.user = NS(role="ca_admin", email="admin@example.org")
-        self.db = NS(execute=AsyncMock(), commit=AsyncMock())
+        self.db = NS(execute=AsyncMock(), commit=AsyncMock(), refresh=AsyncMock())
         self.job = NS(id="j", company_guid="g", state="pending", progress={}, updated_at=datetime.now(),
                       payload=dict(kind="master_import", company="Test", groups=["Stationery"], units=["Box"],
                                    existing_items=[], existing_parties=[], items=self.items,

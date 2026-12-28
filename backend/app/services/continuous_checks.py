@@ -270,10 +270,24 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     catalog = setup.get("catalog") or {}
     bound = bool(client.tally_company and setup.get("company_guid") and catalog.get("company_guid")==setup["company_guid"]
                  and catalog.get("company")==client.tally_company)
-    review_actions(reviews,docs,active,flag,checks,catalog if bound else {})
+    from app.services.master_catalog import health
+    coverage = health(client)
+    # A partial catalog can still prove an independent section. Never use a stale
+    # chart to dismiss a live error or to recommend a duplicate account.
+    ledger_ok = bound and "ledger_names" in coverage["fresh"] and not setup.get("refresh_requested")
+    if not coverage["bound"] and (getattr(client,"connector_id",None) or "connector_id" in catalog):
+        catalog = {}
+        bound = False
+    if not ledger_ok:
+        catalog = {k:v for k,v in catalog.items() if k not in {"ledger_names","ledger_groups"}}
+    review_actions(reviews,docs,active,flag,checks,
+                   catalog if ledger_ok else {"_ledger_state":"unavailable"})
+    if bound and not ledger_ok and not any(f["code"]=="ledger_unavailable" for f in findings.values()):
+        flag("Masters","ledger_unavailable",[],
+             "Verify the current Tally ledger list before deciding which accounts need creation.",["ledger_name"])
     from app.services.decision_engine import asset_reviews
     asset_reviews(eligible,ledgers,catalog if bound else {},active,flag,checks)
-    if active and not bound:
+    if active and not bound and not any(f["code"]=="ledger_unavailable" for f in findings.values()):
         flag("Masters","catalog_unavailable",[],"Refresh the connected company's Tally masters. Master coverage is incomplete.")
     stock = defaultdict(list)
     if bound:
@@ -291,7 +305,10 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     verified = set()
     for v in active.values():
         ids = [v.document_id]
-        if bound and v.stock_items:
+        inventory_ready = not getattr(client,"connector_id",None) or {"units","stock_items","godowns","stock_groups"}.issubset(coverage["fresh"])
+        if bound and v.stock_items and not inventory_ready:
+            flag("Masters","inventory_unavailable",ids,"Verify the inventory lists before matching items, units and warehouses.",voucher=v.id)
+        if bound and v.stock_items and inventory_ready:
             try:
                 items = normalize_stock_items(v.stock_items,v.voucher_type)
             except (TypeError,KeyError,ValueError,ArithmeticError):
@@ -407,11 +424,13 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
         else:
             checks["bank_matches"] += 1
     nodes = graph(client,docs.values(),active,batch,findings.values(),supported,states,catalog if bound else {})
+    from app.services.decision_engine import readiness
+    readiness(nodes, findings.values(), active, reviews, coverage, checks, verified)
     checks["verified_dependencies"] = sum(1 for node in nodes.values() for edge in node["edges"]
                                            if edge[3]=="out" and edge[2]=="source_verified")
     checks["bank_unmatched"] = len(transactions)-checks["bank_matches"]
     checks["bank_transactions"] = len(transactions)
     results = group_actions(consolidate(explain(findings.values(),nodes,docs,catalog if bound else {})))
     return dict(documents=len(docs),vouchers=len(active),checks=dict(checks),findings=results,
-                decision_graph=nodes,
+                decision_graph=nodes,master_health=coverage,
                 counts=dict(Counter(x["severity"] for x in results)),catalog_checked=setup.get("checked_at") if bound else None)

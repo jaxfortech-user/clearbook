@@ -81,9 +81,9 @@ async def create_workspace(client_id: str, body: WorkspaceCreate, db=Depends(get
     await db.flush()
     # Read the named company on the selected PC before saving its identity.
     catalog = await TallyGateway(workspace, workspace.tally_company, date.today(), date.today()).inventory_masters()
-    workspace.tally_setup = {'company_guid': catalog['company_guid'], 'company': catalog['company'],
-                             'catalog': catalog, 'checked_at': catalog['synced_at'],
-                             'status': 'inventory_discovered'}
+    from app.services.master_catalog import read_chart, build_setup
+    await read_chart(workspace, catalog, optional=True)
+    workspace.tally_setup = build_setup(workspace, catalog)
     workspace.tally_last_sync = datetime.utcnow()
     sync = await sync_sources(db, root, workspace)
     await log(db, 'client', workspace.id, 'tally_workspace_created', client_id=root.id,

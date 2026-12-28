@@ -140,7 +140,7 @@ class Catalog(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(refresh_due(client,now))
         db=NS(commit=AsyncMock(),refresh=AsyncMock())
         gateway=NS(inventory_masters=AsyncMock(return_value=dict(company_guid="g",company="Shop",
-            stock_items=[],synced_at=now.isoformat())),object=AsyncMock(return_value=fromstring(
+            stock_items=[],units=[],unit_precision={},stock_groups=["Primary"],godowns=[],synced_at=now.isoformat())),object=AsyncMock(return_value=fromstring(
             '<COMPANY NAME="Shop"><GUID>g</GUID></COMPANY>')))
         ledger=fromstring('<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT></LEDGER>')
         with patch("app.services.company_setup.TallyGateway",return_value=gateway), \

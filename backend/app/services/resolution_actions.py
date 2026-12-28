@@ -103,12 +103,20 @@ def review_actions(reviews,docs,active,flag,checks,catalog):
             area="Masters" if issue["category"]=="tally_setup" else "Accounting"
             if code=="ledger_missing" and issue.get("subject"):
                 name=str(issue["subject"])
-                fresh=names and later(catalog.get("synced_at"),r.updated_at)
+                if catalog.get("_ledger_state") == "unavailable":
+                    blockers[r.document_id]="Masters"
+                    flag("Masters","ledger_unavailable",[r.document_id],
+                         "Verify the current Tally ledger list before deciding which accounts need creation.",["ledger_name"])
+                    continue
+                fresh=names and later(catalog.get("section_times",{}).get("ledger_names",catalog.get("synced_at")),r.updated_at)
                 if fresh and names[" ".join(name.casefold().split())]==1:
                     checks["ledger_rechecked"]+=1
                     continue
-                message=(f"Review the mapping for {name} in Tally Setup." if fresh else
-                         f"Refresh Tally masters to check whether {name} exists before creating it.")
+                if names[" ".join(name.casefold().split())]:
+                    code="ledger_mapping"
+                    message=f"Check the live ledger and company mapping for {name}. The saved list conflicts with this review."
+                else:
+                    message=f"Review the mapping for {name} in Tally Setup."
                 area="Masters"
             if message.startswith(("Choose a verified Tally godown","Match or create ")):
                 area="Masters"
@@ -145,7 +153,7 @@ def review_actions(reviews,docs,active,flag,checks,catalog):
 def consolidate(rows):
     actions={}
     for item in rows:
-        group=item["area"] in {"Masters","Workflow"} or item["code"]=="bank_movement" and item["severity"]=="info"
+        group=item["code"]=="inventory_decision_review" or item["area"] in {"Masters","Workflow"} or item["code"]=="bank_movement" and item["severity"]=="info"
         key=(item["code"],item["severity"],item["message"].casefold(),tuple(item["fields"])) if group else len(actions)
         if key not in actions:
             actions[key]={**item,"occurrences":1,"vouchers":[item["voucher"]] if item["voucher"] else []}

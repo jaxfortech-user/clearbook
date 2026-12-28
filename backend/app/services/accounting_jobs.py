@@ -102,10 +102,17 @@ async def finish(job,state,result,delay=0):
                 Document.tenant_id == owned.tenant_id))).scalar_one_or_none()
             if source and source.status in ("uploaded", "processing"):
                 source.status = "failed"
-        if result.get('contention'): owned.attempts=max(0,owned.attempts-1)
+        if result.get('contention') or result.get('wait_reason'): owned.attempts=max(0,owned.attempts-1)
         if owned.action in ('prepare','master_discovery') and owned.rerun_requested:
             state='queued'; delay=0
             owned.attempts=0
+        if owned.action=="catalog_read" and state in ("done","needs_attention"):
+            from app.services.audit_service import log
+            await log(db,"client",owned.client_id,"catalog_refresh_"+state,tenant_id=owned.tenant_id,
+                      client_id=owned.client_id,actor=owned.actor_id,
+                      details={"job":owned.id,"attempts":owned.attempts,
+                               "verified_at":result.get("checked_at"),"ledgers":result.get("ledgers"),
+                               "stock_items":result.get("stock_items")})
         owned.state=state; owned.result=result; owned.lease_token=None; owned.lease_until=None
         owned.rerun_requested=False; owned.available_at=datetime.utcnow()+timedelta(seconds=delay)
         owned.updated_at=datetime.utcnow()
@@ -360,13 +367,20 @@ async def work_once():
             await heartbeat
             raise RuntimeError('Accounting job lease ownership was lost')
         result=await operation
-        await finish(job,result.get('state','done'),result,60 if result.get('state')=='retry' else 0)
+        delay = {"validation":10, "connection":120}.get(result.get("wait_reason"),60)
+        await finish(job,result.get('state','done'),result,delay if result.get('state')=='retry' else 0)
     except asyncio.CancelledError:
         # Leave the lease in place. Restart recovery claims it after expiry.
         raise
     except Exception as exc:
         operation.cancel()
         await asyncio.gather(operation,return_exceptions=True)
+        if (job.action in ("prepare","catalog_read","decision_prepare","master_discovery")
+                and (isinstance(exc,ConnectionError) or isinstance(exc,TimeoutError)
+                     and exc.__cause__ is None and str(exc))):
+            from app.services.decision_jobs import waiting
+            await finish(job,"retry",waiting("connection"),120)
+            return True
         logger.exception('Accounting job failed id=%s action=%s',job.id,job.action)
         transient=isinstance(exc,(ConnectionError,TimeoutError)) or isinstance(exc,HTTPException) and exc.status_code in (503,504)
         state='retry' if transient and (job.action=='post' or job.attempts<5) else 'needs_attention'

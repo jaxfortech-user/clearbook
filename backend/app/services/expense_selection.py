@@ -75,11 +75,12 @@ async def reuse_standard_account(db, client, suggestion, data):
         return
     alias = equivalent_account(default)
     saved = await ledger_import.local(db, client, lock=False)
-    options = [k for k in saved if equivalent_account(k) == alias]
+    explicit = {k for k,r in saved.items() if inventory_key(getattr(r,"name",""))==inventory_key(default)}
+    options = [k for k in saved if equivalent_account(k) == alias or k in explicit]
     if not options or options == [inventory_key(default)]:
         return
     live = await ledger_import.live(client, guid)
-    matches = [k for k in live if equivalent_account(k) == alias]
+    matches = [k for k in live if equivalent_account(k) == alias or k in explicit]
     if len(options) != 1 or options != matches:
         raise HTTPException(409, f"Review equivalent ledgers for {default} in company setup.")
     node = live[matches[0]]

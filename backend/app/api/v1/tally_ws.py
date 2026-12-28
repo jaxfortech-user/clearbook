@@ -109,6 +109,12 @@ async def tally_connector_ws(websocket: WebSocket, token: str = Query(...)):
                     last_status = status
                     if status == "connected":
                         schedule_queue_retry(connector_id)  # Tally just came back
+                        from app.services.decision_jobs import reconnected
+                        try:
+                            await reconnected(AsyncSessionLocal,tenant_id,connector_id)
+                        except Exception:
+                            logger.exception("Master reconnect scheduling deferred")
+                            last_status = "checking"
                 else:
                     async with AsyncSessionLocal() as db:
                         await db.execute(

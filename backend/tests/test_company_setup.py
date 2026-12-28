@@ -35,7 +35,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ready"])
 
     async def test_company_guid_change_does_not_replace_binding(self):
-        client=SimpleNamespace(tally_company="Company",tally_setup={"company_guid":"original"})
+        client=SimpleNamespace(tenant_id="t",id="c",connector_id="pc",tally_company="Company",tally_setup={"company_guid":"original"})
         db=SimpleNamespace(commit=AsyncMock())
         with patch.object(TallyGateway,"inventory_masters",AsyncMock(return_value=catalog())):
             with self.assertRaises(HTTPException) as error: await refresh_company(db,client)

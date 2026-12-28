@@ -164,7 +164,8 @@ def graph(client, documents, active, batch, findings, supported, states, catalog
             edges[src].append([kind, dst, state, direction, locator, evidence[dst]])
     context = digest([client.tenant_id, client.id, client.trn, client.tally_company,
                       getattr(client, "tally_inventory_mappings", {}),
-                      {k: v for k, v in catalog.items() if k not in {"synced_at","checked_at"}}])
+                      getattr(client,"connector_id",None),
+                      {k: v for k, v in catalog.items() if k not in {"synced_at","checked_at","section_times","last_verified"}}])
     # A refund depends on both the credit and the invoice behind that credit.
     # Do not transitively connect all payments through a shared bank statement.
     downstream = {k:digest(sorted(e for e in edges[k] if e[3]=="out" and e[0]!="bank_transaction"))
@@ -244,3 +245,45 @@ def group_actions(items):
         else:
             result.append(row)
     return result
+
+
+def readiness(nodes, findings, active, reviews, coverage, checks, verified):
+    """A master blocker prevents readiness, never the local work needed to resolve it."""
+    issues = defaultdict(set)
+    masters = defaultdict(set)
+    for f in findings:
+        if f["severity"]=="info":
+            continue
+        target = masters if f["area"] in ("Masters","Inventory") or f["code"]=="inventory_decision_review" else issues
+        for d in f["documents"]:
+            target[d["id"]].add(f["code"])
+    workflow = {r.document_id:r.state for r in reviews}
+    vouchers = defaultdict(list)
+    for v in active.values():
+        vouchers[v.document_id].append(v)
+    for key,node in nodes.items():
+        rows = vouchers[key]
+        v = rows[0] if len(rows)==1 else None
+        if v:
+            if "ledger_names" not in coverage["fresh"]:
+                masters[key].add("ledger_unavailable")
+            if v.stock_items and not {"stock_items","godowns","units","stock_groups"}.issubset(coverage["fresh"]):
+                masters[key].add("inventory_unavailable")
+        if v and v.id in verified:
+            stage = "posting_verified"
+        elif node["holds"]:
+            stage = "source_review"
+        elif workflow.get(key)=="supporting_document" and not rows:
+            stage = "supporting"
+        elif masters[key]:
+            stage = "master_review"
+        elif issues[key] or len(rows)>1:
+            stage = "accounting_review"
+        elif not v:
+            stage = "awaiting_draft"
+        elif v.status=="draft" and workflow.get(key)=="ready_for_review" and coverage["complete"]:
+            stage = "ready_for_review"
+        else:
+            stage = "voucher_"+v.status
+        node.update(master_holds=sorted(masters[key]), accounting_holds=sorted(issues[key]), readiness=stage)
+        checks["stage_"+stage]+=1

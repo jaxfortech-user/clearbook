@@ -146,6 +146,56 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as db:
             return await worker.dashboard("c",Response(),0,db,SimpleNamespace(tenant_id=tid,role="ca_staff"))
 
+    async def test_reconnect_requeues_once_for_authorized_open_company(self):
+        from app.models.user import User
+        from app.models.accounting_work import AccountingJob
+        from app.services.decision_jobs import execute,reconnected
+        from app.services import accounting_jobs
+        from app.services.master_catalog import build_setup,attach_chart
+        from app.core.tally_tunnel import tunnel_manager
+        from sqlalchemy import select
+        from xml.etree.ElementTree import fromstring
+        async with self.factory.begin() as db:
+            client=await db.get(Client,"c")
+            client.connector_id="pc"
+            cat=dict(company="Example",company_guid="guid",synced_at=datetime.utcnow().isoformat(),
+                     stock_items=[],stock_groups=["Primary"],units=[],unit_precision={},godowns=[])
+            attach_chart(cat,{"cash":fromstring('<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT></LEDGER>')})
+            client.tally_setup=build_setup(client,cat)
+            db.add(User(id="staff",tenant_id="t",role="ca_staff",email="staff@example.invalid",hashed_password="unused"))
+            db.add(AccountingJob(tenant_id="t",client_id="c",actor_id="staff",target_id="one",
+                request_key="past",action="prepare",state="done"))
+        await worker.process_one(self.factory)
+        self.assertTrue((await self.read())["master_health"]["complete"])
+        with patch.object(tunnel_manager,"company_open",return_value=False):
+            await reconnected(self.factory,"t","pc")
+        with patch.object(tunnel_manager,"company_open",return_value=True):
+            await reconnected(self.factory,"another","pc")
+            self.assertFalse(await worker.process_one(self.factory))
+            await reconnected(self.factory,"t","pc")
+            await reconnected(self.factory,"t","pc")
+            await worker.process_one(self.factory)
+            await reconnected(self.factory,"t","pc")
+        async with self.factory.begin() as db:
+            job=(await db.scalars(select(AccountingJob).filter_by(action="catalog_read"))).one()
+            result=await execute(db,job,await db.get(User,"staff"))
+            self.assertEqual(result["wait_reason"],"connection")
+            job.state="running"
+            job.lease_token="lease"
+            job.attempts=1
+        with patch.object(accounting_jobs,"AsyncSessionLocal",self.factory):
+            await accounting_jobs.finish(job,"retry",result,120)
+        with patch.object(tunnel_manager,"company_open",return_value=True):
+            await reconnected(self.factory,"t","pc")
+        async with self.factory.begin() as db:
+            current=await db.get(AccountingJob,job.id)
+            self.assertEqual(current.attempts,0)
+            self.assertLessEqual(current.available_at,datetime.utcnow())
+        await worker.due_checks(self.factory)
+        report=await self.read()
+        self.assertEqual(report["connection"]["refresh"]["wait"],"connection")
+        self.assertFalse(report["master_health"]["complete"])
+
     async def test_decision_history_retry_and_company_isolation(self):
         from app.models.user import User
         from app.models.accounting_work import AccountingJob
@@ -168,6 +218,8 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException):
                 await execute(db,job,SimpleNamespace(role="ca_staff",tenant_id="other",is_active=True))
             await db.execute(text("insert into validation_changes(tenant_id,client_id) values ('t','c')"))
+            wait=await execute(db,job,await db.get(User,"staff"))
+            self.assertEqual(wait["wait_reason"],"validation")
         await worker.process_one(self.factory)
         async with self.factory.begin() as db:
             self.assertEqual(await db.scalar(text("select count(*) from accounting_decision_history")),1)

@@ -29,7 +29,7 @@ type Listing = {
 type NewKey = { id: string; name: string; api_key: string; config_template: Record<string, unknown> };
 
 const STATUS: Record<string, { color: string; label: string }> = {
-  connected:    { color: "#059669", label: "Online" },
+  connected:    { color: "#059669", label: "PC online · Tally responding" },
   checking: { color: "#2f52c4", label: "Checking Tally" },
   no_company: { color: "#925900", label: "Open a company in Tally" },
   tally_unresponsive: { color: "#b42318", label: "Tally is not responding · checking again automatically" },
@@ -298,9 +298,10 @@ export default function ConnectorsPage() {
                           Check the connector tray icon. If access was rejected, use this PC’s setup file.
                         </div>
                       )}
-                      {c.clients.filter(cl => cl.company_open === false).map(cl => (
-                        <div key={cl.id} style={{ fontSize: 13, color: "#925900" }}>
-                          Open the Tally company for {cl.name} on this PC.
+                      {c.clients.map(cl => (
+                        <div key={cl.id} style={{ fontSize: 13, color: cl.company_open === false ? "#925900" : "#435375", overflowWrap: "anywhere" }}>
+                          {cl.company_open === false ? `Open the Tally company for ${cl.name} on this PC.`
+                            : `${cl.name} · ${c.status === "connected" && cl.company_open ? "Company open" : "Company status unconfirmed"}`}
                         </div>
                       ))}
                     </div>

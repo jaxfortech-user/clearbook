@@ -355,11 +355,14 @@ class TallyGateway:
         if isinstance(godown_nodes, Exception): raise godown_nodes
         if isinstance(item_nodes, Exception): raise item_nodes
         master_warnings = []
+        failed_sections = []
         if isinstance(group_nodes, Exception):
             master_warnings.append("Tally stock groups could not be read: " + str(group_nodes))
+            failed_sections.append("stock_groups")
             group_nodes = []
         if isinstance(unit_nodes, Exception):
             master_warnings.append("Tally units could not be read: " + str(unit_nodes))
+            failed_sections.append("units")
             unit_nodes = []
         godowns = sorted({txt(n, "NAME") or n.get("NAME", "") for n in godown_nodes if txt(n, "NAME") or n.get("NAME")})
         stock_groups = sorted({txt(n, "NAME") or n.get("NAME", "") for n in group_nodes if txt(n, "NAME") or n.get("NAME")}, key=str.casefold)
@@ -392,7 +395,7 @@ class TallyGateway:
                 "books_begin": txt(company, "BOOKSFROM"),
                 "financial_year_start": txt(company, "STARTINGFROM"),
                 "godowns": godowns, "stock_items": stock_items, "stock_groups": stock_groups,
-                "units": units, "unit_precision": unit_precision, "master_warnings": master_warnings, "batches": batches,
+                "units": units, "unit_precision": unit_precision, "master_warnings": master_warnings, "failed_sections": failed_sections, "batches": batches,
                 "synced_at": utcnow().isoformat()}
 
     async def batch_masters(self, stock_names, *, openings_only=False):

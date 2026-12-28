@@ -280,6 +280,14 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
 
     def ledger(name, group, source, selected=True, score=100):
         k = key(name)
+        if group in ("Direct Expenses", "Indirect Expenses") and k not in nodes:
+            aliases_for_name = [r for r in saved.values() if key(getattr(r,"name",""))==k]
+            if len(aliases_for_name)==1:
+                target = aliases_for_name[0]
+                mapped = nodes.get(key(target.tally_name))
+                if (mapped is not None and target.group==group==txt(mapped,"PARENT")
+                        and (mapped.get("NAME") or txt(mapped,"NAME"))==target.tally_name):
+                    name, k = target.tally_name, key(target.tally_name)
         if source == "Starter suggestion" and any(
                 equivalent_account(r["name"]) == equivalent_account(name) for r in ledgers.values()):
             return
@@ -883,7 +891,8 @@ async def generate(db, client, user, *, discovery=False):
     catalog = await gateway.inventory_masters()
     if catalog.get("company_guid") != guid or catalog.get("company") != client.tally_company or catalog.get("master_warnings"):
         raise HTTPException(409, "Refresh the connected company and resolve inventory warnings first.")
-    nodes = await chart.live(client, guid)
+    from app.services.master_catalog import read_chart
+    nodes = await read_chart(client, catalog)
 
     async def scoped(model, *conditions):
         result = await db.execute(select(model).where(model.tenant_id == client.tenant_id,

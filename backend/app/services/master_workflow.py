@@ -1,5 +1,5 @@
 """Company discovery and approved, recoverable setup on the accounting worker."""
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -109,22 +109,27 @@ async def process(db, work, user):
     if not client or not client.is_active:
         raise HTTPException(409, "Company is unavailable.")
     if work.action == "master_discovery":
+        connector = getattr(client,"connector_id",None)
         try:
             plan, catalog, ledgers, _ = await generate(db, client, user, discovery=True)
         except HTTPException:
+            raise
+        except (ConnectionError, TimeoutError):
             raise
         except Exception as exc:
             raise HTTPException(503, "Cannot read Tally. Check the connector and refresh discovery.") from exc
         # Reuse this job's verified read. A reconnect or a newer catalog wins.
         await db.refresh(client,with_for_update=True)
         setup=client.tally_setup or {}
-        if (not client.is_active or client.tenant_id!=work.tenant_id or
+        if (not client.is_active or client.tenant_id!=work.tenant_id or connector!=getattr(client,"connector_id",None) or
                 setup.get("company_guid")!=catalog["company_guid"] or
                 client.tally_company!=catalog["company"]):
             raise HTTPException(409,"Company changed during master discovery. Refresh again.")
         if catalog.get("synced_at") and catalog["synced_at"] > (setup.get("checked_at") or ""):
-            client.tally_setup={**setup,"checked_at":catalog["synced_at"],
-                                "catalog":{**catalog,"ledger_names":sorted(ledgers)}}
+            from app.services.master_catalog import build_setup, attach_chart
+            attach_chart(catalog, ledgers)
+            client.tally_setup = build_setup(client, catalog)
+            client.tally_last_sync = datetime.utcnow()
             await db.commit()
         counts = (len(plan["parties"]), len(plan["items"]), len(plan["warnings"]))
         return {"state": "done", "generation_key": plan["generation_key"],
@@ -173,6 +178,9 @@ async def process(db, work, user):
         return {"state": "queued", "message": f"Step {index + 1}/{len(payload['children'])} · {detail}"}
     await enqueue_company_preparation(db, client.id, client.tenant_id, user.id, batch.id,
                                       selected=payload.get("affected"), snapshot=versions)
+    # The approved steps verified their own writes. Re-read the full catalog
+    # instead of using the pre-approval snapshot for subsequent decisions.
+    client.tally_setup = {**client.tally_setup, "refresh_requested":datetime.now(timezone.utc).isoformat()}
     batch.state = "verified"
     batch.progress = {"prepared": True}
     await ledger_import.audit(db, client, user, "automatic_setup_verified",

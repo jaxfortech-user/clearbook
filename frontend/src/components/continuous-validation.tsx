@@ -5,7 +5,44 @@ import {api} from "@/lib/api"
 
 type Source = {id:string; name:string; position:number}
 type Finding = {area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string; vouchers?:string[]; occurrences?:number; related_reasons?:string[]}
+type Coverage = {complete:boolean; bound:boolean; fresh:string[]; stale:string[]; missing:string[];
+  counts:Record<string,number>; times:Record<string,string|null>}
+type Connection = {assigned:boolean; pc:boolean; tally:boolean; company:boolean|null; preparing:number;
+  refresh?:{state:string; wait?:string; at:string; attempts:number}|null}
+const sections = {ledger_names:"Ledgers",stock_items:"Stock items",units:"Units",godowns:"Warehouses",stock_groups:"Stock groups"}
+function localTime(value:string){
+  const date=new Date(/(Z|[+-]\d\d:\d\d)$/.test(value)?value:value+"Z")
+  return Number.isFinite(date.getTime())?date.toLocaleString():"Unknown"
+}
+function MasterHealth({health,link}:{health:Coverage;link:Connection}){
+  const job=link.refresh
+  const busy=job && ["running","retry","queued"].includes(job.state)
+  const help=!link.assigned?"Select a Tally PC in Settings.":!link.pc?"Start the connector on the assigned PC.":
+    !link.tally?"Open Tally and check that it responds.":link.company===false?"Open this company in Tally.":
+    link.company===null?"Waiting for the connector to confirm the open company.":
+    busy?"Checking company masters. Saved results remain visible.":
+    !health.bound?"Verify the linked company in Tally setup.":
+    !health.complete?"Check master setup before creating missing accounts. An unavailable list cannot prove an account is missing.":
+    job?.state==="needs_attention"?"The last automatic refresh needs review. Check the saved verification times below.":""
+  return <div className="my-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h4 className="font-semibold">Tally and company masters</h4>
+      <span className={health.complete?"text-emerald-800":"font-medium text-amber-900"}>{health.complete?"Catalog checked":"Catalog incomplete"}</span>
+    </div>
+    <p className="my-1">PC {link.pc?"online":link.assigned?"offline":"unassigned"} · Tally {link.tally?"responding":"unconfirmed"} · Company {link.company===true?"open":link.company===false?"closed":"unconfirmed"}</p>
+    {help&&<p className="my-2 text-amber-950">{help}</p>}
+    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+      {Object.entries(sections).map(([key,label])=><div key={key} className="rounded-lg bg-white p-2">
+        <dt className="text-slate-600">{label}</dt>
+        <dd className="font-semibold">{health.fresh.includes(key)?health.counts[key]:health.stale.includes(key)?"Outdated":"Unavailable"}</dd>
+        {health.times[key]&&<dd className="text-xs text-slate-600">{localTime(health.times[key]!)}</dd>}
+      </div>)}
+    </dl>
+    <p className="mt-2">{link.preparing} preparation jobs pending{job?" · Last automatic refresh "+job.state.replaceAll("_"," ")+" · "+localTime(job.at):""}</p>
+  </div>
+}
 type Snapshot = {
+  master_health?:Coverage;connection?:Connection;
   state:"checked"; checked_at:string; documents:number; vouchers:number; total:number;
   findings:Finding[]; counts:Record<string,number>; checks:Record<string,number>; catalog_checked?:string
 } | {state:"pending"|"retrying"|"offline"}
@@ -49,6 +86,8 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
       <small>Checked {new Date(data.checked_at).toLocaleString()}</small>
     </div>
     <p className="my-2 text-sm">{checks.extracted||0} of {data.documents} originals extracted · {checks.balanced||0} of {data.vouchers} journals balanced · {checks.readbacks||0} of {checks.posted||0} postings with saved verification</p>
+    {data.master_health&&data.connection&&<MasterHealth health={data.master_health} link={data.connection}/>}
+    {data.master_health&&<p className="mb-2 text-sm">{checks.stage_master_review||0} documents need master review · {checks.stage_accounting_review||0} need accounting review · {checks.stage_ready_for_review||0} ready for review</p>}
     <details>
       <summary className="cursor-pointer font-medium text-blue-800">
         {data.total?[String(counts.conflict||0)+" conflicts",String(counts.review||0)+" to review",String(counts.open||0)+" open",String(counts.info||0)+" informational"].join(" · "):
@@ -68,7 +107,7 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
         </div>
       </div>}
       <p className="text-sm text-slate-600">VAT comparisons {checks.vat_comparisons||0} · Company tax IDs matched {checks.company_ids||0} · Confirmed links {checks.confirmed_links||0} · Bank matches {checks.bank_matches||0} · Stock items matched {checks.stock_matches||0}</p>
-      {data.catalog_checked&&<small>Inventory catalog refreshed {new Date(data.catalog_checked).toLocaleString()}</small>}
+      {!data.master_health&&data.catalog_checked&&<small>Inventory catalog refreshed {new Date(data.catalog_checked).toLocaleString()}</small>}
       <div className="my-3 grid gap-2 text-sm sm:grid-cols-2">
         <p className="rounded-lg bg-emerald-50 p-3 text-emerald-950">Source evidence supports {checks.supported_chains||0} settlement chains and {checks.bank_corroborated||0} bank movements. Confirmation is separate.</p>
         <p className="rounded-lg bg-slate-50 p-3">{checks.supporting||0} supporting records · {checks.without_voucher||0} other files without vouchers · {checks.ledger_rechecked||0} ledger warnings cleared by a newer catalog</p>

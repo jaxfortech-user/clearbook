@@ -16,30 +16,15 @@ from app.core.tally_routing import route_tally_xml
 async def refresh_company(db, client, *, automatic=False):
     if not client.tally_company:
         raise HTTPException(409, "Select the Tally company first")
-    if automatic:
-        binding=(client.tenant_id,client.id,client.tally_company,client.connector_id,
+    binding=(client.tenant_id,client.id,client.tally_company,client.connector_id,
                  (client.tally_setup or {}).get("company_guid"))
     gateway = TallyGateway(client, client.tally_company, date.today(), date.today())
     catalog = await gateway.inventory_masters()
     previous = client.tally_setup or {}
     if previous.get("company_guid") and previous["company_guid"] != catalog["company_guid"]:
         raise HTTPException(409, "The Tally company identity changed. Review and explicitly reconnect this company before continuing")
-    # Cache only a complete, identity-bound name export. Inventory remains usable
-    # when the ledger export is unavailable. Never carry a prior list forward.
-    from app.services.ledger_import import live
-    try:
-        chart=await live(client,catalog["company_guid"])
-        catalog["ledger_names"] = sorted(chart)
-        if isinstance(chart,dict):
-            from app.services.linked_tally import txt
-            catalog["ledger_groups"]={name:txt(node,"PARENT") for name,node in chart.items()
-                                      if hasattr(node,"find")}
-    except HTTPException as exc:
-        if exc.status_code==409:
-            raise
-        catalog["ledger_names_unavailable"]=True
-    except Exception:
-        catalog["ledger_names_unavailable"]=True
+    from app.services.master_catalog import read_chart, build_setup, sections, SECTIONS
+    await read_chart(client, catalog, optional=not automatic)
     if automatic:
         from app.services.linked_tally import txt
         identity=await gateway.object("Company",binding[2],["Name","GUID"])
@@ -50,11 +35,14 @@ async def refresh_company(db, client, *, automatic=False):
                 or binding!=(client.tenant_id,client.id,client.tally_company,client.connector_id,
                              (client.tally_setup or {}).get("company_guid"))):
             raise HTTPException(409,"Tally connection changed during discovery. Refresh the company.")
-        if catalog.get("ledger_names_unavailable") or catalog.get("master_warnings"):
+        if sections(catalog) != set(SECTIONS):
             raise HTTPException(503,"Incomplete company catalog. Retry discovery.")
-    client.tally_setup = {**previous, "company_guid": catalog["company_guid"], "company": catalog["company"],
-        "status": "needs_review" if catalog.get("master_warnings") else ("inventory_empty" if not catalog["stock_items"] else "inventory_discovered"),
-        "checked_at": catalog["synced_at"], "catalog": catalog}
+    else:
+        await db.refresh(client, with_for_update=True)
+        if (not client.is_active or client.tally_setup != previous or binding[:4] !=
+                (client.tenant_id,client.id,client.tally_company,client.connector_id)):
+            raise HTTPException(409, "Company changed while refreshing. Check the connection.")
+    client.tally_setup = build_setup(client, catalog)
     client.tally_last_sync = datetime.utcnow()
     await db.commit()
     return catalog
@@ -250,6 +238,9 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
         nodes = await gateway.collection("LedgerReadiness", "Ledger", ["Name", "Parent", "TaxType", "RateOfTaxCalculation"])
         from app.services.linked_tally import txt
         names = {inventory_key(txt(node, "NAME") or node.get("NAME", "")) for node in nodes}
+        if not names or "" in names or len(names)!=len(nodes):
+            return issues+[{"code":"accounting_catalog_unverified",
+                            "message":"Check the incomplete or ambiguous Tally ledger list before preparing accounts."}]
         required = {str(row.get("ledger_name") or "").strip() for row in entries + stock if isinstance(row, dict)} - {""}
         from app.services.voucher_ledger_setup import ledger_proposals
         proposals = await ledger_proposals(db, client, voucher) if any(inventory_key(name) not in names for name in required) else {}
@@ -286,6 +277,8 @@ async def accounting_issues(db, client, voucher, *, party_preflight=False):
             for name in sorted(centres):
                 if inventory_key(name) not in names:
                     issues.append({"code": "cost_centre_missing", "message": f"Cost centre '{name}' needs company setup before posting"})
+    except (ConnectionError, TimeoutError):
+        raise
     except Exception as exc:
         issues.append({"code": "accounting_catalog_unverified", "message": f"Accounting masters could not be verified: {exc}"})
     return issues

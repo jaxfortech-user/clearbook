@@ -103,7 +103,7 @@ async def process_one(factory=AsyncSessionLocal):
                                       " AND change_id=txid_current()"),scope)
                 result = await asyncio.to_thread(assess,*inputs,batch=batch)
                 from app.services.decision_jobs import schedule
-                result["resolution_version"]=2
+                result["resolution_version"]=3
                 result["generation"]=uuid.uuid4().hex
                 await schedule(db,client,inputs[1],inputs[4],inputs[2],result)
                 await db.execute(text("""UPDATE company_validation SET result=cast(:result AS jsonb),
@@ -126,7 +126,7 @@ async def queue_legacy_reports(factory=AsyncSessionLocal):
             SELECT c.tenant_id,c.id FROM clients c
             LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
             WHERE c.is_active AND c.tenant_id IS NOT NULL
-              AND (v.result->>'resolution_version') IS DISTINCT FROM '2'
+              AND (v.result->>'resolution_version') IS DISTINCT FROM '3'
               AND NOT EXISTS (SELECT 1 FROM validation_changes q
                               WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ON CONFLICT DO NOTHING
@@ -140,7 +140,12 @@ async def due_checks(factory=AsyncSessionLocal):
             INSERT INTO validation_changes(tenant_id,client_id)
             SELECT c.tenant_id,c.id FROM clients c
             JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
-            WHERE c.is_active AND v.checked_at < now()-interval '6 hours'
+            WHERE c.is_active AND (v.checked_at < now()-interval '6 hours'
+              OR (c.tally_company IS NOT NULL AND v.checked_at < now()-interval '30 minutes'
+                  AND (v.result->'master_health'->>'complete')='false')
+              OR (v.checked_at < now()-interval '5 minutes'
+                  AND (v.result->'master_health'->>'complete')='true'
+                  AND (c.tally_last_sync IS NULL OR c.tally_last_sync < now()-interval '6 hours')))
             AND NOT EXISTS (SELECT 1 FROM validation_changes q
                             WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ORDER BY v.checked_at LIMIT 100 ON CONFLICT DO NOTHING
@@ -175,7 +180,15 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
     scope = dict(tid=user.tenant_id,cid=client_id)
     # One statement for access, freshness and data. Never return an outdated pass.
     row = (await db.execute(text("""
-        SELECT v.checked_at,v.failures,v.retry_at,v.release,
+        SELECT v.checked_at,v.failures,v.retry_at,v.release,c.connector_id,c.tally_company,
+          (SELECT jsonb_object_agg(action,info) FROM (
+              SELECT DISTINCT ON (action) action,jsonb_build_object('state',state,'at',updated_at,
+                'wait',result->>'wait_reason','attempts',attempts) info
+              FROM accounting_jobs WHERE tenant_id=:tid AND client_id=:cid AND action='catalog_read'
+              ORDER BY action,created_at DESC,id DESC
+          ) recent) AS jobs,
+          (SELECT count(*) FROM accounting_jobs WHERE tenant_id=:tid AND client_id=:cid
+             AND action='decision_prepare' AND state IN ('queued','running','retry')) AS preparing,
           EXISTS(SELECT 1 FROM validation_changes WHERE tenant_id=:tid AND client_id=:cid) AS dirty,
           v.result - 'findings' - 'decision_graph' - 'generation' AS summary,jsonb_array_length(v.result->'findings') AS total,
           (SELECT jsonb_agg(f.item ORDER BY f.idx) FROM jsonb_array_elements(v.result->'findings')
@@ -187,7 +200,13 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
         raise HTTPException(404,"Company unavailable.")
     if row.failures:
         return dict(state="retrying",retry_at=row.retry_at)
-    if row.dirty or not row.summary or row.summary.get("resolution_version")!=2:
+    if row.dirty or not row.summary or row.summary.get("resolution_version")!=3:
         return dict(state="pending")
-    return dict(state="checked",checked_at=row.checked_at,release=row.release,
+    from app.core.tally_tunnel import tunnel_manager
+    pc = bool(row.connector_id and tunnel_manager.is_connected(row.connector_id))
+    alive = pc and tunnel_manager.tally_alive(row.connector_id)
+    connection = dict(pc=pc, tally=alive, assigned=bool(row.connector_id),
+                      company=tunnel_manager.company_open(row.connector_id,row.tally_company) if alive else None,
+                      refresh=(row.jobs or {}).get("catalog_read"),preparing=row.preparing)
+    return dict(state="checked",checked_at=row.checked_at,release=row.release,connection=connection,
                 total=row.total,findings=row.findings or [],**row.summary)
