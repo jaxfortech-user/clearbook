@@ -378,7 +378,7 @@ async def work_once():
     except Exception as exc:
         operation.cancel()
         await asyncio.gather(operation,return_exceptions=True)
-        if (job.action in ("prepare","catalog_read","decision_prepare","master_discovery","statement_draft")
+        if (job.action in ("prepare","catalog_read","decision_prepare","master_discovery","statement_draft","autonomous_setup")
                 and (isinstance(exc,ConnectionError) or isinstance(exc,TimeoutError)
                      and exc.__cause__ is None and str(exc))):
             from app.services.decision_jobs import waiting

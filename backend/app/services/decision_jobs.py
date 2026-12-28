@@ -41,7 +41,7 @@ async def reconnected(factory, tenant_id, connector_id):
                 continue
             await db.execute(update(AccountingJob).where(AccountingJob.tenant_id==tenant_id,
                 AccountingJob.client_id==client.id,AccountingJob.state=="retry",
-                AccountingJob.action.in_(["decision_prepare","catalog_read","master_discovery","prepare","statement_draft"]),
+                AccountingJob.action.in_(["decision_prepare","catalog_read","master_discovery","prepare","statement_draft","autonomous_setup"]),
                 AccountingJob.result["wait_reason"].as_string()=="connection"
                 ).values(available_at=datetime.utcnow()))
             if not setup.get("refresh_requested"):
