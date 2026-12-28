@@ -337,3 +337,95 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 release.set()
                 await first
+
+    async def test_last_mile_authority_and_reconnect(self):
+        from app.services import posting_controls as pc, tally_queue as queue
+        from app.models.user import User
+        from app.models.audit_log import AuditLog
+        from fastapi import HTTPException
+        from unittest.mock import AsyncMock
+        from xml.etree.ElementTree import fromstring
+        entries = [dict(ledger_name="A", amount=7, is_debit=True),
+                   dict(ledger_name="B", amount=7, is_debit=False)]
+        async with self.sessions() as db:
+            user = User(id="actor", tenant_id="t", email="admin@example.test", role="ca_admin",
+                        hashed_password="unused")
+            parent = Client(id="r", tenant_id="t", name="root")
+            client = Client(id="c", tenant_id="t", name="local", parent_client_id="r",
+                            connector_id="pc", tally_company="Test", tally_setup={"company_guid":"g"})
+            from app.models.tenant import Tenant
+            db.add_all([parent, client, user, Tenant(id="t",name="Test",slug="local-test")])
+            await db.flush()
+            v = Voucher(id="v", tenant_id="t", client_id="c", voucher_date=date(2025,2,3),
+                        voucher_type="Journal", currency="NZD", amount=7, ledger_entries=entries,
+                        approved_entries=entries, approved_by=user.email, approved_at=datetime.utcnow(),
+                        status="queued_for_tally")
+            db.add(v)
+            await db.flush()
+            v.posting_authority = await pc.snapshot(db,v,client,user.id)
+            parent.period_locked_until=v.voucher_date
+            await db.commit()
+        with patch.object(queue, "AsyncSessionLocal", self.sessions), patch.object(
+                queue.tunnel_manager, "is_connected", return_value=True), patch.object(
+                queue.tunnel_manager, "tally_alive", return_value=True), patch.object(
+                queue.tunnel_manager, "company_open", return_value=True), patch(
+                "app.api.v1.vouchers._post_to_tally_sync", new=AsyncMock()) as send:
+            await queue.retry_queued_for_connector("pc")
+            send.assert_not_awaited()
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(AuditLog.action)), "tally_queue_blocked")
+            parent=await db.get(Client,"r")
+            parent.period_locked_until=None
+            v=await db.get(Voucher,"v")
+            v.status="posting_to_tally"
+            v.tally_post_attempt_id="attempt"
+            await db.commit()
+        node=fromstring('<VOUCHER REMOTEID="v"><GUID>v</GUID><DATE>20250203</DATE></VOUCHER>')
+        with patch.object(pc, "AsyncSessionLocal", self.sessions), pc.intent("voucher","v","actor","attempt"):
+            from app.core import tally_routing as routing
+            from types import SimpleNamespace
+            body = ('<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>'
+                    '<BODY><SVCURRENTCOMPANY>Test</SVCURRENTCOMPANY><TALLYMESSAGE>'
+                    '<VOUCHER ACTION="Create" REMOTEID="v"><GUID>v</GUID><DATE>20250203</DATE>'
+                    '</VOUCHER></TALLYMESSAGE></BODY></ENVELOPE>')
+            identity = '<ENVELOPE><COMPANY NAME="Test"><GUID>g</GUID></COMPANY></ENVELOPE>'
+            ack = '<RESPONSE><CREATED>1</CREATED></RESPONSE>'
+            for request in (body, body.replace(">v<", ">other<"), body.replace("20250203","20250204")):
+                with patch.object(routing,"_dispatch",AsyncMock(side_effect=[identity,ack])) as send:
+                    call = routing._import_scoped(client, request, SimpleNamespace(id="pc"), "pc")
+                    if request == body:
+                        self.assertEqual(await call,ack)
+                        self.assertEqual(send.await_count,2)
+                    else:
+                        with self.assertRaises(HTTPException):
+                            await call
+                        self.assertEqual(send.await_count,1)
+            async with pc.dispatch_fence(client,node):
+                async with self.sessions() as second:
+                    from sqlalchemy.exc import DBAPIError
+                    with self.assertRaises(DBAPIError):
+                        await second.execute(select(Client).where(Client.id=="r").with_for_update(nowait=True))
+            async with self.sessions() as db:
+                v=await db.get(Voucher,"v")
+                v.amount=8
+                await db.commit()
+            with self.assertRaisesRegex(HTTPException,"changed"):
+                async with pc.dispatch_fence(client,node):
+                    self.fail("stale write")
+            async with self.sessions() as db:
+                v=await db.get(Voucher,"v")
+                v.amount=7
+                user=await db.get(User,"actor")
+                user.is_active=False
+                await db.commit()
+            with self.assertRaises(HTTPException) as denied:
+                async with pc.dispatch_fence(client,node):
+                    self.fail("revoked approver")
+            self.assertEqual(denied.exception.status_code,403)
+            async with self.sessions() as db:
+                (await db.get(User,"actor")).is_active=True
+                (await db.get(Tenant,"t")).is_active=False
+                await db.commit()
+            with self.assertRaisesRegex(HTTPException,"firm"):
+                async with pc.dispatch_fence(client,node):
+                    self.fail("inactive firm")

@@ -24,7 +24,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         manager = TallyTunnelManager()
         socket = object()
         manager.register("pc",socket)
-        xml = ("<ENVELOPE><HEADER><TYPE>Object</TYPE><SUBTYPE>Company</SUBTYPE><ID>River</ID></HEADER>"
+        xml = ("<ENVELOPE><HEADER><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>Company</SUBTYPE><ID>River</ID></HEADER>"
                "<BODY><DESC><FETCHLIST><FETCH>GUID</FETCH><FETCH>BaseCurrencyCode</FETCH>"
                "</FETCHLIST></DESC></BODY></ENVELOPE>")
         dispatch = AsyncMock(return_value="ok")
@@ -128,7 +128,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             return "ok"
         with patch.object(routing,"_connector_for_client",AsyncMock(return_value=NS(id="pc"))), \
              patch.object(routing,"_dispatch",dispatch):
-            await asyncio.gather(*(routing.route_tally_xml(self.client,"<X/>") for _ in range(3)))
+            await asyncio.gather(*(routing.route_tally_xml(self.client,"<ENVELOPE><HEADER><TALLYREQUEST>Export</TALLYREQUEST></HEADER></ENVELOPE>") for _ in range(3)))
 
     async def test_stale_heartbeat_does_not_probe(self):
         manager = TallyTunnelManager()

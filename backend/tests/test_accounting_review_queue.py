@@ -234,6 +234,8 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         self.native_duplicate_patch=patch('app.services.native_duplicates.find_native_duplicates',new=AsyncMock(return_value=[]))
         self.native_duplicate_patch.start(); self.addCleanup(self.native_duplicate_patch.stop)
         self.user=User(id='actor',tenant_id='tenant-a',email='ca@example.test',hashed_password='unused',role='ca_admin',is_active=True)
+        from app.models.tenant import Tenant
+        self.session.add(Tenant(id='tenant-a',name='Test firm',slug='tenant-a'))
         self.client=Client(id='company-a',tenant_id='tenant-a',name='Company A',tally_company='Company A',
             tally_setup={'company_guid':'guid-a'},tally_inventory_mappings={})
         self.doc=Document(id='source',tenant_id='tenant-a',client_id='company-a',file_name='journal.pdf',

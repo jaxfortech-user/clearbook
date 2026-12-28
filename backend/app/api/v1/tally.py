@@ -191,6 +191,9 @@ async def post_voucher(payload: VoucherRequest, db: AsyncSession = Depends(get_d
 # ── XML helpers (unchanged from your original) ───────────────────────────────
 
 def _post_tally_xml(host: str, port: int, xml_body: str) -> str:
+    root = ET.fromstring(xml_body)
+    if [n.text for n in root.iter("TALLYREQUEST")] not in (["Export"], ["Export Data"]):
+        raise ValueError("Direct debug requests are read-only.")
     with httpx.Client(timeout=10.0) as client:
         response = client.post(
             f"http://{host}:{port}",
@@ -704,6 +707,8 @@ async def _ensure_ledgers_via_tunnel(company, client_obj, entries, voucher_type,
         # Reuse its company master rather than overwriting it with heuristics.
         if inventory_key(ledger_name) in existing:
             continue
+        if bound_guid:
+            raise RuntimeError("Missing ledger. Review its group in company setup before posting.")
         is_debit = entry.get("is_debit", True)
         under_group = _guess_ledger_group(ledger_name, is_debit, voucher_type)
         # A counterparty's business name may contain Maintenance, Transport,

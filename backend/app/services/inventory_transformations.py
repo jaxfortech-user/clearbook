@@ -171,7 +171,9 @@ async def process(db,work,user):
             gw=await preflight(db,client,doc,plan)
             operation.state='writing';operation.progress={'started_at':datetime.utcnow().isoformat()}
             await db.commit()
-            await gw.write(build_xml(client.tally_company,operation.id,plan))
+            from app.services.posting_controls import intent
+            with intent("inventory", operation.id, user.id, operation.request_key):
+                await gw.write(build_xml(client.tally_company,operation.id,plan))
             native=await gw.find(operation.id,plan.reference,'Stock Journal')
             if native is None or not verify_node(native,operation.id,plan):raise HTTPException(409,'Inventory import awaits matching native readback; no repeat create is permitted')
         operation.state='verified';operation.progress={'verified':True,'native_id':txt(native,'MASTERID'),'verified_at':datetime.utcnow().isoformat()}

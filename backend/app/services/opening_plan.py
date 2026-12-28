@@ -202,11 +202,21 @@ async def prepare(db, client, plan, actor):
 
 
 async def execute(db, client, job, actor):
+    from app.services.posting_controls import intent
+    with intent("opening", job.id, actor, copy.deepcopy(job.payload)):
+        return await _execute_approved(db, client, job, actor)
+
+
+async def _execute_approved(db, client, job, actor):
     if job.state == "verified":
         return job_dict(job)
     if not job.payload.get("approved_by"):
         raise HTTPException(409,"A CA admin must approve this opening plan")
     async with company_post_lock(client,client.tally_company):
+        if isinstance(job, TallySetupJob):
+            await db.refresh(job)
+            if job.state == "verified":
+                return job_dict(job)
         plan = job.payload
         progress = copy.deepcopy(job.progress or {})
         async def save():
@@ -227,6 +237,8 @@ async def execute(db, client, job, actor):
             if catalog["books_begin"] != target or (fiscal and fiscal != catalog.get("financial_year_start")):
                 if not plan["align_empty_company_books_begin"]:
                     raise ValueError("Books-beginning date differs from approved cutover")
+                if progress.get("company_date") in ("sending", "verified"):
+                    raise ValueError("Reconcile the previous company date change before continuing")
                 node=ET.Element("COMPANY",NAME=client.tally_company,ACTION="Alter")
                 put(node,"BOOKSFROM",target)
                 if fiscal: put(node,"STARTINGFROM",fiscal)
@@ -254,7 +266,7 @@ async def execute(db, client, job, actor):
                 if txt(node,"PARENT") != line["group"]:
                     raise ValueError(f"Review the existing group for {line['ledger']}")
                 if not matches:
-                    if progress.get(key) == "verified" or num(txt(node,"OPENINGBALANCE") or "0") or bill_signature(node):
+                    if progress.get(key) in ("sending", "verified") or num(txt(node,"OPENINGBALANCE") or "0") or bill_signature(node):
                         raise ValueError(f"Conflicting opening balance for {line['ledger']}; no overwrite was attempted")
                     alter=ET.Element("LEDGER",NAME=line["ledger"],ACTION="Alter")
                     put(alter,"OPENINGBALANCE",signed_native(line))
@@ -304,7 +316,7 @@ async def execute(db, client, job, actor):
                 if node is None:
                     raise ValueError(f"Tally did not return opening stock details for {name}")
                 if not signature_equal(opening_signature(node),expected_signature(rows)):
-                    if progress.get(key) == "verified" or num(txt(node,"OPENINGVALUE") or "0"):
+                    if progress.get(key) in ("sending", "verified") or num(txt(node,"OPENINGVALUE") or "0"):
                         raise ValueError(f"Conflicting opening stock for {name}")
                     progress[key]="sending"
                     progress["current_step"]="Applying opening stock: "+name; await save()

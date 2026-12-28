@@ -159,6 +159,16 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
             for field in POLICY_SCALARS:
                 xml_payload = xml_payload.replace(f"<FETCH>{field}</FETCH>", "")
             validate_export(xml_payload)
+        from xml.etree.ElementTree import fromstring
+        envelope = fromstring(re.sub(r"&#0*4;", "", xml_payload))
+        requests = [(n.text or "").strip().casefold() for n in envelope.iter()
+                    if n.tag.rsplit("}", 1)[-1].upper() == "TALLYREQUEST"]
+        if len(requests) != 1:
+            raise ValueError("Expected one Tally request.")
+        if requests[0] not in ("export", "export data", "import", "import data"):
+            raise ValueError("Unexpected Tally operation.")
+        if requests[0].startswith("import"):
+            return await _import_scoped(client, xml_payload, connector, key)
         return await _dispatch(client, xml_payload, connector, key)
     finally:
         lock.release()
@@ -248,3 +258,42 @@ async def _dispatch(client, xml_payload, connector, key):
         f"Tally Connector is not connected for client '{client.name}' "
         f"({where}). Make sure ClearbookConnector.exe is running on that client's Tally PC."
     )
+
+async def _import_scoped(client, payload, connector, key):
+    """Validate the actual envelope and live destination inside the PC lock."""
+    from xml.sax.saxutils import escape
+    from app.services.linked_tally import xml_root, LinkedPostingError
+    from app.services.posting_controls import dispatch_fence, guard_master_values
+    if _dashboard_route.get() is not None:
+        raise ValueError("Reporting sessions are read-only.")
+    root = xml_root(payload)
+    name = client.tally_company
+    guid = (client.tally_setup or {}).get("company_guid")
+    if (not client.is_active or not name or not guid or len(root.findall(".//TALLYREQUEST")) != 1
+            or root.findall(".//SVCURRENTCOMPANY") == []
+            or [n.text for n in root.iter("SVCURRENTCOMPANY")] != [name]):
+        raise LinkedPostingError("Import requires one active, verified company.")
+    if client.connector_id and (not connector or connector.id != client.connector_id):
+        raise LinkedPostingError("The assigned connector is unavailable.")
+    guard_master_values(root)
+    nodes = [n for n in root.iter() if n.tag.rsplit("}", 1)[-1].upper() == "VOUCHER"]
+    if nodes and (len(nodes) != 1 or nodes[0].get("ACTION", "").lower() != "create"):
+        raise LinkedPostingError("Only one claimed voucher creation is permitted.")
+    identity = (
+        "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>"
+        f'<TYPE>Object</TYPE><SUBTYPE>Company</SUBTYPE><ID TYPE="Name">{escape(name)}</ID>'
+        "</HEADER><BODY><DESC><STATICVARIABLES>"
+        f"<SVCURRENTCOMPANY>{escape(name)}</SVCURRENTCOMPANY>"
+        "<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>"
+        "<FETCHLIST><FETCH>Name</FETCH><FETCH>GUID</FETCH></FETCHLIST></DESC></BODY></ENVELOPE>"
+    )
+    validate_export(identity)
+    live = xml_root(await _dispatch(client, identity, connector, key))
+    companies = list(live.iter("COMPANY"))
+    if (len(companies) != 1 or (companies[0].get("NAME") or companies[0].findtext("NAME")) != name
+            or [g.text for g in companies[0].findall("GUID")] != [guid]):
+        raise LinkedPostingError("The live Tally company does not match the approved destination.")
+    async with dispatch_fence(client, nodes[0] if nodes else None):
+        response = await _dispatch(client, payload, connector, key)
+        xml_root(response)
+        return response

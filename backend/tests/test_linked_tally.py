@@ -145,8 +145,9 @@ class LinkedWorkflowTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LinkedPostingError,'five minutes'):
             await run_workflow(v,'Test Company',gateway,store,now=lambda:now+timedelta(seconds=20))
         self.assertEqual(gateway.writes,[])
-        result=await run_workflow(v,'Test Company',gateway,store,now=lambda:now+timedelta(minutes=6))
-        self.assertTrue(result['verified']); self.assertEqual(len(gateway.writes),4)
+        with self.assertRaisesRegex(LinkedPostingError, 'remains uncertain'):
+            await run_workflow(v,'Test Company',gateway,store,now=lambda:now+timedelta(minutes=6))
+        self.assertEqual(gateway.writes, [])
 
     async def test_wrong_carrier_stops_before_later_notes_and_can_be_reconciled(self):
         v=voucher(); store=MemoryStore(); gateway=SimulatedTally(store); gateway.corrupt_tag='CARRIERNAME'

@@ -430,7 +430,7 @@ async def withdraw_approval(client_id:str,voucher_id:str,db=Depends(get_db),user
     if (not v or v.status not in ('approved','queued_for_tally') or v.tally_linked_posting
         or v.tally_sync_at or v.tally_voucher_id or v.tally_post_started_at):
         raise HTTPException(409,'Posting may have started. Verify the existing Tally operation before any correction.')
-    previous=v.status; v.status='draft'; v.approved_entries=None; v.approved_by=None; v.approved_at=None
+    previous=v.status; v.status='draft'; v.posting_authority=None; v.approved_entries=None; v.approved_by=None; v.approved_at=None
     v.purchase_jobs=None
     v.updated_at=datetime.utcnow()
     await db.execute(update(AccountingJob).where(AccountingJob.target_id==v.id,

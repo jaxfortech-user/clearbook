@@ -11,10 +11,9 @@ are not retried automatically, so the user can fix them.
 """
 import asyncio
 import logging
-import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from app.services.email_delivery import email_ready, send_email
 from app.core.config import settings
@@ -23,7 +22,6 @@ from app.core.tally_tunnel import tunnel_manager
 from app.models.client import Client
 from app.models.tenant import Tenant
 from app.models.voucher import Voucher
-from app.models.document import Document
 from app.models.accounting_work import AccountingJob
 from app.services.audit_service import log as audit_log
 
@@ -44,7 +42,9 @@ def schedule_queue_retry(connector_id: str) -> None:
 
 
 async def retry_queued_for_connector(connector_id: str) -> None:
-    from app.api.v1.vouchers import _post_to_tally_sync, _verify_tally_voucher
+    from app.api.v1.vouchers import dispatch_voucher
+    from app.models.user import User
+    from fastapi import HTTPException
 
     if connector_id in _running:
         return
@@ -54,124 +54,39 @@ async def retry_queued_for_connector(connector_id: str) -> None:
             rows = (
                 await db.execute(
                     select(Voucher, Client)
-                    .join(Client, Client.id == Voucher.client_id)
+                    .join(Client, (Client.id == Voucher.client_id) & (Client.tenant_id == Voucher.tenant_id))
                     .where(Voucher.status == QUEUED, Client.connector_id == connector_id,
                            ~select(AccountingJob.id).where(AccountingJob.target_id==Voucher.id,
                                AccountingJob.action=='post').exists())
                     .order_by(Voucher.created_at)
                 )
             ).all()
-            document_ids = [voucher.document_id for voucher, _ in rows if voucher.document_id]
-            documents = {}
-            if document_ids:
-                docs = (await db.execute(select(Document).where(Document.id.in_(document_ids)))).scalars().all()
-                documents = {doc.id: doc.extracted_data for doc in docs}
-
-        if rows:
-            logger.info("[TallyQueue] Retrying %d queued voucher(s) for connector=%s", len(rows), connector_id)
-
         for voucher, client in rows:
-            from app.services.subscriptions import subscription
-            async with AsyncSessionLocal() as access_db:
-                sub = await subscription(access_db, client.tenant_id)
-                if sub and (sub.suspended or sub.end <= datetime.utcnow()):
-                    continue
             if not tunnel_manager.is_connected(connector_id) or not tunnel_manager.tally_alive(connector_id):
-                break  # went offline again; the next connect/heartbeat retries
-            company = client.tally_company
-            if not company or tunnel_manager.company_open(connector_id, company) is False:
+                break
+            if not client.tally_company or tunnel_manager.company_open(connector_id, client.tally_company) is False:
                 continue
-
-            attempt_id = str(uuid.uuid4())
+            # Reuse the direct API's admission, atomic claim and readback. Never
+            # infer permission from a connector session or a saved email address.
+            actor = (voucher.posting_authority or {}).get("actor")
             async with AsyncSessionLocal() as db:
-                claim = await db.execute(
-                    update(Voucher)
-                    .where(Voucher.id == voucher.id, Voucher.status == QUEUED,
-                           Voucher.updated_at==voucher.updated_at)
-                    .values(status="posting_to_tally", tally_post_started_at=datetime.utcnow(),
-                            tally_post_attempt_id=attempt_id, updated_at=datetime.utcnow())
-                    .execution_options(synchronize_session=False)
-                )
-                if claim.rowcount != 1:
+                try:
+                    user = await db.get(User, actor) if actor else None
+                    if not user or not user.is_active:
+                        raise HTTPException(403, "Queued posting requires a current approver.")
+                    await dispatch_voucher(
+                        voucher.id, client.tally_company, client.tally_host or "localhost",
+                        client.tally_port or 9000, False, db, user,
+                        queued_attempt=(connector_id, voucher.updated_at))
+                except HTTPException as exc:
                     await db.rollback()
-                    continue
-                await audit_log(db, "voucher", voucher.id, "tally_post_claimed", client_id=voucher.client_id,
-                                tenant_id=voucher.tenant_id, details={"via": "queue", "attempt_id": attempt_id})
-                await db.commit()
-
-            result = await _post_to_tally_sync(
-                voucher, company, client.tally_host or "localhost", client.tally_port or 9000,
-                bool(client.tally_edu_mode), client_obj=client,
-                party_data=documents.get(voucher.document_id),
-                attempt_id=attempt_id,
-            )
-
-            async with AsyncSessionLocal() as db:
-                fresh = (await db.execute(select(Voucher).where(
-                    Voucher.id == voucher.id, Voucher.tally_post_attempt_id == attempt_id,
-                ).with_for_update())).scalar_one_or_none()
-                if not fresh:
-                    continue
-                if result.get("offline"):
-                    fresh.status = QUEUED
-                    fresh.tally_post_started_at = None
-                    fresh.updated_at = datetime.utcnow()
-                    await audit_log(db, "voucher", fresh.id, "tally_queue_deferred", client_id=fresh.client_id,
-                                    tenant_id=fresh.tenant_id,
-                                    details={"via": "queue", "attempt_id": attempt_id,
-                                             "error": str(result.get("error", ""))[:500]})
+                    await audit_log(db, "voucher", voucher.id, "tally_queue_blocked",
+                        client_id=voucher.client_id, tenant_id=voucher.tenant_id,
+                        details={"actor_id": actor, "code": exc.status_code})
                     await db.commit()
-                    break
-                if result.get("success"):
-                    now = datetime.utcnow()
-                    fresh.tally_voucher_id = result.get("tally_voucher_id", "")
-                    fresh.tally_company = company
-                    fresh.tally_sync_at = now
-                    fresh.status = "synced_to_tally"
-                    fresh.updated_at = now
-                    await audit_log(db, "voucher", fresh.id, "posted_to_tally", client_id=fresh.client_id,
-                                    details={"tally_company": company, "via": "queue",
-                                             "tally_voucher_id": fresh.tally_voucher_id})
-                    verification = result.get("verification") if fresh.logistics_mode == "linked_notes" else await _verify_tally_voucher(
-                        client, company, str(fresh.id), fresh.voucher_date,
-                        entries=fresh.approved_entries or fresh.ledger_entries or [],
-                        narration=fresh.narration or "", voucher_number=fresh.voucher_number,
-                        bill_ref=fresh.bill_ref, reference_invoice=fresh.reference_invoice,
-                        stock_items=fresh.stock_items,
-                        delivery_notes=None if (fresh.voucher_type or "").lower() == "purchase" else fresh.delivery_notes,
-                        receipt_notes=(getattr(fresh, "receipt_notes", None) or fresh.delivery_notes) if (fresh.voucher_type or "").lower() == "purchase" else [],
-                        invoice_subtype=fresh.invoice_subtype,
-                        tally_master_id=fresh.tally_voucher_id, voucher_type=fresh.voucher_type,
-                    )
-                    verified = bool(verification.get("verified"))
-                    fresh.tally_verified_at = now if verified else None
-                    fresh.tally_verification = verification
-                    fresh.status = "synced_to_tally" if verified else "verification_failed"
-                    fresh.tally_post_started_at = None
-                    await audit_log(db, "voucher", fresh.id,
-                                    "tally_verified" if verified else "tally_verify_failed",
-                                    client_id=fresh.client_id, details={"via": "queue", "verification": verification})
-                elif result.get("ambiguous"):
-                    fresh.status = "verification_failed"
-                    fresh.tally_verified_at = None
-                    fresh.tally_post_started_at = None
-                    fresh.tally_verification = {"verified": False,
-                                                "reason": "Queued Tally write response was ambiguous; manual recovery required.",
-                                                "attempt_id": attempt_id,
-                                                "error": str(result.get("error", ""))[:500]}
-                    fresh.updated_at = datetime.utcnow()
-                    await audit_log(db, "voucher", fresh.id, "tally_post_ambiguous", client_id=fresh.client_id,
-                                    tenant_id=fresh.tenant_id, details={"via": "queue", **fresh.tally_verification})
-                else:
-                    # Tally rejected it: keep it approved for a person to fix.
-                    fresh.status = "approved"
-                    fresh.tally_post_started_at = None
-                    fresh.updated_at = datetime.utcnow()
-                    await audit_log(db, "voucher", fresh.id, "tally_post_failed", client_id=fresh.client_id,
-                                    tenant_id=fresh.tenant_id,
-                                    details={"via": "queue", "attempt_id": attempt_id,
-                                             "error": str(result.get("error", ""))[:500]})
-                await db.commit()
+                except Exception:
+                    await db.rollback()
+                    logger.exception("Queued voucher requires recovery id=%s", voucher.id)
     except Exception:
         logger.exception("[TallyQueue] Retry failed for connector=%s", connector_id)
     finally:
@@ -196,7 +111,7 @@ async def alert_stale_queue() -> int:
         rows = (
             await db.execute(
                 select(Voucher, Client, Tenant)
-                .join(Client, Client.id == Voucher.client_id)
+                .join(Client, (Client.id == Voucher.client_id) & (Client.tenant_id == Voucher.tenant_id))
                 .join(Tenant, Tenant.id == Voucher.tenant_id)
                 .where(
                     Voucher.status == QUEUED,
