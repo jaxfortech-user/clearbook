@@ -873,6 +873,60 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         return BatchApproval(reviewed=True,items=[ReviewedItem(document_id=r.document_id,fingerprint=r.fingerprint)
                                                  for r in (waiting,purchase)])
 
+    async def test_settlement_party_and_refund_follow_the_source(self):
+        from datetime import datetime
+        from app.api.v1.documents import settlement_party
+        from app.models.audit_log import AuditLog
+        from app.services.accounting_pipeline import refresh_settlement
+        async def refresh(): await refresh_settlement(self.db,self.doc,self.v,self.client,self.user)
+        def reset(kind,party='Company A'):
+            self.v.voucher_type=kind; self.v.party_name=party; self.v.bill_ref='CN-1'; self.v.status='draft'
+            self.v.ledger_entries=[dict(ledger_name='Buyer',is_debit=kind=='Payment',amount=68.25,bill_ref='CN-1'),
+                                   dict(ledger_name='Bank',is_debit=kind!='Payment',amount=68.25)]
+            self.doc.declared_side='our_payment_voucher' if kind=='Payment' else 'our_receipt_voucher'
+            # The issuer of our own voucher is us; extraction can put either name in either slot.
+            self.doc.extracted_data=dict(vendor_name='Company A',vendor_address='Ours',buyer_name='Buyer',buyer_address='Theirs')
+            self.session.commit()
+        for kind in ('Payment','Receipt'):
+            reset(kind)
+            self.assertEqual(settlement_party(self.doc,self.client),('Buyer','Theirs'))
+            await refresh()
+            self.assertEqual((self.v.party_name,self.v.party_address,self.v.bill_ref),('Buyer','Theirs','CN-1'))
+            await refresh()
+        self.assertEqual(self.session.query(AuditLog).filter_by(action='settlement_party_corrected').count(),2)
+        # A party a person chose, disagreeing rows and submitted entries are never rewritten.
+        reset('Payment','Someone Else'); await refresh(); self.assertEqual(self.v.party_name,'Someone Else')
+        reset('Payment'); self.v.ledger_entries=[{**self.v.ledger_entries[0],'ledger_name':'Third'},self.v.ledger_entries[1]]
+        await refresh(); self.assertEqual(self.v.party_name,'Company A')
+        reset('Payment'); self.v.status='pending_approval'; await refresh(); self.assertEqual(self.v.party_name,'Company A')
+        for kind,credit_kind in (('Payment','Credit Note'),('Receipt','Debit Note')):
+            reset(kind)
+            credit=Voucher(id='credit-'+kind,tenant_id='tenant-a',client_id='company-a',voucher_type=credit_kind,bill_ref='CN-1',
+                reference_invoice='INV-1',voucher_date=date(2026,5,18),party_name='Buyer',amount=68.25,currency='AED',
+                status='draft',created_by='x')
+            self.session.add(credit); self.session.commit()
+            with self.assertRaises(HTTPException) as caught: await refresh()
+            self.assertIn('Waiting for CN-1',caught.exception.detail)
+            self.assertEqual((self.v.party_name,self.v.bill_ref),('Buyer','CN-1'))
+            credit.status='posted_to_tally'; credit.tally_verified_at=datetime(2026,5,19); self.session.commit()
+            await refresh()
+            self.assertEqual((self.v.bill_ref,self.v.ledger_entries[0]['bill_ref']),('INV-1','INV-1'))
+            self.assertNotIn('bill_ref',self.v.ledger_entries[1])
+            await refresh(); self.assertEqual(self.v.bill_ref,'INV-1')
+            self.session.delete(credit); self.session.commit()
+
+    async def test_direct_sale_names_only_its_own_unposted_purchases(self):
+        from app.services.accounting_pipeline import purchases_to_post
+        self.v.voucher_type='Sales'; self.v.stock_items=[dict(name='Reel')]
+        def buy(pk,**change):
+            self.session.add(Voucher(**{**dict(id=pk,tenant_id='tenant-a',client_id='company-a',voucher_type='Purchase',
+                bill_ref=pk,voucher_date=date(2026,5,18),party_name='S',amount=1,currency='AED',status='draft',
+                created_by='x',stock_items=[dict(name='reel')]),**change}))
+        buy('PI-1'); buy('late',voucher_date=date(2026,6,1)); buy('other',stock_items=[dict(name='Kit')])
+        buy('foreign',client_id='company-b'); buy('gone',status='rejected')
+        self.session.commit()
+        self.assertEqual(await purchases_to_post(self.db,self.v),['PI-1'])
+
     async def test_return_waits_for_its_own_original_to_be_verified(self):
         from datetime import datetime
         from app.services.accounting_pipeline import check_return_original

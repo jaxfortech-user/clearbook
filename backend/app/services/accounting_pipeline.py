@@ -174,11 +174,66 @@ async def check_return_original(db, v):
         Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
     if len(rows)!=1 or (rows[0].status in POSTED and rows[0].tally_verified_at):
         return  # The existing return checks handle a missing, repeated or verified original.
-    error=HTTPException(422,f'Waiting for {rows[0].bill_ref} to be posted and verified in Tally. '
-                            'This return is checked again automatically.')
+    raise waiting_for_posting([rows[0].bill_ref],'return')
+
+
+def waiting_for_posting(refs, kind):
+    names=', '.join(sorted({str(r) for r in refs}))
+    error=HTTPException(422,f'Waiting for {names} to be posted and verified in Tally. '
+                            f'This {kind} is checked again automatically.')
     error.review_issues=[dict(code='posting_dependency',category='workflow_review',message=error.detail,
-                              fields=['reference_invoice_number'],subject=rows[0].bill_ref)]
-    raise error
+                              fields=['reference_invoice_number'],subject=names)]
+    return error
+
+
+async def purchases_to_post(db, v):
+    """Unposted purchases of this sale's items, dated no later than the sale."""
+    names={str(row.get('name') or '').casefold() for row in v.stock_items or []}
+    rows=(await db.execute(select(Voucher).where(Voucher.tenant_id==v.tenant_id,Voucher.client_id==v.client_id,
+        Voucher.voucher_type=='Purchase',Voucher.voucher_date<=v.voucher_date,Voucher.tally_verified_at.is_(None),
+        Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
+    return [p.bill_ref or p.id for p in rows
+            if names & {str(row.get('name') or '').casefold() for row in p.stock_items or []}]
+
+
+async def refresh_settlement(db, doc, v, client, user):
+    """Correct machine-set party and refund details on an unsubmitted receipt or payment."""
+    from app.api.v1.documents import SETTLEMENT_SIDES, settlement_party
+    from app.services.audit_service import log
+    from app.services.linked_tally import inventory_key
+    if v.status!='draft' or v.approved_at or v.tally_linked_posting or v.voucher_type not in ('Receipt','Payment') \
+            or doc.declared_side not in SETTLEMENT_SIDES or v.accounting_context:
+        return
+    entries=v.ledger_entries or []
+    billed=[e for e in entries if e.get('bill_ref')]
+    if len(billed)!=1:
+        return
+    audit=dict(client_id=client.id,tenant_id=client.tenant_id,actor=user.email)
+    own={inventory_key(client.name),inventory_key(client.tally_company)}
+    if inventory_key(v.party_name) in own:
+        name,address=settlement_party(doc,client)
+        if inventory_key(name) not in own and inventory_key(billed[0].get('ledger_name'))==inventory_key(name):
+            await log(db,'voucher',v.id,'settlement_party_corrected',details=dict(previous=v.party_name,current=name),**audit)
+            v.party_name,v.party_address=name,address
+    if inventory_key(billed[0].get('ledger_name'))!=inventory_key(v.party_name):
+        return
+    # A refund names the credit note. Tally holds that credit on the original invoice.
+    kind='Credit Note' if v.voucher_type=='Payment' else 'Debit Note'
+    ref=str(billed[0]['bill_ref']).strip()
+    credits=(await db.execute(select(Voucher).where(Voucher.tenant_id==client.tenant_id,Voucher.client_id==client.id,
+        Voucher.voucher_type==kind,func.lower(Voucher.bill_ref)==ref.casefold(),
+        func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
+        Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
+    if len(credits)!=1:
+        return
+    credit=credits[0]
+    if credit.status not in POSTED or not credit.tally_verified_at:
+        await db.commit()
+        raise waiting_for_posting([credit.bill_ref],'refund')
+    if credit.reference_invoice:
+        v.ledger_entries=[{**e,'bill_ref':credit.reference_invoice} if e.get('bill_ref') else e for e in entries]
+        v.bill_ref=credit.reference_invoice
+        await log(db,'voucher',v.id,'refund_allocated',details=dict(credit=credit.bill_ref,invoice=credit.reference_invoice),**audit)
 
 
 REVIEWABLE = ('ready_for_review', 'awaiting_purchase')
@@ -311,9 +366,13 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
                             item.batch not in catalog['batches'].get(item.name,[])):
                             raise HTTPException(422,'Review the return warehouse and batch')
                     if v.voucher_type == 'Sales':
-                        from app.services.linked_tally import verify_direct_stock, LinkedPostingError
+                        from app.services.linked_tally import verify_direct_stock, InsufficientStock, LinkedPostingError
                         try:
                             await verify_direct_stock(client, v, details, catalog)
+                        except InsufficientStock as exc:
+                            refs=await purchases_to_post(db,v)
+                            if refs: raise waiting_for_posting(refs,'sale') from exc
+                            raise HTTPException(422, str(exc)) from exc
                         except LinkedPostingError as exc:
                             raise HTTPException(422, str(exc)) from exc
     if live:
@@ -617,6 +676,7 @@ async def prepare_document(db,doc,user,*,decision=None):
             raise
         v=(await db.execute(select(Voucher).where(Voucher.document_id==doc.id,Voucher.tenant_id==doc.tenant_id,
             Voucher.status.notin_(['rejected','cancelled_in_tally'])))).scalar_one()
+    await refresh_settlement(db,doc,v,client,user)
     if v.status=='draft' and not v.tally_linked_posting:
         replacement = await _refresh_nonstock_draft(db, doc, v, client, user)
         if replacement:
@@ -660,6 +720,14 @@ async def prepare_document(db,doc,user,*,decision=None):
         gateway=TallyGateway(client,client.tally_company,v.voucher_date,v.voucher_date)
         catalog=await gateway.inventory_masters({s.name for s in details.stock_items})
         details,mappings,learned=_resolve_source_locations(details,catalog,client)
+        if v.voucher_type=='Sales' and details.logistics_mode!='linked_notes':
+            # Without a delivery note, use the warehouse printed on the invoice itself.
+            from app.services.linked_tally import inventory_key
+            printed=normalize_logistics_locations(doc.extracted_data or {})
+            places=[g for g in catalog['godowns'] if inventory_key(g)==inventory_key(printed.get('godown'))]
+            if len(places)==1 and not printed.get('location_review'):
+                details.stock_items=[row if row.godown else row.model_copy(update={'godown':places[0]})
+                                     for row in details.stock_items]
         payload=details.model_dump(mode='json')
         v.stock_items=payload['stock_items']; v.delivery_notes=payload['delivery_notes']; v.receipt_notes=payload['receipt_notes']
         updated_mappings={**(client.tally_inventory_mappings or {}),catalog['company_guid']:mappings}

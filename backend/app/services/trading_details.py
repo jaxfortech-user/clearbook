@@ -290,16 +290,19 @@ def verify_stock_readback(node, stock_items, voucher_type=None):
                     actual_allocations[(name, ledger, (cc.findtext("NAME") or "").casefold())] += abs(Decimal(cc.findtext("AMOUNT") or "0"))
             else:
                 actual_allocations[(name, ledger, "")] += abs(Decimal(allocation.findtext("AMOUNT") or "0"))
-    if voucher_type and voucher_type.casefold() in ('credit note','debit note'):
+    kind = (voucher_type or '').casefold()
+    placed_sale = (kind == 'sales' and all(item.get('godown') for item in stock_items)
+                   and any(item.get('batch') for item in stock_items))
+    if kind in ('credit note','debit note') or placed_sale:
         expected_locations, actual_locations = defaultdict(lambda:[Decimal(0),Decimal(0)]), defaultdict(lambda:[Decimal(0),Decimal(0)])
         for item in stock_items:
-            if not item.get('godown') or not item.get('batch'):
+            if not placed_sale and (not item.get('godown') or not item.get('batch')):
                 return False
-            key=(item['name'].casefold(),item['godown'].casefold(),item['batch'].casefold())
+            key=(item['name'].casefold(),item['godown'].casefold(),(item.get('batch') or 'Primary Batch').casefold())
             expected_locations[key][0]+=Decimal(str(item['quantity']))
             expected_locations[key][1]+=Decimal(str(item['amount']))
         for line in node.findall('.//ALLINVENTORYENTRIES.LIST'):
-            if (line.findtext('ISDEEMEDPOSITIVE') or '').casefold() != ('no' if voucher_type.casefold()=='debit note' else 'yes'):
+            if (line.findtext('ISDEEMEDPOSITIVE') or '').casefold() != ('no' if kind in ('debit note','sales') else 'yes'):
                 return False
             for batch in line.findall('BATCHALLOCATIONS.LIST'):
                 key=((line.findtext('STOCKITEMNAME') or '').casefold(),

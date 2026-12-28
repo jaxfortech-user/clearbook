@@ -166,3 +166,54 @@ class CommonBookkeepingTests(unittest.IsolatedAsyncioTestCase):
             catalog['godowns'].append('Other')
             with self.assertRaisesRegex(LinkedPostingError,'warehouse'): await verify_direct_stock(client,v,details,catalog)
 
+    async def test_batch_sale_without_a_note_is_proved_by_exact_location(self):
+        from app.services.linked_tally import InsufficientStock
+        from app.services.trading_details import TradingDetails, verify_stock_readback
+        from app.api.v1.tally import _build_voucher_xml
+        from xml.etree.ElementTree import fromstring
+        line = dict(name='Reel', quantity=4, unit_price=65, per='Pcs', amount=260, ledger_name='Sales Account',
+                    godown='Main', batch='C01')
+        client = NS(tally_company='Company')
+        v = NS(id='v',bill_ref='SI-2',voucher_type='Sales',voucher_date=date(2026,6,13))
+        catalog = dict(stock_items=[dict(name='Reel',batchwise=True)],godowns=['Main','Other'])
+        def details(**change):
+            return TradingDetails(invoice_subtype='item_invoice', stock_items=[{**line,**change}])
+        target='app.services.linked_tally.TallyGateway.availability_issues'
+        with patch(target,new=AsyncMock(return_value=[])) as check:
+            await verify_direct_stock(client,v,details(),catalog)
+            sent=check.await_args.args[0][0]
+            self.assertEqual((sent['voucher_type'],sent['details']['date'],sent['items'][0]['godown'],sent['items'][0]['batch']),
+                             ('Delivery Note','2026-06-13','Main','C01'))
+            check.reset_mock()
+            for bad in (dict(godown=''),dict(godown='Unknown'),dict(batch='')):
+                with self.assertRaisesRegex(LinkedPostingError,'warehouse'):
+                    await verify_direct_stock(client,v,details(**bad),catalog)
+            check.assert_not_awaited()
+        with patch(target,new=AsyncMock(return_value=[dict(message='needs 4; available 0')])):
+            with self.assertRaises(InsufficientStock): await verify_direct_stock(client,v,details(),catalog)
+        xml=_build_voucher_xml('Company','Sales',v.voucher_date,'',[dict(ledger_name='Buyer',amount=260,is_debit=True),
+            dict(ledger_name='Sales Account',amount=260,is_debit=False)],stock_items=[line],invoice_subtype='item_invoice')
+        self.assertTrue(verify_stock_readback(fromstring(xml),[line],voucher_type='Sales'))
+        for old,new in (('>C01<','>C02<'),('>Main<','>Other<')):
+            self.assertFalse(verify_stock_readback(fromstring(xml.replace(old,new)),[line],voucher_type='Sales'))
+        plain={k:x for k,x in line.items() if k not in ('godown','batch')}
+        self.assertTrue(verify_stock_readback(fromstring(xml),[plain],voucher_type='Sales'))
+
+    async def test_refund_uses_only_the_verified_credit_balance(self):
+        from app.services.bill_ledger import validate_settlement
+        from fastapi import HTTPException
+        from unittest.mock import MagicMock
+        for kind,side in (('Payment','ar'),('Receipt','ap')):
+            result=MagicMock();result.scalars.return_value.all.return_value=[]
+            db=NS(execute=AsyncMock(return_value=result));client=NS(id='company',tenant_id='tenant')
+            v=NS(voucher_type=kind,party_name='Party',voucher_date=date(2026,6,16),approved_entries=None,
+                ledger_entries=[dict(ledger_name='Party',bill_ref='INV-1',is_debit=kind=='Payment',amount=68.25)])
+            def bill(balance):
+                return patch('app.services.bill_ledger.bill_rows',AsyncMock(return_value=[
+                    dict(party='Party',reference='INV-1',side=side,outstanding=Decimal(balance))]))
+            with bill('-68.25'): await validate_settlement(db,client,v)
+            for balance in ('-68','0','68.25'):
+                with bill(balance), self.assertRaises(HTTPException): await validate_settlement(db,client,v)
+            result.scalars.return_value.all.return_value=[NS(party_name='Party',approved_entries=v.ledger_entries)]
+            with bill('-68.25'), self.assertRaises(HTTPException): await validate_settlement(db,client,v)
+
