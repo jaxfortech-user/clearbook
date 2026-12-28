@@ -40,7 +40,8 @@ async def collect(db, client):
         Voucher.id,Voucher.document_id,Voucher.client_id,Voucher.tenant_id,Voucher.status,
         Voucher.approved_entries,Voucher.ledger_entries,Voucher.tally_voucher_id,Voucher.tally_company,
         Voucher.tally_verification,Voucher.tally_verified_at,Voucher.stock_items,Voucher.voucher_type,
-        Voucher.amount,Voucher.currency,Voucher.tax_amount,Voucher.accounting_context))
+        Voucher.amount,Voucher.currency,Voucher.tax_amount,Voucher.accounting_context,
+        Voucher.receipt_notes,Voucher.delivery_notes))
     links = await rows(DocumentRelationship,DocumentRelationship.state.in_(["confirmed","rejected","stale"]),columns=(
         DocumentRelationship.tenant_id,DocumentRelationship.client_id,DocumentRelationship.source_document_id,
         DocumentRelationship.related_document_id,DocumentRelationship.kind,DocumentRelationship.state,
