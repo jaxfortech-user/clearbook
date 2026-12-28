@@ -55,6 +55,7 @@ const path=require('node:path');
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
    if(url.pathname.endsWith('/continuous-validation'))body={state:'checked',checked_at:'2026-05-20T10:00:00Z',documents:1,vouchers:1,total:1,
+     setup_plan:{blocked:1,priorities:[{message:"Verify the shared ledger.",documents:1}],statements:{s:{file:"bank.pdf",token:"abc",count:4}},returns:[]},
      master_health:{complete:false,bound:true,fresh:["units"],stale:["stock_items"],missing:["ledger_names"],counts:{units:0},times:{}},
      connection:{assigned:true,pc:true,tally:false,company:null,preparing:3},
      checks:{extracted:1,balanced:1,bank_corroborated:2,verified_dependencies:3,bank_transactions:5,bank_matches:2,invoices_outstanding:4},counts:{conflict:1},findings:[{severity:'conflict',area:'Source',code:'line_vat',fields:['vat_amount'],message:'Review VAT variance',occurrences:4,documents:[]}]};
@@ -102,15 +103,18 @@ const path=require('node:path');
   await page.screenshot({path:path.join('test-results','autopilot.png'),fullPage:true,animations:'disabled'});
   const checks=page.getByRole('region',{name:'Continuous checks'});
   await checks.getByText("Catalog incomplete").waitFor();
+  await checks.getByText("Company setup and follow-up").waitFor();
+  await checks.getByText(/4 rows prepared/).click();
+  await checks.getByText("Verify company masters first.").waitFor();
   await checks.getByText(/PC online · Tally unconfirmed/).waitFor();
   await checks.getByText("3 preparation jobs pending").waitFor();
-  await checks.locator('summary').click();
+  await checks.locator('summary').filter({hasText:/conflicts/}).click();
   await checks.getByText('Review VAT variance').waitFor();
   await checks.getByText('2 of 5 statement entries matched to verified postings').waitFor();
   await checks.getByText(/4 outstanding/).waitFor();
   await checks.getByText('4 related findings').waitFor();
   await checks.getByText(/and 2 bank movements/).waitFor();
-  await checks.locator('summary').click();
+  await checks.locator('summary').filter({hasText:/conflicts/}).click();
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
   await page.getByRole('button',{name:'Review decisions',exact:true}).click();

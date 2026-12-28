@@ -56,7 +56,7 @@ async function test() {
           json = { state: "queued" };
         } else {
           previews.push(body);
-          json = { review_key: "preview-" + previews.length, masters: { company: "Example", groups: [],
+          json = { impact:{scope:"direct",files:["sale.pdf","delivery.pdf"]}, review_key: "preview-" + previews.length, masters: { company: "Example", groups: [],
             units: [], warehouses:body.warehouses, rows: body.parties, items: body.items, existing_items: [], existing_parties: [] } };
         }
       }
@@ -68,6 +68,8 @@ async function test() {
     await page.goto(origin + "/clients/sample?tab=tally");
     const approve = page.getByRole("button", { name: "Approve and verify selected masters" });
     await approve.waitFor();
+    await page.getByText("2 documents in direct review scope").click();
+    await page.getByText("delivery.pdf",{exact:true}).waitFor();
     assert.deepEqual(previews[0].parties, [party]);
     assert.equal(previews[0].items.length, 1);
     assert.match(previews[0].ledger_csv, /Cash-in-Hand/);

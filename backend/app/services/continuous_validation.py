@@ -103,7 +103,7 @@ async def process_one(factory=AsyncSessionLocal):
                                       " AND change_id=txid_current()"),scope)
                 result = await asyncio.to_thread(assess,*inputs,batch=batch)
                 from app.services.decision_jobs import schedule
-                result["resolution_version"]=3
+                result["resolution_version"]=4
                 result["generation"]=uuid.uuid4().hex
                 await schedule(db,client,inputs[1],inputs[4],inputs[2],result)
                 await db.execute(text("""UPDATE company_validation SET result=cast(:result AS jsonb),
@@ -126,7 +126,7 @@ async def queue_legacy_reports(factory=AsyncSessionLocal):
             SELECT c.tenant_id,c.id FROM clients c
             LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
             WHERE c.is_active AND c.tenant_id IS NOT NULL
-              AND (v.result->>'resolution_version') IS DISTINCT FROM '3'
+              AND (v.result->>'resolution_version') IS DISTINCT FROM '4'
               AND NOT EXISTS (SELECT 1 FROM validation_changes q
                               WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ON CONFLICT DO NOTHING
@@ -200,7 +200,7 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
         raise HTTPException(404,"Company unavailable.")
     if row.failures:
         return dict(state="retrying",retry_at=row.retry_at)
-    if row.dirty or not row.summary or row.summary.get("resolution_version")!=3:
+    if row.dirty or not row.summary or row.summary.get("resolution_version")!=4:
         return dict(state="pending")
     from app.core.tally_tunnel import tunnel_manager
     pc = bool(row.connector_id and tunnel_manager.is_connected(row.connector_id))
@@ -210,3 +210,13 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
                       refresh=(row.jobs or {}).get("catalog_read"),preparing=row.preparing)
     return dict(state="checked",checked_at=row.checked_at,release=row.release,connection=connection,
                 total=row.total,findings=row.findings or [],**row.summary)
+
+@router.post("/{client_id}/continuous-validation/statements/{document_id}/{token}")
+async def create_statement_draft(client_id:str, document_id:str, token:str,
+                                 db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.statement_drafts import save_statement
+    client = await db.scalar(select(Client).filter_by(id=client_id,tenant_id=user.tenant_id,
+                                                      is_active=True).with_for_update())
+    if not client or not user.tenant_id:
+        raise HTTPException(404,"Company unavailable.")
+    return await save_statement(db,client,user,document_id,token)

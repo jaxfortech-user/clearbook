@@ -66,7 +66,16 @@ async def schedule(db, client, docs, reviews, vouchers, result):
                   and not d.accounting_review and not nodes[d.id]["holds"] and
                   nodes[d.id]["version"] != old.get(d.id,{}).get("version")}
     needs_refresh = refresh_due(client,now)
-    if not candidates and not needs_refresh:
+    plan = result.get("setup_plan") or {}
+    discover = bool(result.get("master_health",{}).get("complete") and plan.get("discovery_key")
+                    and not needs_refresh)
+    if discover:
+        last = await db.scalar(text("""SELECT result->'setup_plan'->>'scheduled'
+            FROM company_validation WHERE tenant_id=:t AND client_id=:c"""),scope)
+        if last == plan["discovery_key"]:
+            plan["scheduled"] = last
+            discover = False
+    if not candidates and not needs_refresh and not discover:
         return
     # Never invent a service identity. Only reuse authorized extraction/preparation work.
     actor_rows = (await db.execute(select(AccountingJob.target_id,AccountingJob.actor_id)
@@ -77,7 +86,7 @@ async def schedule(db, client, docs, reviews, vouchers, result):
         .distinct(AccountingJob.target_id).order_by(AccountingJob.target_id,AccountingJob.created_at.desc(),
                                                    AccountingJob.id.desc()))).all()
     actors = dict(actor_rows)
-    if needs_refresh:
+    if needs_refresh or discover:
         # An authorized company discovery can outlive the original upload jobs.
         actor = next(iter(actors.values()),None)
         if not actor:
@@ -85,9 +94,13 @@ async def schedule(db, client, docs, reviews, vouchers, result):
                 .where(User.tenant_id==client.tenant_id,User.is_active.is_(True),
                        User.role.in_(["ca_admin","ca_staff"]),AccountingJob.tenant_id==client.tenant_id,
                        AccountingJob.client_id==client.id,AccountingJob.action.in_(["master_discovery","master_setup"]),
-                       AccountingJob.state=="done").order_by(AccountingJob.created_at.desc()).limit(1))
+                       AccountingJob.state.in_(["done","needs_attention"])).order_by(AccountingJob.created_at.desc()).limit(1))
         pending = await db.scalar(select(AccountingJob.id).filter_by(tenant_id=client.tenant_id,
             client_id=client.id,action="catalog_read").where(AccountingJob.state.in_(["queued","running","retry"])).limit(1))
+    if discover and actor:
+        from app.services.master_workflow import schedule_discovery
+        await schedule_discovery(db,client.id,client.tenant_id,actor)
+        plan["scheduled"] = plan["discovery_key"]
     if needs_refresh and actor and not pending:
         await enqueue(db,tenant_id=client.tenant_id, client_id=client.id,actor_id=actor,
                       action="catalog_read",target_id=client.id,

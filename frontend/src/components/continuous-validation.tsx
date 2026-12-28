@@ -4,7 +4,7 @@ import {useEffect, useState} from "react"
 import {api} from "@/lib/api"
 
 type Source = {id:string; name:string; position:number}
-type Finding = {area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string; vouchers?:string[]; occurrences?:number; related_reasons?:string[]}
+type Finding = {missing_drafts?:string[];area:string; code:string; severity:string; message:string; fields:string[]; documents:Source[]; voucher?:string; vouchers?:string[]; occurrences?:number; related_reasons?:string[]}
 type Coverage = {complete:boolean; bound:boolean; fresh:string[]; stale:string[]; missing:string[];
   counts:Record<string,number>; times:Record<string,string|null>}
 type Connection = {assigned:boolean; pc:boolean; tally:boolean; company:boolean|null; preparing:number;
@@ -41,13 +41,76 @@ function MasterHealth({health,link}:{health:Coverage;link:Connection}){
     <p className="mt-2">{link.preparing} preparation jobs pending{job?" · Last automatic refresh "+job.state.replaceAll("_"," ")+" · "+localTime(job.at):""}</p>
   </div>
 }
+type Statement = {file:string;token?:string;account?:string;count?:number;start?:string;end?:string;opening?:string;closing?:string}
+type SetupPlan = {
+  mode?:"refresh"|"empty_inventory"|"existing"; blocked:number; priorities:{message:string;documents:number}[];
+  returns:{physical:string;financial:string;movement:string;adjustment:string;direction:string;check_order:boolean}[];
+  statements:Record<string,Statement>
+}
+
+function BankDraft({client,id,row,ready}:{client:string;id:string;row:Statement;ready:boolean}){
+  const [busy,setBusy]=useState(false)
+  const [saved,setSaved]=useState(false)
+  const [message,report]=useState("")
+  async function save(){
+    if(!row.token||busy||saved)return
+    setBusy(true)
+    try{
+      await api.post("/api/v1/accounting-review/"+encodeURIComponent(client)+"/continuous-validation/statements/"+encodeURIComponent(id)+"/"+row.token,{})
+      setSaved(true)
+      report("Draft saved. Review the rows in Bank Reconciliation.")
+    }catch(error){report(error instanceof Error?error.message:"Could not save. Check Bank Reconciliation before retrying.")}
+    finally{setBusy(false)}
+  }
+  return <details className="my-2 rounded-lg border bg-white p-3">
+    <summary className="cursor-pointer font-medium">Bank statement · {row.file} · {row.token?row.count+" rows prepared":"Check source"}</summary>
+    {row.token?<><p className="mt-2">{row.account} · {row.start} to {row.end}</p>
+      <p>Opening {row.opening} · Closing {row.closing}</p>
+      <p>Saving creates unmatched rows for review. No Tally entries are posted.</p>
+      {ready?<button type="button" className="mt-2 rounded-lg bg-blue-800 px-3 py-2 text-white disabled:opacity-60" disabled={busy||saved} onClick={save}>
+        {saved?"Saved":busy?"Checking bank ledger…":"Save reconciliation draft"}</button>:<p>Verify company masters first.</p>}</>:
+      <p>Check the bank account, dates, duplicate movements and balances against the original.</p>}
+    {message&&<p role="status">{message}</p>}
+  </details>
+}
+
+function SetupPriorities({plan,client,ready,masters}:{plan:SetupPlan;client:string;ready:boolean;masters?:()=>void}){
+  if(!plan.priorities.length&&!plan.returns.length&&!Object.keys(plan.statements).length)return null
+  return <div className="my-3 rounded-xl bg-slate-50 p-4 text-sm [overflow-wrap:anywhere]">
+    <h4 className="font-semibold">Company setup and follow-up</h4>
+    {!!plan.priorities.length&&<>
+      {plan.mode==="empty_inventory"&&<p className="my-1">Tally returned no stock items. Set up inventory only for goods this company tracks.</p>}
+      {plan.mode==="refresh"&&<p className="my-1">Refresh the incomplete catalog before creating accounts.</p>}
+      <p className="mb-2">{plan.blocked} documents awaiting masters. Start with shared requirements. A document can appear more than once.</p>
+      <ol className="divide-y divide-slate-200">{plan.priorities.map((r,i)=><li key={i} className="py-2">
+        <strong>{r.documents} {r.documents===1?"document":"documents"}</strong> · {r.message}
+      </li>)}</ol>
+      {masters&&<button type="button" className="rounded-lg border bg-white px-3 py-2 font-medium text-blue-800" onClick={masters}>Review company setup plan</button>}
+    </>}
+    {plan.returns.map((r,i)=><div className="my-2 rounded-lg border bg-white p-3" key={i}>
+      <strong>Separate stock and credit dates</strong>
+      <p>{r.movement} · Check stock {r.direction} against {r.physical}.</p>
+      <p>{r.adjustment} · Review {r.financial} as a financial adjustment. Avoid counting stock twice.</p>
+      {r.check_order&&<p>Credit precedes the return. Verify the sequence.</p>}
+    </div>)}
+    {Object.entries(plan.statements).map(([id,row])=><BankDraft key={client+id+row.token} client={client} id={id} row={row} ready={ready}/>)}
+  </div>
+}
+
 type Snapshot = {
+  setup_plan?:SetupPlan;
   master_health?:Coverage;connection?:Connection;
   state:"checked"; checked_at:string; documents:number; vouchers:number; total:number;
   findings:Finding[]; counts:Record<string,number>; checks:Record<string,number>; catalog_checked?:string
 } | {state:"pending"|"retrying"|"offline"}
 
 export function ContinuousValidation({client,openSource,masters,evidence}:{
+  client:string;openSource:(doc:Source)=>void;masters?:()=>void;evidence:()=>void
+}){
+  return <CompanyValidation key={client} client={client} openSource={openSource} masters={masters} evidence={evidence}/>
+}
+
+function CompanyValidation({client,openSource,masters,evidence}:{
   client:string;openSource:(doc:Source)=>void;masters?:()=>void;evidence:()=>void
 }){
   const [offset,page]=useState(0)
@@ -88,6 +151,7 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
     <p className="my-2 text-sm">{checks.extracted||0} of {data.documents} originals extracted · {checks.balanced||0} of {data.vouchers} journals balanced · {checks.readbacks||0} of {checks.posted||0} postings with saved verification</p>
     {data.master_health&&data.connection&&<MasterHealth health={data.master_health} link={data.connection}/>}
     {data.master_health&&<p className="mb-2 text-sm">{checks.stage_master_review||0} documents need master review · {checks.stage_accounting_review||0} need accounting review · {checks.stage_ready_for_review||0} ready for review</p>}
+    {data.setup_plan&&<SetupPriorities plan={data.setup_plan} client={client} masters={masters} ready={!!data.master_health?.complete}/>}
     <details>
       <summary className="cursor-pointer font-medium text-blue-800">
         {data.total?[String(counts.conflict||0)+" conflicts",String(counts.review||0)+" to review",String(counts.open||0)+" open",String(counts.info||0)+" informational"].join(" · "):
@@ -103,7 +167,7 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
         <div className="rounded-lg border border-slate-200 p-3">
           <h4 className="font-semibold">Bank reconciliation</h4>
           <p>{checks.bank_transactions? (checks.bank_matches||0)+" of "+checks.bank_transactions+" statement entries matched to verified postings":"No reconciliation entries available"}</p>
-          <p className="mt-1 text-slate-600">{checks.bank_unmatched||0} unverified · {checks.bank_held||0} held for statement checks</p>
+          {!!checks.bank_transactions&&<p className="mt-1 text-slate-600">{checks.bank_unmatched||0} unverified · {checks.bank_held||0} held for statement checks</p>}
         </div>
       </div>}
       <p className="text-sm text-slate-600">VAT comparisons {checks.vat_comparisons||0} · Company tax IDs matched {checks.company_ids||0} · Confirmed links {checks.confirmed_links||0} · Bank matches {checks.bank_matches||0} · Stock items matched {checks.stock_matches||0}</p>
@@ -117,6 +181,7 @@ export function ContinuousValidation({client,openSource,masters,evidence}:{
           <strong className={f.severity==="conflict"?"text-red-800":"text-slate-800"}>{f.area} · {f.severity==="info"?"For information":f.severity}</strong>
           {(f.occurrences||0)>1&&<span className="ml-2 inline-block rounded bg-blue-50 px-2 text-blue-900">{f.occurrences} related findings</span>}
           <p>{f.message}</p>
+          {f.missing_drafts?.length&&<p>Draft waiting on review · {f.missing_drafts.join(", ")}</p>}
           {f.related_reasons?.map(reason=><p key={reason} className="text-slate-600">{reason}</p>)}
           {f.area==="Masters"&&(masters?<button className="py-1 font-semibold text-blue-800 underline" onClick={masters}>Review company masters</button>:<small>Ask a senior accountant to review company masters.</small>)}
           {["Bank","Settlement","Evidence"].includes(f.area)&&<button className="py-1 font-semibold text-blue-800 underline" onClick={evidence}>Compare document links</button>}

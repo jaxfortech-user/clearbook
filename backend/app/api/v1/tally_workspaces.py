@@ -85,6 +85,8 @@ async def create_workspace(client_id: str, body: WorkspaceCreate, db=Depends(get
     await read_chart(workspace, catalog, optional=True)
     workspace.tally_setup = build_setup(workspace, catalog)
     workspace.tally_last_sync = datetime.utcnow()
+    from app.services.master_workflow import after_connection
+    await after_connection(db,workspace,user)
     sync = await sync_sources(db, root, workspace)
     await log(db, 'client', workspace.id, 'tally_workspace_created', client_id=root.id,
         tenant_id=root.tenant_id, actor=user.email,

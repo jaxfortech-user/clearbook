@@ -43,6 +43,7 @@ type Ledger = Decision & { evidence?:Proof[]; name: string; group: string; selec
 type Work = { id: string; state: string; message?: string; updated: string };
 type Status = { master_discovery?: Work; master_setup?: Work };
 type Preview = {
+  impact?: {scope:string;files:string[]};
   review_key: string;
   masters: { company: string; rows: Party["data"][]; items: Item[]; units: string[]; groups: string[];
     existing_parties: string[]; existing_items: string[]; warehouses?:WarehouseChoice[] };
@@ -344,6 +345,11 @@ export function AutomaticMasters(props: Props) {
       </fieldset>
       {preview && <section className="my-4 rounded-lg border bg-white p-4">
         <strong>Final review · {preview.masters.company}</strong>
+        {preview.impact&&<details className="my-2 rounded-lg bg-blue-50 p-3 text-sm">
+          <summary className="cursor-pointer font-medium">{preview.impact.files.length} documents in {preview.impact.scope==="company"?"company-wide":"direct"} review scope</summary>
+          <p>After Tally verification, eligible drafts and linked documents will be rechecked. Reviewed and posted work remains protected.</p>
+          <ul className="max-h-40 overflow-auto">{preview.impact.files.map((file,i)=><li className="break-all" key={i}>{file}</li>)}</ul>
+        </details>}
         <p>New groups · {preview.masters.groups.join(", ") || "None"}<br/>New units · {preview.masters.units.join(", ") || "None"}</p>
         {plan.ledgers.some(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify") &&
           <p role="status" className="text-amber-800">This selection leaves required accounts unresolved. Affected vouchers still need review. {plan.ledgers.filter(l=>!l.selected && l.purpose==="Required by documents" && l.action!=="Verify").map(l=>l.name).join(", ")}</p>}

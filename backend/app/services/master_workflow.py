@@ -16,6 +16,14 @@ from app.services.master_proposals import generate
 ACTIVE = ("queued", "running", "retry")
 
 
+async def after_connection(db, client, user):
+    """The connecting accountant authorizes discovery only, including for an empty workspace."""
+    if (getattr(user,"role",None) in {"ca_admin","ca_staff"} and getattr(user,"is_active",False)
+            and client.tenant_id and user.tenant_id==client.tenant_id):
+        await db.flush()
+        await schedule_discovery(db,client.id,client.tenant_id,user.id)
+
+
 async def schedule_discovery(db, client_id, tenant_id, actor_id):
     # Serialize bursts of uploads without storing invoice data on queue records.
     client = (await db.execute(select(Client).where(Client.id == client_id,

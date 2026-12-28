@@ -146,6 +146,42 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as db:
             return await worker.dashboard("c",Response(),0,db,SimpleNamespace(tenant_id=tid,role="ca_staff"))
 
+    async def test_bank_draft_scoped_verified_and_single_use(self):
+        from test_setup_closure import statement
+        from app.services.master_catalog import build_setup,attach_chart
+        from xml.etree.ElementTree import fromstring
+        async with self.factory.begin() as db:
+            client=await db.get(Client,"c")
+            cat=dict(company="Example",company_guid="guid",synced_at=datetime.utcnow().isoformat(),
+                     stock_items=[],stock_groups=["Primary"],units=[],unit_precision={},godowns=[])
+            attach_chart(cat,{"trade account 7":fromstring('<LEDGER NAME="Trade account 7"><PARENT>Bank Accounts</PARENT></LEDGER>')})
+            client.tally_setup=build_setup(client,cat)
+            doc=await db.get(Document,"one")
+            doc.document_type="bank_statement"
+            doc.content_hash="b"*64
+            doc.extracted_data=statement()
+        await worker.process_one(self.factory)
+        view=await self.read()
+        token=view["setup_plan"]["statements"]["one"]["token"]
+        user=SimpleNamespace(id="user",tenant_id="t",role="ca_staff",is_active=True)
+        async def save(token):
+            async with self.factory() as db:
+                return await worker.create_statement_draft("c","one",token,db,user)
+        with patch("app.api.v1.company_setup.live_bank_accounts",return_value=["Trade account 7"]):
+            with self.assertRaises(HTTPException):
+                await save("obsolete")
+            user.tenant_id="other"
+            with self.assertRaises(HTTPException):
+                await save(token)
+            user.tenant_id="t"
+            attempts=await asyncio.gather(save(token),save(token),return_exceptions=True)
+            self.assertEqual(sum(isinstance(r,dict) for r in attempts),1,attempts)
+            self.assertEqual(sum(isinstance(r,HTTPException) and r.status_code==409 for r in attempts),1,attempts)
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM bank_transactions WHERE NOT is_matched")),2)
+        await worker.process_one(self.factory)
+        self.assertFalse((await self.read())["setup_plan"]["statements"])
+
     async def test_reconnect_requeues_once_for_authorized_open_company(self):
         from app.models.user import User
         from app.models.accounting_work import AccountingJob
@@ -167,6 +203,8 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
                 request_key="past",action="prepare",state="done"))
         await worker.process_one(self.factory)
         self.assertTrue((await self.read())["master_health"]["complete"])
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM accounting_jobs WHERE action='master_discovery'")),1)
         with patch.object(tunnel_manager,"company_open",return_value=False):
             await reconnected(self.factory,"t","pc")
         with patch.object(tunnel_manager,"company_open",return_value=True):

@@ -151,7 +151,12 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
         combined = {"masters": plan, "ledgers": ledger_plan, "generation_key": body.generation_key}
         approval = chart.fingerprint(combined)
         if not body.review_key:
-            return {**combined, "review_key": approval}
+            from app.services.review_controls import affected_documents
+            targets = affected_documents(result,plan,ledger_plan)
+            files = result.get("source_files",{})
+            return {**combined, "review_key": approval,
+                    "impact": {"scope":"company" if targets is None else "direct",
+                               "files":sorted(files[k] for k in (files if targets is None else targets))}}
         if approval != body.review_key:
             raise HTTPException(409, "Selection changed. Review the complete setup again.")
         return await queue_batch(db, client, user, result, plan if body.parties or body.items or body.warehouses else None,

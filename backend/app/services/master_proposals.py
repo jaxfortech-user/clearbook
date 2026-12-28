@@ -418,10 +418,14 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         stock[key(row["name"])] = dict(name=row["name"], unit=row["unit"], parent_group=row["parent"],
             batchwise=row["batchwise"], decimal_places=catalog["unit_precision"].get(row["unit"]),
             existing=True, source="Tally", confidence=100, reason="Live Tally item")
+    conflicts = set()
     for party in parties:
+        if key(party.name) in people:
+            conflicts.add(key(party.name))
+            warnings.append(f"{party.name} · Multiple saved parties share this name. Verify identity and role.")
+            continue
         people[key(party.name)] = dict(data={f: getattr(party, f) for f in PartyInput.model_fields},
                                       source="Saved party", saved=True, sources=[], confidence=90)
-    conflicts = set()
     invoices = defaultdict(list)
     for doc in documents:
         data = doc.extracted_data
@@ -486,7 +490,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             cash = str(data.get("cash_account") or "").strip()
             if data.get("document_type") == "contra_voucher" and named_cash(cash) and data.get("account_evidence"):
                 ledger(cash, "Cash-in-Hand", doc.file_name, False, score)
-            if statement and data.get("bank_name") and data.get("account_number"):
+            if statement and not bank and data.get("bank_name") and data.get("account_number"):
                 bank = f"{data['bank_name']} - {data['account_number']}"
             if not statement and named_cash(bank):
                 ledger(bank, "Cash-in-Hand", doc.file_name, False, score)
@@ -495,7 +499,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                     ledger(bank, "Bank Accounts", doc.file_name, False, score)
                 else:
                     warnings.append(f"{doc.file_name} · Confirm the bank ledger for {bank}.")
-            if statement and bank and data.get("bank_name") and data.get("account_number") and re.search(r"\bbank\b", bank, re.I):
+            if statement and bank and data.get("bank_name") and data.get("account_number") and not named_cash(bank) and key(bank) not in {"bank","bank account"}:
                 ledger(bank, "Bank Accounts", doc.file_name, score=score)
             if doc.declared_side == "bank_charges_voucher":
                 ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
@@ -570,13 +574,17 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
             if not any(equivalent_account(r["name"]) == equivalent_account(label)
                        and r["group"] == parent and r["source"] == "Tally" for r in ledgers.values()):
                 ledger(label, parent, doc.file_name, False, score)
-        if str(data.get("vat_rate")) in {"5", "5.0", "5.00"}:
+        from app.services.setup_closure import tax_rate
+        vat = tax_rate(data)
+        if vat and (vat=="5" or "vat" in str(data.get("tax_type") or "").lower()
+                    or re.search(r"\bVAT\b", str(data.get("source_text") or ""),re.I)):
             tax_score = scoped_quality(data, score, ("vat_rate", "vat_amount", "total_amount", "subtotal"))
             confirmed = bool(re.fullmatch(r"[0-9]{15}", client.trn or "") and
                              re.fullmatch(r"[0-9]{15}", draft["trn"] or "") and
                              re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(data.get("vat_amount"))) and
                              Decimal(str(data["vat_amount"])) > 0)
-            ledger("Input VAT 5%" if supplier else "Output VAT 5%", "Duties & Taxes", doc.file_name, confirmed, tax_score)
+            ledger(("Input" if supplier else "Output")+f" VAT {vat}%", "Duties & Taxes",
+                   doc.file_name, confirmed and vat=="5", tax_score)
         goods = any(line_kind(line) == "stock" for line in lines)
         goods_score = min((scoped_quality(data, score, tuple(
             f"line_items.{i}.{field}" for field in ("description", "quantity", "unit_price")
@@ -641,6 +649,18 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                 warnings.append(str(exc))
                 continue
             item(line["description"], line["unit"], "Pending voucher", bool(line.get("batch")))
+    # Punctuation variants are candidates for review, never proof of identity.
+    from unicodedata import normalize
+    variants = defaultdict(set)
+    for name in sorted(set(nodes) | set(people)):
+        compact = "".join(c for c in normalize("NFKC",name) if c.isalnum())
+        if compact:
+            variants[compact].add(name)
+    for names in variants.values():
+        affected = names.intersection(people)
+        if len(names)>1 and affected:
+            conflicts.update(affected)
+            warnings.append("Check similar party names before creating a ledger · "+", ".join(sorted(names)))
     identity_conflicts(people, nodes, conflicts, warnings)
     for k, person in people.items():
         person["invoices"] = invoices[k]

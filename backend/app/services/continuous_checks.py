@@ -301,6 +301,8 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
         mapped[inventory_key(ledger.name)].add(inventory_key(ledger.tally_name))
     mappings = (client.tally_inventory_mappings or {}).get(setup.get("company_guid"),{})
     aliases = mappings.get("stock_items",{})
+    live_names = {inventory_key(n) for n in catalog.get("ledger_names",[])}
+    journal_gaps = defaultdict(set)
     journals = {}
     verified = set()
     for v in active.values():
@@ -345,6 +347,10 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
                 targets = mapped.get(inventory_key(name))
                 if targets and (len(targets)!=1 or "" in targets):
                     flag("Masters","ledger_mapping",ids,f"Check ambiguous saved ledger mapping for {name}.",["ledger_name"],voucher=v.id)
+                elif ledger_ok and v.status=="draft" and v.document_id in docs:
+                    target = next(iter(targets)) if targets else inventory_key(name)
+                    if target not in live_names:
+                        journal_gaps[target].add(v.document_id)
             source = eligible.get(v.document_id)
             if source and _type(source) in INVOICES | CREDITS | PAYMENTS:
                 data = _doc_data(source)
@@ -381,6 +387,14 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
         if key and len(rows)>1:
             flag("Posting","duplicate_posting",[v.document_id for v in rows],"Multiple postings share an original or Tally ID.",severity="conflict")
 
+    for finding in findings.values():
+        if finding["code"]=="ledger_missing":
+            label = finding["message"].removeprefix("Review the mapping for ").removesuffix(" in Tally Setup.")
+            journal_gaps[inventory_key(label)].difference_update(d["id"] for d in finding["documents"])
+    for target, waiting in journal_gaps.items():
+        if waiting:
+            flag("Masters","ledger_missing",waiting,
+                 f"Review the mapping for {target} in Tally Setup.",["ledger_name"])
     totals, seen = Counter(),set()
     for tx in transactions:
         totals[tx.reconciliation_id] += tx.credit-tx.debit
@@ -431,6 +445,9 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     checks["bank_unmatched"] = len(transactions)-checks["bank_matches"]
     checks["bank_transactions"] = len(transactions)
     results = group_actions(consolidate(explain(findings.values(),nodes,docs,catalog if bound else {})))
-    return dict(documents=len(docs),vouchers=len(active),checks=dict(checks),findings=results,
+    from app.services.setup_closure import grouped_findings, plan
+    results = grouped_findings(results)
+    setup_plan = plan(client, docs, nodes, coverage, banks, results, active, verified, catalog, checks)
+    return dict(setup_plan=setup_plan,documents=len(docs),vouchers=len(active),checks=dict(checks),findings=results,
                 decision_graph=nodes,master_health=coverage,
                 counts=dict(Counter(x["severity"] for x in results)),catalog_checked=setup.get("checked_at") if bound else None)

@@ -15,18 +15,28 @@ def proposals(sources, catalog, mappings, conflicts=()):
         live[key(name)].append(name)
     from collections import Counter
     counts = Counter(key(s) for s in sources)
+    import unicodedata
+    def compact(label):
+        return "".join(c for c in unicodedata.normalize("NFKC",key(label)) if c.isalnum())
+    variants = defaultdict(list)
+    for name in names:
+        variants[compact(name)].append(name)
     result = []
     for source in sorted(sources):
         mapped = mappings.get(key(source))
         matches = live.get(key(mapped or source), [])
         ambiguous = (key(source) in conflicts or len(matches)>1 or counts[key(source)]>1
                      or mapped and key(mapped)!=key(source) and key(source) in live)
+        variants_here = variants.get(compact(source),[]) if not mapped and not matches else []
+        ambiguous = ambiguous or len(variants_here)>1
         target = matches[0] if len(matches)==1 and not ambiguous else ""
         create = bool(not matches and not ambiguous and not mapped and key(source) not in
                       {"primary","main location","none","unknown","n/a","default","-"} and
                       any(c.isalpha() for c in source) and len(source)<=80 and all(c.isprintable() for c in source))
-        suggestion = None
-        if not (matches or ambiguous or mapped) and source.isascii():
+        suggestion = variants_here[0] if variants_here and not ambiguous else None
+        if suggestion:
+            create = False
+        if not (suggestion or matches or ambiguous or mapped) and source.isascii():
             candidate = _unique_inventory_match(source, names, "godowns")
             if candidate and candidate.isascii() and len(live[key(candidate)]) == 1:
                 suggestion = candidate

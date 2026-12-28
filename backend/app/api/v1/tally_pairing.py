@@ -147,6 +147,8 @@ async def connect_pc_company(pc, body, db, user):
     await read_chart(root, catalog, optional=True)
     root.tally_setup = build_setup(root, catalog)
     root.tally_last_sync = datetime.utcnow()
+    from app.services.master_workflow import after_connection
+    await after_connection(db,root,user)
     await log(db, 'client', root.id, 'tally_pc_paired', client_id=root.id, tenant_id=root.tenant_id,
         actor=user.email, details={'connector_id': pc, 'company_guid': catalog['company_guid']})
     await db.commit()

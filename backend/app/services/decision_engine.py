@@ -148,6 +148,10 @@ def graph(client, documents, active, batch, findings, supported, states, catalog
         if kind in {"credit_invoice","refund_credit","settlement_invoice","return_credit"}:
             if link["review_status"] in ("rejected","stale") or link["status"]=="conflict" or counts[slot(link)]>1:
                 holds[a].add("relationship_review")
+    # Do not let a verified payment for one allocation promote a different row
+    # referencing the same document. Require one active edge per pair.
+    pairs = Counter((r["kind"],r["documents"][0]["id"],r["documents"][1]["id"])
+                    for r in links if r["review_status"]!="rejected")
     for link in links:
         a, kind, locator = slot(link)
         b = link["documents"][1]["id"]
@@ -157,7 +161,7 @@ def graph(client, documents, active, batch, findings, supported, states, catalog
         if state in ("suggested", "confirmed"):
             if link["status"] == "conflict" or counts[slot(link)] != 1 or holds[a] or holds[b]:
                 state = "blocked"
-            elif ((a, b) in verified and kind in {"settlement_invoice", "credit_invoice",
+            elif (pairs[kind,a,b]==1 and (a, b) in verified and kind in {"settlement_invoice", "credit_invoice",
                                                    "refund_credit", "bank_transaction"}):
                 state = "source_verified"
         for src, dst, direction in ((a, b, "out"), (b, a, "in")):
@@ -235,6 +239,9 @@ def group_actions(items):
         match = re.fullmatch(r"(?:Match or create (.+) in company Tally Setup|Choose a verified Tally godown for (.+))",
                              row["message"])
         matches = stock.get((match[1] or match[2]).casefold(),[]) if match else []
+        if len(matches)>1:
+            ids = {d["id"] for d in row["documents"]}
+            matches = [option for option in matches if ids and ids.issubset({d["id"] for d in option["documents"]})]
         if len(matches)==1 and row["severity"]=="review" and row["area"]=="Masters":
             root=matches[0]
             root["occurrences"]+=row["occurrences"]

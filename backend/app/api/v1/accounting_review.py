@@ -301,6 +301,12 @@ async def decide_batch_relationship(client_id:str,relationship_id:str,body:Relat
             _relationship_fingerprint(related)!=row.related_fingerprint):
         row.state='stale'; row.updated_at=datetime.utcnow(); await db.commit()
         raise HTTPException(409,'A source changed after this suggestion. Refresh batch analysis before deciding.')
+    if body.action=="confirm":
+        from app.services.relationship_sync import synchronize
+        from app.services.setup_closure import confirmable
+        analysis=await synchronize(db,client)
+        if not confirmable(row,analysis,body.version):
+            raise HTTPException(409,"The current batch no longer supports this link. Refresh and review the source or competing allocation.")
     row.state='confirmed' if body.action=='confirm' else 'rejected'
     row.reviewed_by=user.email; row.reviewed_at=datetime.utcnow(); row.updated_at=row.reviewed_at
     from app.services.audit_service import log as audit_log

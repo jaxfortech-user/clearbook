@@ -64,11 +64,13 @@ class PairingTests(unittest.IsolatedAsyncioTestCase):
                 pairing.tunnel_manager, 'company_names', return_value=['Workshop']), patch(
                 'app.api.v1.tally_workspaces.root_company', AsyncMock(return_value=root)), patch(
                 'app.services.linked_tally.TallyGateway') as gateway, patch(
-                'app.services.audit_service.log', AsyncMock()):
+                'app.services.audit_service.log', AsyncMock()), patch(
+                'app.services.master_workflow.schedule_discovery', AsyncMock()) as discover:
             gateway.return_value.inventory_masters = AsyncMock(return_value=catalog)
             result = await pairing.connect_existing_company('pc',
                 pairing.PairCompany(client_id='client', tally_company='Workshop'), self.db, self.admin)
             gateway.return_value.inventory_masters.assert_awaited_once()
+            discover.assert_awaited_once_with(self.db,'client','firm','admin')
             self.assertEqual(root.tally_setup['company_guid'], 'guid')
             self.assertTrue(result['connected'])
 

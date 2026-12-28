@@ -46,6 +46,9 @@ def require_dependencies(proposal, items, choices):
     for row in proposal["items"]:
         if row["name"] not in selected:
             continue
+        requested = next(i for i in items if i.name==row["name"])
+        if getattr(requested,"decimal_places",6)<(row.get("decimal_places") or 0):
+            raise HTTPException(409, f"Keep the quantity precision required for {row['name']}.")
         for place in row.get("warehouses", []):
             if not place["verified"] and place["name"] not in approved:
                 raise HTTPException(409, f"Match or approve warehouse {place['name']} before selecting {row['name']}.")
