@@ -943,4 +943,10 @@ async def generate(db, client, user, *, discovery=False):
                         batch["verified"] = True
     proposal["source_versions"] = {d.id: d.updated_at.isoformat() for d in documents}
     proposal["source_files"] = {d.id: d.file_name for d in documents}
+    from app.services.company_readiness import readiness
+    from app.models.company_policy import CompanyPolicy
+    policy = await db.scalar(select(CompanyPolicy).where(CompanyPolicy.tenant_id == client.tenant_id,
+        CompanyPolicy.client_id == client.id, CompanyPolicy.company_guid == guid))
+    proposal["policy"] = {"revision": policy.revision, "values": policy.policy} if policy else {"revision": 0, "values": {}}
+    proposal["readiness"] = readiness(proposal, catalog)
     return {**proposal, "generation_key": chart.fingerprint(proposal)}, catalog, nodes, saved

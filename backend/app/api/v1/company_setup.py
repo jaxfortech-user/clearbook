@@ -154,7 +154,18 @@ async def generated_import(client_id: str, body: GeneratedSelection, db=Depends(
             from app.services.review_controls import affected_documents
             targets = affected_documents(result,plan,ledger_plan)
             files = result.get("source_files",{})
+            from app.services.company_readiness import impact
+            from app.services.linked_tally import inventory_key
+            projection = result.get("readiness") or {"masters":[]}
+            selected_names = {inventory_key(p.name) for p in body.parties}
+            selected_names.update(inventory_key(i.name) for i in body.items)
+            if ledger_plan:
+                selected_names.update(inventory_key(r["name"]) for r in ledger_plan["rows"])
+            selected_warehouses = {inventory_key(w.source) for w in body.warehouses}
+            selected_ids = [r["id"] for r in projection["masters"]
+                if inventory_key(r["label"]) in (selected_warehouses if r["kind"]=="warehouses" else selected_names)]
             return {**combined, "review_key": approval,
+                    "readiness_impact": impact(projection, selected_ids) if "version" in projection else None,
                     "impact": {"scope":"company" if targets is None else "direct",
                                "files":sorted(files[k] for k in (files if targets is None else targets))}}
         if approval != body.review_key:
@@ -467,3 +478,61 @@ async def reconnect_company(client_id: str, body: ReconnectApproval, db=Depends(
     await db.commit()
     await refresh_company(db, client)
     return {"setup": client.tally_setup}
+
+class PolicyApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    company_guid: str = Field(min_length=1, max_length=255)
+    expected_revision: int = Field(ge=0)
+    confirmed: bool = Field(strict=True)
+    currency: str = Field(pattern="^[A-Z]{3}$")
+    tax_registered: bool | None = None
+    vat_rate: float | None = Field(default=None, ge=0, le=100)
+    capitalization_threshold: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    inventory_tracking: bool | None = None
+
+
+@router.get("/{client_id}/tally-setup/accounting-policy")
+async def read_policy(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.models.company_policy import CompanyPolicy
+    client = await scoped_client(client_id, db, user)
+    guid = (client.tally_setup or {}).get("company_guid")
+    row = await db.scalar(select(CompanyPolicy).filter_by(tenant_id=client.tenant_id,
+        client_id=client.id, company_guid=guid)) if guid else None
+    return {"company_guid":guid, "revision":row.revision if row else 0, "policy":row.policy if row else {}}
+
+
+@router.put("/{client_id}/tally-setup/accounting-policy")
+async def approve_policy(client_id: str, body: PolicyApproval, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.models.company_policy import CompanyPolicy
+    from app.services.audit_service import log
+    from datetime import datetime
+    if user.role != "ca_admin" or not user.is_active or not user.tenant_id:
+        raise HTTPException(403, "A company administrator must approve accounting policies.")
+    client = await scoped_client(client_id, db, user, lock=True)
+    if client.tenant_id != user.tenant_id or not body.confirmed:
+        raise HTTPException(403, "Confirm the policy for your own company.")
+    if not body.company_guid or body.company_guid != (client.tally_setup or {}).get("company_guid"):
+        raise HTTPException(409, "Verify the connected company first.")
+    row = await db.scalar(select(CompanyPolicy).filter_by(tenant_id=client.tenant_id,
+        client_id=client.id, company_guid=body.company_guid).with_for_update())
+    if (row.revision if row else 0) != body.expected_revision:
+        raise HTTPException(409, "Policy changed. Reload before approving.")
+    if body.vat_rate is not None and body.tax_registered is not True:
+        raise HTTPException(422, "Confirm tax registration before setting a tax rate.")
+    policy = body.model_dump(exclude={"company_guid","expected_revision","confirmed"})
+    previous = row.policy if row else {}
+    if not row:
+        row = CompanyPolicy(tenant_id=client.tenant_id,client_id=client.id,company_guid=body.company_guid,
+                            revision=1,policy=policy,verified_by=user.id,updated_at=datetime.utcnow())
+        db.add(row)
+    else:
+        row.revision += 1
+        row.policy, row.verified_by, row.updated_at = policy,user.id,datetime.utcnow()
+    await log(db,"client",client.id,"accounting_policy_approved",tenant_id=client.tenant_id,
+              client_id=client.id,actor=user.email,details={"company_guid":body.company_guid,
+              "revision":row.revision,"previous":previous,"policy":policy})
+    from sqlalchemy import text
+    await db.execute(text("INSERT INTO validation_changes(tenant_id,client_id) VALUES (:t,:c) ON CONFLICT DO NOTHING"),
+                     {"t":client.tenant_id,"c":client.id})
+    await db.commit()
+    return {"revision":row.revision,"policy":policy}
