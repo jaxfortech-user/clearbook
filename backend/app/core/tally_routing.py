@@ -289,10 +289,16 @@ async def _import_scoped(client, payload, connector, key):
     )
     validate_export(identity)
     live = xml_root(await _dispatch(client, identity, connector, key))
-    companies = list(live.iter("COMPANY"))
-    if (len(companies) != 1 or (companies[0].get("NAME") or companies[0].findtext("NAME")) != name
-            or [g.text for g in companies[0].findall("GUID")] != [guid]):
-        raise LinkedPostingError("The live Tally company does not match the approved destination.")
+    # Tally can add summary counters such as <COMPANY>0</COMPANY> to its reply.
+    # Use the same exact-name identity as every other company read.
+    companies = [n for n in live.iter("COMPANY")
+                 if (n.get("NAME") or n.findtext("NAME") or "").strip() == name.strip()]
+    guids = {(g.text or "").strip() for n in companies for g in n.findall("GUID")}
+    if len(companies) != 1 or guids != {guid.strip()}:
+        reason = ("company not returned" if not companies else "more than one company returned"
+                  if len(companies) > 1 else "company ID differs" if any(guids) else "company ID missing")
+        raise LinkedPostingError("The live Tally company does not match the approved destination "
+                                 f"({reason}). This write was not sent.")
     async with dispatch_fence(client, nodes[0] if nodes else None):
         response = await _dispatch(client, payload, connector, key)
         xml_root(response)
