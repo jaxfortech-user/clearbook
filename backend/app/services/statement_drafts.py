@@ -64,7 +64,55 @@ def proposal(client, doc):
                 start=str(header["period_start"]),end=str(header["period_end"]))
 
 
-async def save_statement(db, client, user, document_id, token):
+def printed_proof(client, doc):
+    """Automatic drafts require a complete independent reconstruction of printed rows."""
+    from types import SimpleNamespace
+    from app.services.source_recovery import statement_from_text
+    from app.services.linked_tally import inventory_key
+    data = _doc_data(doc)
+    if (not isinstance(data.get("extraction_coverage") or {},dict) or data.get("source_text_method")!="pdf_text" or data.get("corrected_fields")
+            or data.get("source_evidence_review") or data.get("resolution_hold")
+            or getattr(doc,"corrections",None) or getattr(doc,"accounting_review",None)
+            or data.get("extraction_coverage") and not data["extraction_coverage"].get("complete")):
+        return False
+    try:
+        printed = statement_from_text(data.get("source_text") or "")
+        if (not printed or not printed.get("account_holder") or not printed.get("bank_account")
+                or any(data.get(k) and inventory_key(data[k])!=inventory_key(printed.get(k))
+                       for k in ("bank_name","account_number")) or
+                inventory_key(printed["account_holder"]) not in
+                {inventory_key(client.tally_company),inventory_key(getattr(client,"name",None))}
+                or data.get("account_holder") and inventory_key(data["account_holder"])!=inventory_key(printed["account_holder"])
+                or printed["currency"]!=data.get("currency") or printed["currency"]!="AED"):
+            return False
+        original, rows = prepare_statement(SimpleNamespace(extracted_data=printed))
+        saved, movements = prepare_statement(doc)
+        return original==saved and rows==movements
+    except (ArithmeticError,ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def statement_status(client, doc, draft, coverage, catalog, banks):
+    from app.services.linked_tally import inventory_key
+    if not draft:
+        return "Verify the statement source, period, account and balances."
+    if not coverage["complete"]:
+        return "Refresh the company master lists."
+    start, end = date.fromisoformat(draft["start"]), date.fromisoformat(draft["end"])
+    if getattr(client,"period_locked_until",None) and start<=client.period_locked_until:
+        return "The statement overlaps a locked period."
+    key = inventory_key(draft["account"])
+    names = [n for n in catalog.get("ledger_names",[]) if inventory_key(n)==key]
+    if len(names)!=1 or names[0].casefold()!=draft["account"].casefold():
+        return "Verify or create the exact bank ledger in company setup."
+    for bank in banks:
+        if (inventory_key(bank.bank_account)==key and getattr(bank,"period_start",None)
+                and getattr(bank,"period_end",None) and bank.period_start<=end and bank.period_end>=start):
+            return "Review the overlapping period in Bank Reconciliation."
+    return None
+
+
+async def save_statement(db, client, user, document_id, token, *, automatic=False):
     from app.api.v1.company_setup import live_bank_accounts
     from app.services.audit_service import log
     from app.services.master_catalog import health
@@ -75,13 +123,21 @@ async def save_statement(db, client, user, document_id, token):
                           id=document_id).with_for_update())
     if not doc or doc.corrections or doc.status in ("archived","uploaded","processing","failed") or not doc.content_hash:
         raise HTTPException(409,"Verify the active statement original.")
-    current = await db.scalar(text("""
-        SELECT result->'setup_plan'->'statements'->CAST(:d AS text)->>'token'
+    preview = await db.scalar(text("""
+        SELECT result->'setup_plan'->'statements'->CAST(:d AS text)
         FROM company_validation WHERE tenant_id=:t AND client_id=:c AND failures=0
         AND NOT EXISTS (SELECT 1 FROM validation_changes WHERE tenant_id=:t AND client_id=:c)
-    """),scope)
-    if not token or token!=current or token!=(proposal(client,doc) or {}).get("token") or not health(client)["complete"]:
+    """),scope) or {}
+    if (not token or token!=preview.get("token") or token!=(proposal(client,doc) or {}).get("token")
+            or not health(client)["complete"]):
         raise HTTPException(409,"Evidence changed. Check the updated statement preview.")
+    if preview.get("blocker"):
+        raise HTTPException(409,preview["blocker"])
+    if automatic:
+        archived = await db.scalar(select(BankReconciliation.id).filter_by(
+            tenant_id=client.tenant_id,client_id=client.id,source_document_id=doc.id).limit(1))
+        if preview.get("automatic") is not True or archived or not printed_proof(client,doc):
+            raise HTTPException(409,"Recheck the printed statement and previous drafts.")
     header, rows = prepare_statement(doc)
     if client.period_locked_until and header["period_start"]<=client.period_locked_until:
         raise HTTPException(409,"The statement overlaps a locked period.")
@@ -102,6 +158,9 @@ async def save_statement(db, client, user, document_id, token):
         (Rec.period_start<=header["period_end"]) & (Rec.period_end>=header["period_start"]))).limit(1))
     if prior:
         raise HTTPException(409,"This statement or bank period already exists. Review it in Bank Reconciliation.")
+    if await db.scalar(text("""SELECT 1 FROM validation_changes
+            WHERE tenant_id=:t AND client_id=:c LIMIT 1"""),scope):
+        raise HTTPException(409,"Evidence changed while checking the bank account. Review the refreshed statement.")
     rec = Rec(tenant_id=client.tenant_id,client_id=client.id,filename=doc.file_name,
               source_document_id=doc.id,status="draft",**header)
     db.add(rec)
@@ -109,6 +168,6 @@ async def save_statement(db, client, user, document_id, token):
     db.add_all([BankTransaction(tenant_id=client.tenant_id,reconciliation_id=rec.id,bank_account=account,
                                 is_matched=False,**row) for row in rows])
     await log(db,"bank_reconciliation",rec.id,"statement_draft_created",actor=user.id,
-              tenant_id=client.tenant_id,client_id=client.id,details={"document":doc.id,"rows":len(rows)})
+              tenant_id=client.tenant_id,client_id=client.id,details={"automatic":automatic,"document":doc.id,"rows":len(rows)})
     await db.commit()
     return {"id":rec.id,"transactions":len(rows)}

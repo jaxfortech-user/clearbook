@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from app.services.batch_review import _doc_data, _type
 from app.services.decision_engine import digest
 from app.services.linked_tally import inventory_key
-from app.services.statement_drafts import proposal
+from app.services.statement_drafts import proposal, printed_proof, statement_status
 
 
 def prior_treatment(docs, vouchers, verified, catalog):
@@ -81,7 +81,21 @@ def plan(client, docs, nodes, coverage, banks, results, active, verified, catalo
                          or not getattr(doc,"content_hash",None)) else proposal(client,doc)
         if draft:
             checks["statement_rows_prepared"]+=draft["count"]
-        statements[key] = dict(file=doc.file_name,**(draft or {}))
+        reason = statement_status(client,doc,draft,coverage,catalog,banks)
+        statements[key] = dict(file=doc.file_name, blocker=reason, automatic=False, **(draft or {}))
+    accounts = defaultdict(list)
+    for key, row in statements.items():
+        if row.get("token"):
+            accounts[inventory_key(row["account"])].append((key,row))
+    conflicts = {d["id"] for r in results if r["severity"]=="conflict" for d in r["documents"]}
+    for account, candidates in accounts.items():
+        for key, row in candidates:
+            if any(other!=key and x["start"]<=row["end"] and x["end"]>=row["start"] for other,x in candidates):
+                row["blocker"] = "More than one source covers this bank period. Compare the originals."
+            if (not row["blocker"] and key not in conflicts
+                    and catalog.get("ledger_groups",{}).get(account) in {"Bank Accounts","Bank OD A/c","Bank OCC A/c"}
+                    and printed_proof(client,docs[key])):
+                row["automatic"] = True
     advise = prior_treatment(docs,active,verified,catalog)
     for item in results:
         if item["code"]=="capitalization_review" and len(item["documents"])==1:
@@ -100,10 +114,59 @@ def plan(client, docs, nodes, coverage, banks, results, active, verified, catalo
                                                "unit_precision","stock_groups","godowns")}]))
 
 
+def inventory_actions(rows):
+    """Combine the same requested item/unit, retaining each location and document.
+    Keep ambiguous identities, independent shortages and evidence conflicts separate.
+    """
+    groups = defaultdict(list)
+    covered = set()
+    for row in rows:
+        if row["code"]=="stock_master" and row.get("stock_context"):
+            name, unit, place = row["stock_context"]
+            groups[inventory_key(name),inventory_key(unit)].append(row)
+            covered.update(d["id"] for d in row["documents"])
+    for group in groups.values():
+        name, unit, _ = group[0]["stock_context"]
+        places = sorted({r["stock_context"][2] or "unassigned" for r in group})
+        for row in group:
+            row["message"] = f"Verify {name}, unit {unit}, quantity precision and warehouse ({', '.join(places)}) together."
+            row["locations"] = places
+            del row["stock_context"]
+    result = []
+    subjects = defaultdict(set)
+    for (item,unit), group in groups.items():
+        for r in group:
+            for d in r["documents"]:
+                subjects[item,d["id"]].add(unit)
+    for row in rows:
+        for prefix,suffix in (("Match or create "," in company Tally Setup"),("Choose a verified Tally godown for ","")):
+            if row.get("area")=="Masters" and row["severity"]=="review" and row["message"].startswith(prefix) and row["message"].endswith(suffix):
+                item = inventory_key(row["message"].removeprefix(prefix).removesuffix(suffix))
+                if row["documents"] and all(len(subjects[item,d["id"]])==1 for d in row["documents"]):
+                    row["dependency_code"]="stock_master"
+        if row["code"]=="stock_unit_mapping" and row["severity"]=="review" and row["documents"]:
+            row = {**row, "documents":[d for d in row["documents"] if d["id"] not in covered]}
+            if not row["documents"]:
+                continue
+        result.append(row)
+    return result
+
+
+def missing_drafts(rows):
+    causes = defaultdict(list)
+    for row in rows:
+        if row["severity"] in ("review","conflict"):
+            for doc in row["documents"]:
+                causes[doc["id"]].append(row["message"])
+    return [{**d,"reasons":list(dict.fromkeys(causes[d["id"]])) or [row["message"]]}
+            for row in rows if row["code"]=="no_voucher" for d in row["documents"]]
+
+
 def grouped_findings(rows):
     """Fold symptoms into an actionable finding without dropping a document or a safety hold."""
     by_doc = defaultdict(list)
     for row in rows:
+        row["events"] = row.get("occurrences",1)
         if row["severity"]=="review":
             for doc in row["documents"]:
                 by_doc[doc["id"]].append(row)
@@ -122,6 +185,8 @@ def grouped_findings(rows):
             row.update(documents=pending,occurrences=len(pending))
         if row["message"].startswith("Different return and credit dates"):
             row.update(code="split_return",message="Review the dated stock movement and financial credit separately. Check for an existing stock entry before recording any quantity.")
+        row["documents"] = list({d["id"]:d for d in row["documents"]}.values())
+        row["occurrences"] = len(row["documents"]) or row["events"]
         output.append(row)
     return output
 

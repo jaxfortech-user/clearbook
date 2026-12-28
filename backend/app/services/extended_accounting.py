@@ -55,9 +55,15 @@ class AccountingTerms(BaseModel):
     transaction_kind:Literal['invoice','advance_receipt','advance_payment','advance_tax_invoice','advance_application','retention_release']='invoice'
     advance_ledger:str|None=Field(default=None,max_length=255)
     advance_reference:str|None=Field(default=None,max_length=255)
+    asset_treatment:Literal['capitalize','expense']|None=None
+    asset_basis:str|None=Field(default=None,max_length=1000)
     reviewed_expense_ledger:str|None=Field(default=None,max_length=255)
     @model_validator(mode='after')
     def evidence(self):
+        if self.asset_treatment and (not self.asset_basis or not self.reviewed_expense_ledger or self.transaction_kind!='invoice'):
+            raise ValueError('Record the company policy basis and exact ledger for the asset decision')
+        if self.asset_basis and not self.asset_treatment:
+            raise ValueError('Select capitalization or expense treatment')
         if self.source_currency!='AED' and not (self.rate_date and self.rate_evidence):
             raise ValueError('Review the dated AED exchange rate and its evidence')
         if self.source_currency=='AED' and self.aed_per_unit!=1:
@@ -85,6 +91,44 @@ class AccountingTerms(BaseModel):
         from app.services.trading_details import require_xml_text
         require_xml_text(v for v in self.model_dump().values() if isinstance(v,str))
         return self
+
+def internal_purchase(data):
+    from app.services.line_classification import line_kind
+    lines = data.get("line_items")
+    return (data.get("document_type") in ("purchase_invoice","supplier_invoice")
+            and isinstance(lines,list) and bool(lines)
+            and all(isinstance(line,dict) and line_kind(line)=="asset" for line in lines))
+
+
+def check_asset_approval(doc,client,voucher):
+    if (doc.client_id,doc.tenant_id)!=(client.id,client.tenant_id):
+        raise HTTPException(409,"Verify the purchase source and company.")
+    if internal_purchase(doc.extracted_data or {}):
+        terms = reviewed_terms(doc,client)
+        if not terms or not terms.asset_treatment or not voucher.accounting_context:
+            raise HTTPException(409,"Review capitalization or expense treatment on the source before approval.")
+
+
+def asset_account(terms, catalog):
+    from app.services.linked_tally import inventory_key
+    name = terms.reviewed_expense_ledger
+    matches = [n for n in catalog.get("ledger_names",[]) if inventory_key(n)==inventory_key(name)]
+    groups = {"capitalize":{"Fixed Assets"}, "expense":{"Direct Expenses","Indirect Expenses"}}
+    return matches==[name] and catalog.get("ledger_groups",{}).get(inventory_key(name)) in groups.get(terms.asset_treatment,set())
+
+
+async def verify_asset_account(client, terms):
+    if not terms.asset_treatment:
+        return
+    from app.services.ledger_import import live
+    from app.services.master_catalog import attach_chart
+    guid = (client.tally_setup or {}).get("company_guid")
+    catalog = {}
+    if guid:
+        attach_chart(catalog, await live(client,guid))
+    if not asset_account(terms,catalog):
+        raise HTTPException(409,"Check the exact company ledger name and its fixed asset or expense group in Tally.")
+
 
 def source_hash(doc,version=3):
     data=doc.extracted_data or {}
@@ -126,6 +170,7 @@ async def validate_available_application(db,doc,client,voucher):
     context=getattr(voucher,'accounting_context',None)
     if not context:return
     terms=reviewed_terms(doc,client)
+    await verify_asset_account(client,terms)
     if terms.transaction_kind not in {'advance_application','retention_release'}:return
     data,_=prepare_source(doc.extracted_data,terms)
     try:
@@ -152,6 +197,12 @@ def prepare_source(data,terms):
     kind=data.get('document_type')
     invoice=kind in {'sales_invoice','purchase_invoice','credit_note'}
     lines=result.get('line_items') or []
+    if terms.asset_treatment:
+        if kind!='purchase_invoice' or not internal_purchase(data):
+            raise ValueError('Use this decision only for an internal-use purchase with one common treatment. Review mixed lines separately.')
+        result['invoice_subtype']='accounting_invoice'
+        for line in lines:
+            line['ledger_name']=terms.reviewed_expense_ledger
     if terms.reviewed_expense_ledger:result['default_expense_ledger']=terms.reviewed_expense_ledger
     if terms.allocations:
         source=str(data.get('source_text') or '').casefold()
@@ -256,6 +307,9 @@ def finish_suggestion(result,data,terms,context):
         if not party or value>=money(party['amount']):raise ValueError('Retention must be less than the invoice total')
         party['amount']=float(money(party['amount'])-value)
         entries.append(dict(ledger_name=terms.retention_ledger,is_debit=kind=='Sales',amount=float(value)))
+    if terms.asset_treatment and (result.get('stock_items') or not any(
+            e.get('is_debit') is True and e.get('ledger_name')==terms.reviewed_expense_ledger for e in entries)):
+        raise ValueError('Check the asset debit and remove any inventory allocation before proceeding.')
     result['entries']=entries
     context['expected_entries']=copy.deepcopy(entries)
     context['base_total']=str(result['total_amount']);context['base_tax']=str(data.get('vat_amount') or 0)

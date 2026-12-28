@@ -41,7 +41,7 @@ async def reconnected(factory, tenant_id, connector_id):
                 continue
             await db.execute(update(AccountingJob).where(AccountingJob.tenant_id==tenant_id,
                 AccountingJob.client_id==client.id,AccountingJob.state=="retry",
-                AccountingJob.action.in_(["decision_prepare","catalog_read","master_discovery","prepare"]),
+                AccountingJob.action.in_(["decision_prepare","catalog_read","master_discovery","prepare","statement_draft"]),
                 AccountingJob.result["wait_reason"].as_string()=="connection"
                 ).values(available_at=datetime.utcnow()))
             if not setup.get("refresh_requested"):
@@ -75,7 +75,9 @@ async def schedule(db, client, docs, reviews, vouchers, result):
         if last == plan["discovery_key"]:
             plan["scheduled"] = last
             discover = False
-    if not candidates and not needs_refresh and not discover:
+    statements = {key:r for key,r in plan.get("statements",{}).items() if r.get("automatic")}
+    candidates -= set(plan.get("statements",{}))
+    if not candidates and not needs_refresh and not discover and not statements:
         return
     # Never invent a service identity. Only reuse authorized extraction/preparation work.
     actor_rows = (await db.execute(select(AccountingJob.target_id,AccountingJob.actor_id)
@@ -86,6 +88,12 @@ async def schedule(db, client, docs, reviews, vouchers, result):
         .distinct(AccountingJob.target_id).order_by(AccountingJob.target_id,AccountingJob.created_at.desc(),
                                                    AccountingJob.id.desc()))).all()
     actors = dict(actor_rows)
+    for key,row in statements.items():
+        if key in actors and not needs_refresh:
+            job = await enqueue(db,tenant_id=client.tenant_id,client_id=client.id,
+                actor_id=actors[key],action="statement_draft",target_id=key,
+                request_key="statement:"+row["token"])
+            row["queued"] = job.state in ("queued","running","retry")
     if needs_refresh or discover:
         # An authorized company discovery can outlive the original upload jobs.
         actor = next(iter(actors.values()),None)
@@ -157,6 +165,28 @@ async def execute(db,job,user):
     client=await db.scalar(select(Client).filter_by(id=job.client_id,tenant_id=job.tenant_id,is_active=True))
     if not client:
         return {"state":"done","message":"Workspace no longer active."}
+    if job.action=="statement_draft":
+        if not await current(db,job):
+            if await db.scalar(text("SELECT 1 FROM validation_changes WHERE tenant_id=:t AND client_id=:c LIMIT 1"),
+                               dict(t=job.tenant_id,c=job.client_id)):
+                return waiting("validation")
+            return {"state":"done","message":"Statement no longer active."}
+        token = job.request_key.removeprefix("statement:")
+        current_token = await db.scalar(text("""
+            SELECT result->'setup_plan'->'statements'->CAST(:d AS text)->>'token'
+            FROM company_validation WHERE tenant_id=:t AND client_id=:c AND failures=0
+        """),dict(t=job.tenant_id,c=job.client_id,d=job.target_id))
+        if token!=current_token:
+            return {"state":"done","message":"Statement already handled or superseded."}
+        if not connected(client):
+            return waiting("connection")
+        from app.services.statement_drafts import save_statement
+        client = await db.scalar(select(Client).filter_by(id=job.client_id,tenant_id=job.tenant_id,
+            is_active=True).with_for_update().execution_options(populate_existing=True))
+        if not client:
+            return {"state":"done","message":"Company no longer active."}
+        result = await save_statement(db,client,user,job.target_id,token,automatic=True)
+        return {"state":"done",**result}
     if job.action=="catalog_read":
         from app.services.company_setup import refresh_company
         from app.services.linked_tally import LinkedPostingError

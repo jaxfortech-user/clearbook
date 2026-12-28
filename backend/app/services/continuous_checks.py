@@ -144,11 +144,11 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     checks = Counter()
     positions = {d.id:i for i,d in enumerate(documents)}
 
-    def flag(area, code, ids, message, fields=(), severity="review", voucher=None):
+    def flag(area, code, ids, message, fields=(), severity="review", voucher=None, **metadata):
         keys = sorted({i for i in ids if i in docs})
         paths = sorted(set(map(str,fields or [])))
         identity = (code,tuple(keys),tuple(paths),str(message),voucher)
-        findings[identity] = dict(area=area,code=code,severity=severity,message=str(message)[:500],
+        findings[identity] = dict(**metadata,area=area,code=code,severity=severity,message=str(message)[:500],
             fields=paths[:12],voucher=voucher,documents=[dict(id=i,name=docs[i].file_name,position=positions[i]) for i in keys])
 
     identities = defaultdict(list)
@@ -286,7 +286,8 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
         flag("Masters","ledger_unavailable",[],
              "Verify the current Tally ledger list before deciding which accounts need creation.",["ledger_name"])
     from app.services.decision_engine import asset_reviews
-    asset_reviews(eligible,ledgers,catalog if bound else {},active,flag,checks)
+    # Decisions bind to the exact retained source, never the normalized matching projection.
+    asset_reviews({key:docs[key] for key in eligible},ledgers,catalog if ledger_ok else {},active,flag,checks,client)
     if active and not bound and not any(f["code"]=="ledger_unavailable" for f in findings.values()):
         flag("Masters","catalog_unavailable",[],"Refresh the connected company's Tally masters. Master coverage is incomplete.")
     stock = defaultdict(list)
@@ -303,6 +304,15 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     aliases = mappings.get("stock_items",{})
     live_names = {inventory_key(n) for n in catalog.get("ledger_names",[])}
     journal_gaps = defaultdict(set)
+    display = {}
+    def remember(label):
+        if isinstance(label,str) and label.strip():
+            key = inventory_key(label)
+            if key not in display or (display[key].islower() and not label.islower()):
+                display[key] = " ".join(label.split())
+    for ledger in ledgers:
+        remember(ledger.tally_name)
+        remember(ledger.name)
     journals = {}
     verified = set()
     for v in active.values():
@@ -336,17 +346,20 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
                     place=location or "unassigned"
                     flag("Masters","stock_master",ids,
                          f"Verify {item['name']}, unit {item['per']}, quantity precision and warehouse ({place}) together.",
-                         ["stock_items","godown"],voucher=v.id)
+                         ["stock_items","godown"],voucher=v.id,
+                         stock_context=[item["name"],item["per"],location])
                 else:
                     checks["stock_matches"] += 1
         if v.document_id and v.document_id not in docs:
             flag("Evidence","missing_document",ids,"The voucher original is no longer active.",voucher=v.id)
         try:
             lines = journal(v.approved_entries if v.approved_entries is not None else v.ledger_entries)
+            for entry in (v.approved_entries if v.approved_entries is not None else v.ledger_entries):
+                remember(entry["ledger_name"])
             for name,_ in lines:
                 targets = mapped.get(inventory_key(name))
                 if targets and (len(targets)!=1 or "" in targets):
-                    flag("Masters","ledger_mapping",ids,f"Check ambiguous saved ledger mapping for {name}.",["ledger_name"],voucher=v.id)
+                    flag("Masters","ledger_mapping",ids,f"Check ambiguous saved ledger mapping for {display.get(inventory_key(name),name)}.",["ledger_name"],voucher=v.id)
                 elif ledger_ok and v.status=="draft" and v.document_id in docs:
                     target = next(iter(targets)) if targets else inventory_key(name)
                     if target not in live_names:
@@ -390,11 +403,16 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
     for finding in findings.values():
         if finding["code"]=="ledger_missing":
             label = finding["message"].removeprefix("Review the mapping for ").removesuffix(" in Tally Setup.")
+            remember(label)
             journal_gaps[inventory_key(label)].difference_update(d["id"] for d in finding["documents"])
     for target, waiting in journal_gaps.items():
         if waiting:
             flag("Masters","ledger_missing",waiting,
-                 f"Review the mapping for {target} in Tally Setup.",["ledger_name"])
+                 f"Review the mapping for {display.get(target,target)} in Tally Setup.",["ledger_name"])
+    for finding in findings.values():
+        if finding["code"]=="ledger_missing":
+            name = finding["message"].removeprefix("Review the mapping for ").removesuffix(" in Tally Setup.")
+            finding["message"] = f"Review the mapping for {display.get(inventory_key(name),name)} in Tally Setup."
     totals, seen = Counter(),set()
     for tx in transactions:
         totals[tx.reconciliation_id] += tx.credit-tx.debit
@@ -437,17 +455,21 @@ def assess(client, documents, vouchers, links, reviews, banks, transactions, led
             checks["bank_held"] += 1
         else:
             checks["bank_matches"] += 1
-    nodes = graph(client,docs.values(),active,batch,findings.values(),supported,states,catalog if bound else {})
+    from app.services.setup_closure import inventory_actions, missing_drafts
+    actions = inventory_actions(list(findings.values()))
+    nodes = graph(client,docs.values(),active,batch,actions,supported,states,catalog if bound else {})
     from app.services.decision_engine import readiness
-    readiness(nodes, findings.values(), active, reviews, coverage, checks, verified)
+    readiness(nodes, actions, active, reviews, coverage, checks, verified)
     checks["verified_dependencies"] = sum(1 for node in nodes.values() for edge in node["edges"]
                                            if edge[3]=="out" and edge[2]=="source_verified")
     checks["bank_unmatched"] = len(transactions)-checks["bank_matches"]
     checks["bank_transactions"] = len(transactions)
-    results = group_actions(consolidate(explain(findings.values(),nodes,docs,catalog if bound else {})))
+    results = group_actions(consolidate(explain(actions,nodes,docs,catalog if bound else {})))
     from app.services.setup_closure import grouped_findings, plan
+    missing = missing_drafts(results)
     results = grouped_findings(results)
     setup_plan = plan(client, docs, nodes, coverage, banks, results, active, verified, catalog, checks)
+    setup_plan["missing_drafts"] = missing
     return dict(setup_plan=setup_plan,documents=len(docs),vouchers=len(active),checks=dict(checks),findings=results,
                 decision_graph=nodes,master_health=coverage,
                 counts=dict(Counter(x["severity"] for x in results)),catalog_checked=setup.get("checked_at") if bound else None)

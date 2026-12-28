@@ -995,6 +995,8 @@ async def review_accounting_terms(doc_id: str, body: AccountingReviewRequest,
     except (ValueError,TypeError) as exc:raise HTTPException(422,str(exc)) from exc
     if client.period_locked_until and day<=client.period_locked_until:raise HTTPException(409,'The source accounting period is locked')
     await verify_company_identity(client,day)
+    from app.services.extended_accounting import verify_asset_account
+    await verify_asset_account(client,terms)
     doc.accounting_review=dict(terms=terms.model_dump(mode='json'),source_hash=source_hash(doc),
         source_hash_version=3,
         client_id=client.id,tenant_id=client.tenant_id,company_guid=client.tally_setup['company_guid'],
@@ -1338,7 +1340,10 @@ async def prepare_document_voucher(doc_id, db, user, *, decision=None):
     if accounting_terms and accounting_terms.reviewed_expense_ledger:
         data['default_expense_ledger']=accounting_terms.reviewed_expense_ledger
     vd = await _vendor_default_for(db, tenant_filter(user) or "system", doc.client_id, data)
-    if vd:
+    if accounting_terms and accounting_terms.asset_treatment:
+        from app.services.extended_accounting import verify_asset_account
+        await verify_asset_account(client_row,accounting_terms)
+    elif vd:
         data["default_expense_ledger"] = vd.expense_ledger
         if vd.cost_centre and not data.get("cost_centre"):
             data["cost_centre"] = vd.cost_centre

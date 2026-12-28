@@ -178,7 +178,7 @@ async def execute_job(job):
             raise HTTPException(403,'The requesting account is no longer authorised for this company')
         from app.services.subscriptions import subscription, require_active
         require_active(await subscription(db, job.tenant_id))
-        if job.action in ("decision_prepare","catalog_read"):
+        if job.action in ("decision_prepare","catalog_read","statement_draft"):
             from app.services.decision_jobs import execute
             return await execute(db,job,user)
         if job.action == "batch_analysis":
@@ -375,7 +375,7 @@ async def work_once():
     except Exception as exc:
         operation.cancel()
         await asyncio.gather(operation,return_exceptions=True)
-        if (job.action in ("prepare","catalog_read","decision_prepare","master_discovery")
+        if (job.action in ("prepare","catalog_read","decision_prepare","master_discovery","statement_draft")
                 and (isinstance(exc,ConnectionError) or isinstance(exc,TimeoutError)
                      and exc.__cause__ is None and str(exc))):
             from app.services.decision_jobs import waiting

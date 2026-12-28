@@ -25,12 +25,13 @@ export function AdvancedAccountingReview({id,updatedAt,source,savedReview,onSave
   if(!admin)return null;
   function change(key:string,value:string){setValues(v=>({...v,[key]:value}));setAttested(false);}
   const input=(key:string,label:string,type="text")=><label style={{display:"grid",gap:4}}>{label}<input aria-label={label} type={type} value={values[key]||""} onChange={e=>change(key,e.target.value)} style={{border:"1px solid #bbc8df",borderRadius:6,padding:8,minWidth:0}} /></label>;
-  const select=(key:string,label:string,options:[string,string][])=><label style={{display:"grid",gap:4}}>{label}<select aria-label={label} value={values[key]} onChange={e=>change(key,e.target.value)} style={{border:"1px solid #bbc8df",padding:8,borderRadius:6}}>{options.map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></label>;
+  const select=(key:string,label:string,options:[string,string][])=><label style={{display:"grid",gap:4}}>{label}<select aria-label={label} value={values[key]??""} onChange={e=>change(key,e.target.value)} style={{border:"1px solid #bbc8df",padding:8,borderRadius:6}}>{options.map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></label>;
   async function save(){
     setBusy(true);setMessage("");
     try{
       const terms:Record<string,unknown>={...savedReview?.terms};
       for(const [key,value] of Object.entries(values))if(value)terms[key]=value;
+      if(!values.asset_treatment){delete terms.asset_treatment;delete terms.asset_basis;}
       if(values.source_currency==="AED"){terms.aed_per_unit="1";delete terms.rate_date;delete terms.rate_evidence;}
       terms.invoice_discounts=discountParts.trim()?discountParts.split(",").map(v=>v.trim()):[];
       for(const side of ["input","output"]){
@@ -45,7 +46,7 @@ export function AdvancedAccountingReview({id,updatedAt,source,savedReview,onSave
     }catch(e){setMessage(e instanceof Error?e.message:"Could not save the accounting review");}finally{setBusy(false);}
   }
   return <details style={{background:"white",padding:20,border:"1px solid #dfe6f1",borderRadius:14,marginBottom:16}}>
-    <summary style={{fontWeight:700,cursor:"pointer"}}>Review currency, tax, allocations and advances</summary>
+    <summary style={{fontWeight:700,cursor:"pointer"}}>Review asset treatment, currency, tax, allocations and advances</summary>
     <p style={{margin:"12px 0"}}>Check these choices against the original source, tax evidence and this company’s accounts. Saving prepares a fresh draft. Posting requires a separate approval.</p>
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,250px),1fr))",gap:12,fontSize:14}}>
       {select("source_currency","Source currency",[["AED","AED"],["USD","USD"]])}
@@ -56,7 +57,10 @@ export function AdvancedAccountingReview({id,updatedAt,source,savedReview,onSave
       {["reverse_charge_services","import_goods"].includes(values.tax_treatment)&&<>{input("reverse_charge_rate","Self-accounted VAT percentage","number")}{input("recoverable_fraction","Recoverable fraction (0 to 1)","number")}{input("nonrecoverable_tax_ledger","Nonrecoverable VAT expense account")}</>}
       {values.tax_treatment==="import_goods"&&input("import_taxable_value","Customs taxable value in source currency","number")}
       {select("freight_allocation","Allocate printed purchase costs",[["none","No landed-cost allocation"],["value","By item value"],["quantity","By item quantity"]])}
-      {input("reviewed_expense_ledger","Reviewed expense account, when needed")}
+      {select("asset_treatment","Internal-use purchase",[["","No asset decision"],["capitalize","Capitalize as a fixed asset"],["expense","Expense under company policy"]])}
+      {values.asset_treatment&&input("asset_basis","Company policy and reason for this treatment")}
+      {input("reviewed_expense_ledger",values.asset_treatment?"Exact Tally ledger for all internal-use lines":"Reviewed expense account, when needed")}
+      {values.asset_treatment&&<p>Check that all lines share this treatment. Use the exact ledger under {values.asset_treatment==="capitalize"?"Fixed Assets":"Direct Expenses or Indirect Expenses"}. Review mixed purchases separately.</p>}
       {input("retention_amount","Contract retention in source currency","number")}{input("retention_ledger","Retention account")}{input("retention_due","Retention due date","date")}{input("retention_evidence","Contract or retention evidence")}
       {select("transaction_kind","Advance or retention workflow",[["invoice","Ordinary invoice or settlement"],["advance_receipt","Receive a non-tax deposit"],["advance_payment","Pay a non-tax deposit"],["advance_tax_invoice","Record an advance tax invoice"],["advance_application","Apply a verified advance to a final invoice"],["retention_release","Release a verified retention"]])}
       {values.transaction_kind!=="invoice"&&<>{input("advance_ledger","Advance or retained amount account")}{input("advance_reference","Original advance or retention reference")}</>}

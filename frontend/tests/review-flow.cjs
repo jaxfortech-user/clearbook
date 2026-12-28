@@ -55,9 +55,9 @@ const path=require('node:path');
 
    if(url.pathname==='/api/v1/tally-queue')body={count:0,stale:false,oldest_minutes:0,companies:[]};
    if(url.pathname.endsWith('/continuous-validation'))body={state:'checked',checked_at:'2026-05-20T10:00:00Z',documents:1,vouchers:1,total:1,
-     setup_plan:{blocked:1,priorities:[{message:"Verify the shared ledger.",documents:1}],statements:{s:{file:"bank.pdf",token:"abc",count:4}},returns:[]},
+     setup_plan:{missing_drafts:[{id:"d1",position:0,name:"asset.pdf",reasons:["Check capitalization policy"]}],blocked:1,priorities:[{message:"Verify the shared ledger.",documents:1}],statements:{s:{file:"bank.pdf",token:"abc",count:4}},returns:[]},
      master_health:{complete:false,bound:true,fresh:["units"],stale:["stock_items"],missing:["ledger_names"],counts:{units:0},times:{}},
-     connection:{assigned:true,pc:true,tally:false,company:null,preparing:3},
+     connection:{discovery:{state:"done",at:"2026-01-01"},batch:{state:"pending",steps:3,verified:2,at:"2026-05-20"},assigned:true,pc:true,tally:false,company:null,preparing:3},
      checks:{extracted:1,balanced:1,bank_corroborated:2,verified_dependencies:3,bank_transactions:5,bank_matches:2,invoices_outstanding:4},counts:{conflict:1},findings:[{severity:'conflict',area:'Source',code:'line_vat',fields:['vat_amount'],message:'Review VAT variance',occurrences:4,documents:[]}]};
    if(url.pathname.endsWith('/autopilot'))body={company_id:'company-one',source_version:'v1',tasks:[decision],
        counts:{all:all.length,needs_attention:1,waiting_for_documents:1},setup:{master_discovery:'done'}};
@@ -104,6 +104,9 @@ const path=require('node:path');
   const checks=page.getByRole('region',{name:'Continuous checks'});
   await checks.getByText("Catalog incomplete").waitFor();
   await checks.getByText("Company setup and follow-up").waitFor();
+  await checks.getByText(/2 of 3 steps verified/).waitFor();
+  await checks.getByText(/originals without an active voucher/).click();
+  await checks.getByText("Check capitalization policy").waitFor();
   await checks.getByText(/4 rows prepared/).click();
   await checks.getByText("Verify company masters first.").waitFor();
   await checks.getByText(/PC online · Tally unconfirmed/).waitFor();
@@ -174,7 +177,11 @@ const path=require('node:path');
   assert.equal(sourceCorrection.expected_updated_at,sourceDoc.updated_at);
   assert.equal(sourceCorrection.fields.invoice_number,'SUP-1');assert.equal(sourceCorrection.fields.invoice_date,'2026-05-20');
   assert.equal(sourceCorrection.fields.line_items[0].quantity,'2');
-  await page.getByText('Review currency, tax, allocations and advances',{exact:true}).click();
+  await page.getByText('Review asset treatment, currency, tax, allocations and advances',{exact:true}).click();
+  const treatment=page.getByRole('combobox',{name:'Internal-use purchase'});
+  await treatment.selectOption('capitalize');
+  await page.getByText(/Use the exact ledger under Fixed Assets/).waitFor();
+  await treatment.selectOption('');
   const saveTerms=page.getByRole('button',{name:'Save reviewed terms and prepare draft'});
   assert.equal(await saveTerms.isDisabled(),true);
   await page.getByRole('checkbox',{name:'I checked the source, accounting choices and evidence for this company.'}).check();

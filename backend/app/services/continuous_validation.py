@@ -40,7 +40,7 @@ async def collect(db, client):
         Voucher.id,Voucher.document_id,Voucher.client_id,Voucher.tenant_id,Voucher.status,
         Voucher.approved_entries,Voucher.ledger_entries,Voucher.tally_voucher_id,Voucher.tally_company,
         Voucher.tally_verification,Voucher.tally_verified_at,Voucher.stock_items,Voucher.voucher_type,
-        Voucher.amount,Voucher.currency))
+        Voucher.amount,Voucher.currency,Voucher.tax_amount,Voucher.accounting_context))
     links = await rows(DocumentRelationship,DocumentRelationship.state.in_(["confirmed","rejected","stale"]),columns=(
         DocumentRelationship.tenant_id,DocumentRelationship.client_id,DocumentRelationship.source_document_id,
         DocumentRelationship.related_document_id,DocumentRelationship.kind,DocumentRelationship.state,
@@ -103,7 +103,7 @@ async def process_one(factory=AsyncSessionLocal):
                                       " AND change_id=txid_current()"),scope)
                 result = await asyncio.to_thread(assess,*inputs,batch=batch)
                 from app.services.decision_jobs import schedule
-                result["resolution_version"]=4
+                result["resolution_version"]=5
                 result["generation"]=uuid.uuid4().hex
                 await schedule(db,client,inputs[1],inputs[4],inputs[2],result)
                 await db.execute(text("""UPDATE company_validation SET result=cast(:result AS jsonb),
@@ -126,7 +126,7 @@ async def queue_legacy_reports(factory=AsyncSessionLocal):
             SELECT c.tenant_id,c.id FROM clients c
             LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
             WHERE c.is_active AND c.tenant_id IS NOT NULL
-              AND (v.result->>'resolution_version') IS DISTINCT FROM '4'
+              AND (v.result->>'resolution_version') IS DISTINCT FROM '5'
               AND NOT EXISTS (SELECT 1 FROM validation_changes q
                               WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ON CONFLICT DO NOTHING
@@ -184,9 +184,27 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
           (SELECT jsonb_object_agg(action,info) FROM (
               SELECT DISTINCT ON (action) action,jsonb_build_object('state',state,'at',updated_at,
                 'wait',result->>'wait_reason','attempts',attempts) info
-              FROM accounting_jobs WHERE tenant_id=:tid AND client_id=:cid AND action='catalog_read'
+              FROM accounting_jobs j WHERE tenant_id=:tid AND client_id=:cid AND action IN ('catalog_read','master_discovery','master_setup')
+                AND (action!='master_setup' OR EXISTS (
+                    SELECT 1 FROM tally_setup_jobs b WHERE b.tenant_id=c.tenant_id AND b.client_id=c.id
+                    AND b.company_guid=c.tally_setup->>'company_guid' AND b.id=j.target_id
+                    AND b.payload->>'company'=c.tally_company))
               ORDER BY action,created_at DESC,id DESC
           ) recent) AS jobs,
+          (SELECT jsonb_build_object('state',s.state,'at',s.updated_at,
+                   'steps',jsonb_array_length(s.payload::jsonb->'children'),
+                   'verified',(SELECT count(*) FROM tally_setup_jobs child
+                     WHERE child.client_id=c.id AND child.tenant_id=c.tenant_id
+                     AND child.company_guid=s.company_guid AND child.state='verified'
+                     AND s.payload::jsonb->'children' ? child.id))
+           FROM tally_setup_jobs s WHERE s.tenant_id=c.tenant_id AND s.client_id=c.id
+             AND s.company_guid=c.tally_setup->>'company_guid'
+             AND s.payload->>'kind'='automatic_setup' AND s.payload->>'company'=c.tally_company
+           ORDER BY s.created_at DESC,s.id DESC LIMIT 1) AS batch,
+          (SELECT jsonb_object_agg(target_id,state) FROM accounting_jobs a
+           WHERE a.tenant_id=c.tenant_id AND a.client_id=c.id AND action='statement_draft'
+           AND a.request_key='statement:'||(v.result->'setup_plan'->'statements'->a.target_id->>'token')
+          ) AS statement_jobs,
           (SELECT count(*) FROM accounting_jobs WHERE tenant_id=:tid AND client_id=:cid
              AND action='decision_prepare' AND state IN ('queued','running','retry')) AS preparing,
           EXISTS(SELECT 1 FROM validation_changes WHERE tenant_id=:tid AND client_id=:cid) AS dirty,
@@ -200,14 +218,19 @@ async def dashboard(client_id:str, response:Response, offset:int=Query(0,ge=0),
         raise HTTPException(404,"Company unavailable.")
     if row.failures:
         return dict(state="retrying",retry_at=row.retry_at)
-    if row.dirty or not row.summary or row.summary.get("resolution_version")!=4:
+    if row.dirty or not row.summary or row.summary.get("resolution_version")!=5:
         return dict(state="pending")
+    for key,statement in row.summary.get("setup_plan",{}).get("statements",{}).items():
+        state = (row.statement_jobs or {}).get(key)
+        statement["queued"] = state in ("queued","running","retry")
+        statement["attention"] = state=="needs_attention"
     from app.core.tally_tunnel import tunnel_manager
     pc = bool(row.connector_id and tunnel_manager.is_connected(row.connector_id))
     alive = pc and tunnel_manager.tally_alive(row.connector_id)
     connection = dict(pc=pc, tally=alive, assigned=bool(row.connector_id),
                       company=tunnel_manager.company_open(row.connector_id,row.tally_company) if alive else None,
-                      refresh=(row.jobs or {}).get("catalog_read"),preparing=row.preparing)
+                      batch=row.batch,discovery=(row.jobs or {}).get("master_discovery"),
+                      execution=(row.jobs or {}).get("master_setup"),refresh=(row.jobs or {}).get("catalog_read"),preparing=row.preparing)
     return dict(state="checked",checked_at=row.checked_at,release=row.release,connection=connection,
                 total=row.total,findings=row.findings or [],**row.summary)
 

@@ -32,7 +32,18 @@ def structured_issues(issues, category):
                 fields, code, scope = [path[1]], "verify_field", "extraction_evidence"
             elif not code and part.casefold() == "missing stock":
                 code, fields, scope = "missing_stock", ["line_items"], "inventory_decision"
-            code = code or scope + "_review"
+            if not code or code in {"workflow_review_review","workflow_review","accounting_decision_review",
+                                    "inventory_decision_review","tally_setup_review"}:
+                if part.startswith("Different return and credit dates"):
+                    code, fields = "split_return", fields or ["document_date"]
+                elif part.startswith("Choose a verified Tally godown for "):
+                    code, scope = "warehouse_mapping", "tally_setup"
+                elif part.startswith("Match or create ") and part.endswith(" in company Tally Setup"):
+                    code, scope = "stock_mapping", "tally_setup"
+                elif part.rstrip(".")=="Review stock item and unit mapping in the company catalog":
+                    code, scope = "stock_unit_mapping", "tally_setup"
+                else:
+                    code = scope.removesuffix("_review") + "_review"
             identity = (code, tuple(map(str,fields)), str(subject or part).casefold(),
                         tuple(raw.get("purchase_documents") or []))
             result.setdefault(identity, {**raw,"message":part,"category":scope,"code":code,

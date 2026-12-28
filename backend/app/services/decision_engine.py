@@ -45,7 +45,29 @@ def source_hold(doc, client):
     return data.get("resolution_hold")
 
 
-def asset_reviews(docs, ledgers, catalog, active, flag, checks):
+def asset_resolved(doc, client, catalog, vouchers):
+    from app.services.extended_accounting import reviewed_terms, asset_account, validate_context, prepare_source
+    from fastapi import HTTPException
+    try:
+        terms = reviewed_terms(doc,client)
+        if not terms or not terms.asset_treatment or not asset_account(terms,catalog):
+            return False
+        prepare_source(doc.extracted_data,terms)
+        if not vouchers:
+            return True
+        if len(vouchers)!=1:
+            return False
+        v = vouchers[0]
+        if not getattr(v,"accounting_context",None) or v.stock_items or v.voucher_type!="Purchase":
+            return False
+        validate_context(doc,client,v)
+        return any(e.get("is_debit") is True and e.get("ledger_name")==terms.reviewed_expense_ledger
+                   for e in v.approved_entries or v.ledger_entries)
+    except (HTTPException,ValueError,TypeError,KeyError,ArithmeticError,AttributeError):
+        return False
+
+
+def asset_reviews(docs, ledgers, catalog, active, flag, checks, client=None):
     from app.services.expense_selection import nonstock_account
     from app.services.linked_tally import inventory_key
     from app.services.line_classification import line_kind
@@ -54,9 +76,16 @@ def asset_reviews(docs, ledgers, catalog, active, flag, checks):
         local[inventory_key(ledger.name)].append(ledger)
     posted = {v.document_id for v in active.values() if v.status in
               {"posted_to_tally","synced_to_tally"} and v.tally_verified_at}
+    by_source = defaultdict(list)
+    for voucher in active.values():
+        by_source[voucher.document_id].append(voucher)
     for key, doc in docs.items():
         data = _doc_data(doc)
         if key in posted or data.get("document_type") not in {"purchase_invoice","supplier_invoice"}:
+            continue
+        if client and getattr(doc,"accounting_review",None) and asset_resolved(
+                doc,client,catalog,by_source[key]):
+            checks["asset_decisions_verified"]+=1
             continue
         for i, line in enumerate(data.get("line_items") or []):
             if line_kind(line)!="asset":
@@ -72,7 +101,7 @@ def asset_reviews(docs, ledgers, catalog, active, flag, checks):
             else:
                 detail="Verify the fixed asset ledger"+(" for "+str(name) if name else "")+"."
             flag("Accounting","capitalization_review",[key],
-                 f"Line {i+1} is marked for internal use. {detail} Confirm capitalization or expense treatment under company policy.",
+                 f"Line {i+1} is marked for internal use. {detail} An administrator can open the document and review asset treatment, company policy and the exact ledger.",
                  [f"line_items.{i}.description",f"line_items.{i}.amount"])
 
 
@@ -263,7 +292,7 @@ def readiness(nodes, findings, active, reviews, coverage, checks, verified):
             continue
         target = masters if f["area"] in ("Masters","Inventory") or f["code"]=="inventory_decision_review" else issues
         for d in f["documents"]:
-            target[d["id"]].add(f["code"])
+            target[d["id"]].add(f.get("dependency_code", f["code"]))
     workflow = {r.document_id:r.state for r in reviews}
     vouchers = defaultdict(list)
     for v in active.values():

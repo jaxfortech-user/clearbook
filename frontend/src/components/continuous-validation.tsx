@@ -8,6 +8,8 @@ type Finding = {missing_drafts?:string[];area:string; code:string; severity:stri
 type Coverage = {complete:boolean; bound:boolean; fresh:string[]; stale:string[]; missing:string[];
   counts:Record<string,number>; times:Record<string,string|null>}
 type Connection = {assigned:boolean; pc:boolean; tally:boolean; company:boolean|null; preparing:number;
+  discovery?:{state:string;at:string}; execution?:{state:string;at:string};
+  batch?:{state:string;steps:number;verified:number;at:string};
   refresh?:{state:string; wait?:string; at:string; attempts:number}|null}
 const sections = {ledger_names:"Ledgers",stock_items:"Stock items",units:"Units",godowns:"Warehouses",stock_groups:"Stock groups"}
 function localTime(value:string){
@@ -41,8 +43,26 @@ function MasterHealth({health,link}:{health:Coverage;link:Connection}){
     <p className="mt-2">{link.preparing} preparation jobs pending{job?" · Last automatic refresh "+job.state.replaceAll("_"," ")+" · "+localTime(job.at):""}</p>
   </div>
 }
-type Statement = {file:string;token?:string;account?:string;count?:number;start?:string;end?:string;opening?:string;closing?:string}
+function SetupExecution({link,masters}:{link:Connection;masters?:()=>void}){
+  const batch=link.batch
+  const progress=(state?:string)=>({
+    queued:"Queued",running:"In progress",retry:"Waiting to retry",needs_attention:"Needs review",
+    done:"Completed",failed:"Failed",cancelled:"Cancelled"
+  } as Record<string,string>)[state||""]||state?.replaceAll("_"," ")||"No recorded job"
+  return <div className="my-3 rounded-lg border p-3 text-sm">
+    <h4 className="font-semibold">Tally master setup</h4>
+    <p>Discovery · {progress(link.discovery?.state)} {link.discovery&&localTime(link.discovery.at)}</p>
+    <p>Latest setup job · {progress(link.execution?.state)} {link.execution&&localTime(link.execution.at)}</p>
+    {batch?<p>Latest approved batch for this company · {batch.verified} of {batch.steps} steps verified · {localTime(batch.at)}.
+      {batch.state==="verified"&&batch.verified===batch.steps?" Check remaining requirements against the refreshed catalog.":" Check progress before retrying any write."}</p>:
+      <p>No approved batch recorded for this Tally company. Discovery alone does not create masters.</p>}
+    {masters?<button type="button" className="mt-2 font-medium text-blue-800 underline" onClick={masters}>Review requirements and approvals</button>:
+      <p>Ask a senior accountant to review any outstanding setup requests.</p>}
+  </div>
+}
+type Statement = {file:string;blocker?:string;queued?:boolean;attention?:boolean;token?:string;account?:string;count?:number;start?:string;end?:string;opening?:string;closing?:string}
 type SetupPlan = {
+  missing_drafts?:(Source & {reasons:string[]})[];
   mode?:"refresh"|"empty_inventory"|"existing"; blocked:number; priorities:{message:string;documents:number}[];
   returns:{physical:string;financial:string;movement:string;adjustment:string;direction:string;check_order:boolean}[];
   statements:Record<string,Statement>
@@ -63,12 +83,13 @@ function BankDraft({client,id,row,ready}:{client:string;id:string;row:Statement;
     finally{setBusy(false)}
   }
   return <details className="my-2 rounded-lg border bg-white p-3">
-    <summary className="cursor-pointer font-medium">Bank statement · {row.file} · {row.token?row.count+" rows prepared":"Check source"}</summary>
+    <summary className="cursor-pointer font-medium">Bank statement · {row.file} · {saved?"Draft saved":row.token?row.count+" rows prepared"+(row.blocker?" · Blocked":row.queued?" · Automatic check queued":""):"Check source"}</summary>
     {row.token?<><p className="mt-2">{row.account} · {row.start} to {row.end}</p>
       <p>Opening {row.opening} · Closing {row.closing}</p>
       <p>Saving creates unmatched rows for review. No Tally entries are posted.</p>
-      {ready?<button type="button" className="mt-2 rounded-lg bg-blue-800 px-3 py-2 text-white disabled:opacity-60" disabled={busy||saved} onClick={save}>
-        {saved?"Saved":busy?"Checking bank ledger…":"Save reconciliation draft"}</button>:<p>Verify company masters first.</p>}</>:
+      {row.attention&&<p>Automatic saving needs review. Check the bank ledger and existing periods before retrying.</p>}
+      {row.blocker?<p className="font-medium text-amber-900">{row.blocker}</p>:ready?<button type="button" className="mt-2 rounded-lg bg-blue-800 px-3 py-2 text-white disabled:opacity-60" disabled={busy||saved||row.queued} onClick={save}>
+        {saved?"Saved":row.queued?"Waiting for automatic checks":busy?"Checking bank ledger…":"Save reconciliation draft"}</button>:<p>Verify company masters first.</p>}</>:
       <p>Check the bank account, dates, duplicate movements and balances against the original.</p>}
     {message&&<p role="status">{message}</p>}
   </details>
@@ -151,6 +172,19 @@ function CompanyValidation({client,openSource,masters,evidence}:{
     <p className="my-2 text-sm">{checks.extracted||0} of {data.documents} originals extracted · {checks.balanced||0} of {data.vouchers} journals balanced · {checks.readbacks||0} of {checks.posted||0} postings with saved verification</p>
     {data.master_health&&data.connection&&<MasterHealth health={data.master_health} link={data.connection}/>}
     {data.master_health&&<p className="mb-2 text-sm">{checks.stage_master_review||0} documents need master review · {checks.stage_accounting_review||0} need accounting review · {checks.stage_ready_for_review||0} ready for review</p>}
+    {data.connection&&<SetupExecution link={data.connection} masters={masters}/>}
+    {!!data.setup_plan?.missing_drafts?.length&&<details className="mb-3 rounded-lg border border-amber-300 p-3 text-sm">
+      <summary className="cursor-pointer font-semibold">{data.setup_plan.missing_drafts.length} originals without an active voucher</summary>
+      <p>These documents are already included in the findings below.</p>
+      {data.setup_plan.missing_drafts.map(doc=><div key={doc.id} className="my-2 break-words">
+        <button type="button" onClick={()=>openSource(doc)} className="break-all font-medium text-blue-800 underline">{doc.name}</button>
+        <ul className="list-disc pl-5">{doc.reasons.map(reason=><li key={reason}>{reason}</li>)}</ul>
+      </div>)}
+    </details>}
+    {!!(checks.statement_rows_prepared||checks.bank_transactions)&&<p className="text-sm">
+      Bank reconciliation · {checks.statement_rows_prepared||0} rows awaiting save · {checks.bank_transactions||0} saved · {checks.bank_matches||0} matched to verified postings
+    </p>}
+    {!!checks.asset_decisions_verified&&<p className="text-sm">{checks.asset_decisions_verified} asset decisions verified against company accounts</p>}
     {data.setup_plan&&<SetupPriorities plan={data.setup_plan} client={client} masters={masters} ready={!!data.master_health?.complete}/>}
     <details>
       <summary className="cursor-pointer font-medium text-blue-800">
@@ -179,7 +213,7 @@ function CompanyValidation({client,openSource,masters,evidence}:{
       <ul className="divide-y divide-slate-200">
         {data.findings.map((f,index)=><li key={index} className="break-words py-3 text-sm">
           <strong className={f.severity==="conflict"?"text-red-800":"text-slate-800"}>{f.area} · {f.severity==="info"?"For information":f.severity}</strong>
-          {(f.occurrences||0)>1&&<span className="ml-2 inline-block rounded bg-blue-50 px-2 text-blue-900">{f.occurrences} related findings</span>}
+          {(f.occurrences||0)>1&&<span className="ml-2 inline-block rounded bg-blue-50 px-2 text-blue-900">{f.documents.length?f.documents.length+" affected documents":f.occurrences+" related findings"}</span>}
           <p>{f.message}</p>
           {f.missing_drafts?.length&&<p>Draft waiting on review · {f.missing_drafts.join(", ")}</p>}
           {f.related_reasons?.map(reason=><p key={reason} className="text-slate-600">{reason}</p>)}

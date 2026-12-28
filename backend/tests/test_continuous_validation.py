@@ -146,6 +146,41 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as db:
             return await worker.dashboard("c",Response(),0,db,SimpleNamespace(tenant_id=tid,role="ca_staff"))
 
+    async def test_statement_job_and_approved_batch_are_company_bound(self):
+        from test_dependency_closure import setup,bank_data
+        from app.models.user import User
+        from app.models.accounting_work import AccountingJob
+        from app.models.tally_setup_job import TallySetupJob
+        from app.services.decision_jobs import execute
+        from sqlalchemy import select
+        async with self.factory.begin() as db:
+            c=await db.get(Client,"c")
+            setup(c)
+            db.add(User(id="staff",tenant_id="t",role="ca_staff",email="employee@example.invalid",hashed_password="unused"))
+            db.add(AccountingJob(tenant_id="t",client_id="c",actor_id="staff",target_id="one",
+                request_key="prior",action="extract",state="done"))
+            doc=await db.get(Document,"one")
+            doc.document_type="bank_statement"
+            doc.content_hash="d"*64
+            doc.extracted_data=bank_data()
+            for key,guid in (("child","guid"),("wrong","old"),("batch","guid")):
+                db.add(TallySetupJob(id=key,client_id="c",tenant_id="t",company_guid=guid,request_key=key,
+                    state="verified" if key!="batch" else "pending",
+                    payload={} if key!="batch" else dict(kind="automatic_setup",company="Example",children=["child","wrong"])))
+        await worker.process_one(self.factory)
+        report=await self.read()
+        self.assertEqual(report["connection"]["batch"]["verified"],1)
+        self.assertTrue(report["setup_plan"]["statements"]["one"]["queued"])
+        with patch("app.api.v1.company_setup.live_bank_accounts",return_value=["Trading Bank"]):
+            async with self.factory() as db:
+                job=await db.scalar(select(AccountingJob).filter_by(action="statement_draft"))
+                user=await db.get(User,"staff")
+                result=await execute(db,job,user)
+                self.assertEqual(result["transactions"],2)
+                await worker.process_one(self.factory)
+                self.assertEqual((await execute(db,job,user))["state"],"done")
+                self.assertEqual(await db.scalar(text("select count(*) from bank_transactions where not is_matched")),2)
+
     async def test_bank_draft_scoped_verified_and_single_use(self):
         from test_setup_closure import statement
         from app.services.master_catalog import build_setup,attach_chart

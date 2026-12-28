@@ -359,6 +359,13 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
             raise HTTPException(409,'Extended accounting entries changed. Rebuild and review the source terms.')
         if abs(debit_total - expected) > Decimal("0.01"):
             raise HTTPException(422, "Financial ledger totals must equal the invoice header total")
+    if v.voucher_type=="Purchase" and getattr(v,"document_id",None) and _cl_check:
+        from app.services.extended_accounting import check_asset_approval
+        original = (await db.execute(select(Document).filter_by(
+            id=v.document_id,tenant_id=v.tenant_id,client_id=v.client_id))).scalar_one_or_none()
+        if original is None:
+            raise HTTPException(409,"Review the missing purchase source before approval.")
+        check_asset_approval(original,_cl_check,v)
     v.approved_entries = approved
     if getattr(v,'accounting_context',None):
         from app.services.extended_accounting import validate_context,validate_available_application
