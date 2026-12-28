@@ -105,15 +105,18 @@ async def generated_import_internal(client_id, body, db, user, authority=None):
         await assert_authority(db,client,user,authority)
     result, catalog, nodes, local = await proposals(db, client, user, body.generation_key)
     if authority:
-        from app.services.autonomous_setup import eligible, policy_for
+        from app.services.autonomous_setup import eligible, policy_for, authorized, eligible_party
         from app.services.ledger_import import parse_chart
         grant = await assert_authority(db,client,user,authority)
         policy = await policy_for(db,client,grant.company_guid)
-        allowed = {(s["name"],s["group"]) for s in grant.specs}
+        allowed = {(r["name"],r["group"]) for r in result["ledgers"] if authorized(r,grant.specs)}
         current = {(r["name"],r["group"]) for r in result["ledgers"]
                    if eligible(r,policy.policy) and r["action"]=="Create"}
         requested = {(r["name"],r["group"]) for r in parse_chart(body.ledger_csv or "")}
-        if body.parties or body.items or body.warehouses or not requested or not requested <= allowed & current:
+        party_candidates={p["data"]["name"]:p for p in result["parties"] if eligible_party(p,grant.specs)}
+        if (body.items or body.warehouses or not (requested or body.parties) or not requested <= allowed & current
+                or any(p.name not in party_candidates or p.model_dump()!=PartyInput.model_validate(
+                    party_candidates[p.name]["data"]).model_dump() for p in body.parties)):
             raise HTTPException(409,"The selection is outside the current automation authorization.")
     candidates = {p["data"]["name"]: p for p in result["parties"] if not p["conflict"]}
     sources = {}
@@ -512,11 +515,14 @@ class PolicyApproval(BaseModel):
 @router.get("/{client_id}/tally-setup/accounting-policy")
 async def read_policy(client_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     from app.models.company_policy import CompanyPolicy
+    from app.services.autonomous_policy import suggestions, conflicts
     client = await scoped_client(client_id, db, user)
     guid = (client.tally_setup or {}).get("company_guid")
     row = await db.scalar(select(CompanyPolicy).filter_by(tenant_id=client.tenant_id,
         client_id=client.id, company_guid=guid)) if guid else None
-    return {"company_guid":guid, "revision":row.revision if row else 0, "policy":row.policy if row else {}}
+    facts=suggestions(client)
+    return {"company_guid":guid, "revision":row.revision if row else 0, "policy":row.policy if row else {},
+            "suggestions":facts,"conflicts":conflicts(row.policy,facts) if row else []}
 
 
 @router.put("/{client_id}/tally-setup/accounting-policy")
@@ -552,20 +558,24 @@ async def approve_policy(client_id: str, body: PolicyApproval, db=Depends(get_db
     from sqlalchemy import text
     await db.execute(text("INSERT INTO validation_changes(tenant_id,client_id) VALUES (:t,:c) ON CONFLICT DO NOTHING"),
                      {"t":client.tenant_id,"c":client.id})
+    from app.services.master_workflow import schedule_discovery
+    await schedule_discovery(db,client.id,client.tenant_id,user.id)
     await db.commit()
     return {"revision":row.revision,"policy":policy}
 
 class AutomationApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
     generation_key: str = Field(pattern="^[a-f0-9]{64}$")
-    names: list[str] = Field(min_length=1,max_length=100)
+    names: list[str] = Field(default_factory=list,max_length=100)
+    future_groups: list[str] = Field(default_factory=list,max_length=6)
+    party_kinds: list[str] = Field(default_factory=list,max_length=2)
     confirmed: bool = Field(strict=True)
 
 
 @router.post("/{client_id}/tally-setup/automation-authorization")
 async def authorize_automation(client_id: str, body: AutomationApproval, db=Depends(get_db), user=Depends(get_current_user)):
     from app.models.automation_grant import AutomationGrant
-    from app.services.autonomous_setup import policy_for, eligible, spec
+    from app.services.autonomous_setup import policy_for, eligible, spec, FUTURE_GROUPS
     from app.services.audit_service import log
     from app.services.master_workflow import schedule_discovery
     from datetime import datetime, timedelta
@@ -580,7 +590,10 @@ async def authorize_automation(client_id: str, body: AutomationApproval, db=Depe
         raise HTTPException(409,"Approve the company accounting policy first.")
     result,*_=await proposals(db,client,user,body.generation_key)
     rows=[r for r in result["ledgers"] if r["name"] in set(body.names) and eligible(r,policy.policy)]
-    if len(set(body.names))!=len(body.names) or len(rows)!=len(body.names):
+    if (not body.names and not body.future_groups and not body.party_kinds or len(set(body.names))!=len(body.names)
+            or len(rows)!=len(body.names) or len(set(body.future_groups))!=len(body.future_groups)
+            or not set(body.future_groups)<=FUTURE_GROUPS or len(set(body.party_kinds))!=len(body.party_kinds)
+            or not set(body.party_kinds)<={"customer","supplier"}):
         raise HTTPException(409,"Only eligible, evidence-backed ledger selections can be authorized.")
     grant=(await db.execute(select(AutomationGrant).filter_by(tenant_id=client.tenant_id,
         client_id=client.id,company_guid=guid).with_for_update())).scalar_one_or_none()
@@ -590,7 +603,9 @@ async def authorize_automation(client_id: str, body: AutomationApproval, db=Depe
     else:
         grant.revision+=1
     grant.actor_id,grant.policy_revision=user.id,policy.revision
-    grant.specs,grant.active,grant.expires_at=[spec(r) for r in rows],True,datetime.utcnow()+timedelta(days=30)
+    grant.specs,grant.active,grant.expires_at=([spec(r) for r in rows] +
+        [{"group":g,"future":True} for g in sorted(body.future_groups)] +
+        [{"party_kind":k,"future":True} for k in sorted(body.party_kinds)]),True,datetime.utcnow()+timedelta(days=30)
     await log(db,"client",client.id,"automation_authorized",tenant_id=client.tenant_id,client_id=client.id,
               actor=user.email,details={"specs":grant.specs,"revision":grant.revision,"expires_at":grant.expires_at.isoformat()})
     await schedule_discovery(db,client.id,client.tenant_id,user.id)

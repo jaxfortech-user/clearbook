@@ -145,7 +145,7 @@ async def process(db, work, user):
         grant=await valid_grant(db,client)
         if grant:
             await enqueue(db,tenant_id=client.tenant_id,client_id=client.id,actor_id=grant.actor_id,
-                action="autonomous_setup",target_id=client.id,request_key="autonomous:"+work.id)
+                action="autonomous_setup",target_id=client.id,request_key="autonomous:"+str(uuid4()))
             await db.commit()
         counts = (len(plan["parties"]), len(plan["items"]), len(plan["warnings"]))
         return {"state": "done", "generation_key": plan["generation_key"],
