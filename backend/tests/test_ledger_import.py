@@ -12,6 +12,7 @@ from app.models.client import Client
 from app.models.ledger import Ledger
 from app.models.audit_log import AuditLog
 from app.models.tally_setup_job import TallySetupJob
+from app.models.company_policy import CompanyPolicy
 from app.services import ledger_import as service
 
 HEADER = "Ledger name,Group,Opening AED,Bill-wise\n"
@@ -26,7 +27,7 @@ async def lock(*args):
 class ChartTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         engine = create_engine("sqlite://")
-        for model in (Client, Ledger, TallySetupJob, AuditLog):
+        for model in (Client, Ledger, TallySetupJob, AuditLog, CompanyPolicy):
             model.__table__.create(engine)
         self.session = Session(engine, expire_on_commit=False)
         self.addCleanup(self.session.close)

@@ -181,6 +181,8 @@ async def set_review(db,doc,state,issues=None,voucher=None,client=None,*,stock_s
 async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
     """Run readiness without approving or writing Tally masters."""
     from app.services.tally_workspaces import check_shared_source
+    from app.services.autonomous_setup import check_document_policy
+    await check_document_policy(db,client,doc)
     await check_shared_source(db, doc)
     from app.api.v1.vouchers import _trading_details,_check_credit_note_reference,_check_bank_statement_match
     if not client.tally_company or not (client.tally_setup or {}).get('company_guid'):
@@ -488,6 +490,8 @@ async def prepare_document(db,doc,user,*,decision=None):
     if not doc.client_id or doc.status in ('archived','processing','uploaded','failed'): return
     client=(await db.execute(select(Client).where(Client.id==doc.client_id,Client.tenant_id==doc.tenant_id))).scalar_one_or_none()
     if not client: raise HTTPException(404,'Company not found')
+    from app.services.autonomous_setup import check_document_policy
+    await check_document_policy(db,client,doc)
     if decision:
         from app.services.decision_engine import source_version
         if decision.get("source")!=source_version(doc) or decision.get("holds"):

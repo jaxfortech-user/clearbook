@@ -211,6 +211,14 @@ async def review(db, client, user, source, review_key, *, snapshot=None, commit=
     guid = (client.tally_setup or {}).get("company_guid")
     guard(client, user, guid)
     rows = parse_chart(source)
+    if any(r["rate"] for r in rows):
+        from app.services.autonomous_setup import policy_for
+        policy=await policy_for(db,client,guid)
+        if policy:
+            approved=policy.policy
+            if approved.get("tax_registered") is not True or approved.get("vat_rate") is None or any(
+                    r["rate"] and Decimal(r["rate"])!=Decimal(str(approved["vat_rate"])) for r in rows):
+                raise HTTPException(422,"VAT ledgers must match the approved company tax policy.")
     nodes, saved = snapshot if snapshot is not None else (await live(client, guid), await local(db, client))
     payload = plan(client, guid, rows, nodes, saved)
     key = fingerprint(payload)
