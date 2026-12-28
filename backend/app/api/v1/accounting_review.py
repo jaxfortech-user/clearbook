@@ -164,6 +164,10 @@ async def decision_snapshot(db, client):
     from app.services.autopilot import project, annotate
     snapshot = await project(db, client, *queue_selection(client), issue_category)
     await annotate(db, client, snapshot["tasks"])
+    tasks = snapshot["tasks"]
+    waiting = sum(bool(t.get("thread") and not t["thread"].get("answer")) for t in tasks)
+    snapshot["decision_counts"] = {"total":len(tasks), "awaiting_answer":waiting,
+                                  "actionable":len(tasks)-waiting}
     return snapshot
 
 

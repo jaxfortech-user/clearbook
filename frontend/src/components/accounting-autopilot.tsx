@@ -11,7 +11,8 @@ type Source = {id:string;file:string;position:number};
 type Thread = {id:string;question:string;requested_by:string;answer?:string;answered_by?:string};
 type Task = {id:string;version:string;code:string;category:string;title:string;guidance:string;
   message:string;documents:Source[];thread?:Thread};
-type Snapshot = {company_id:string;source_version:string;relationship_version?:string|null;tasks:Task[];counts:Record<string,number>;setup:Record<string,string>};
+type Snapshot = {company_id:string;source_version:string;relationship_version?:string|null;tasks:Task[];counts:Record<string,number>;setup:Record<string,string>;
+  decision_counts?:{total:number;awaiting_answer:number;actionable:number}};
 type Activity = {more:boolean;events:{id:string;actor:string;action:string;at:string;entity:string;entity_id:string;note?:string}[]};
 type Analysis = Comparisons & {documents:number;summary:{conflicts:number;missing_support:number}};
 const names:Record<string,string>={extraction_evidence:"Source check",inventory_decision:"Inventory",
@@ -113,7 +114,7 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
       <div className={styles.modes}>{modes.map(([key,label,Icon])=>
         <button key={key} disabled={locks} aria-pressed={view===key} onClick={()=>select(key)}><Icon size={16}/>{label}</button>)}</div>
       <div className={styles.buttons}>
-        <button disabled={locks} onClick={()=>select("guided","",true)}><Inbox size={16}/> Review inbox ({open.length})</button>
+        <button disabled={locks} onClick={()=>select("guided","",true)}><Inbox size={16}/> Review inbox ({data?.decision_counts?.awaiting_answer ?? open.length})</button>
         <button aria-expanded={history} onClick={()=>setHistory(!history)}><History size={16}/> History</button>
       </div>
     </header>
@@ -140,7 +141,7 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
         </div>
         <div className={styles.columns}>
           <div className={styles.box}>
-            <div className={styles.bar}><h3>Decisions by impact</h3><small>{tasks.length} total</small></div>
+            <div className={styles.bar}><h3>Decisions by impact</h3><small>{data?.decision_counts?.total ?? tasks.length} total</small></div>
             {tasks.slice().sort((a,b)=>b.documents.length-a.documents.length).slice(0,5).map(t=>
               <button key={t.id} disabled={locks} className={styles.row} onClick={()=>inspect(t)}><div>{t.title}
                 <small>{openQuestion(t)?"In senior inbox":names[t.category]||"Review"} · {t.documents.length} affected</small></div><ArrowRight size={16}/></button>)}
@@ -195,7 +196,7 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
         </div>}
       </div>}
       {view==="professional"&&<details className={styles.box} open={tasks.length>0}>
-        <summary>Decision register ({tasks.length})</summary>
+        <summary>Decision register ({data?.decision_counts?.total ?? tasks.length})</summary>
         <input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search issues and filenames" aria-label="Search decisions"/>
         <div className={styles.register}>
           {choices.map(t=><button className={styles.row} key={t.id} disabled={locks} onClick={()=>inspect(t)}>

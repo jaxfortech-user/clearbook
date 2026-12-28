@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { MasterImport } from "./master-import";
+import { CompanyPolicy } from "./company-policy";
 
 type Props = Pick<ComponentProps<typeof MasterImport>, "busy" | "request" | "perform" | "load">;
 type Proof = {file:string;field:string;value:unknown;text?:string;page?:number;confidence?:number};
@@ -43,6 +44,7 @@ type Ledger = Decision & { evidence?:Proof[]; name: string; group: string; selec
 type Work = { id: string; state: string; message?: string; updated: string };
 type Status = { master_discovery?: Work; master_setup?: Work };
 type Preview = {
+  readiness_impact?: {masters:number; documents:string[]; unresolved_required:string[]};
   impact?: {scope:string;files:string[]};
   review_key: string;
   masters: { company: string; rows: Party["data"][]; items: Item[]; units: string[]; groups: string[];
@@ -50,7 +52,10 @@ type Preview = {
   ledgers?: { rows: Ledger[] };
 };
 const active = (job?: Work) => !!job && ["queued", "retry", "running"].includes(job.state);
+type Readiness = {mode:string; identity_verified:boolean; can_execute:boolean;
+  counts:Record<string,number>; questions:{id:string;label:string;prompt:string;reasons:string[];sources:string[]}[]};
 type Proposal = {
+  readiness?:Readiness;
   source_versions: Record<string,string>; client_id: string;
   generation_key: string; company: string; company_guid: string; documents: number;
   parties: Party[]; items: Item[]; ledgers: Ledger[]; warnings: string[];
@@ -193,6 +198,20 @@ export function AutomaticMasters(props: Props) {
       })}>Recheck and resume</Button>}
     </div>}
     {plan && <>
+      {plan.readiness && <section className="my-3 rounded-lg border bg-white p-3" aria-label="Company readiness">
+        <h3 className="font-semibold">Company setup ? {plan.readiness.mode === "partial" ? "Partially configured" : plan.readiness.mode}</h3>
+        <p>{plan.readiness.counts.required ?? 0} required ? {plan.readiness.counts.recommended ?? 0} recommended ? {plan.readiness.counts.optional ?? 0} optional</p>
+        {!plan.readiness.can_execute && <p role="alert">Verify the connected company and its master catalog before approval.</p>}
+        {!!plan.readiness.questions.length && <details open><summary>Questions requiring attention ({plan.readiness.questions.length})</summary>
+          <ul className="list-disc pl-5">{plan.readiness.questions.map(q=><li key={q.id}>
+            <strong>{q.label}</strong> ? {q.prompt} {q.reasons.join(" ")}
+          </li>)}</ul></details>}
+        {!plan.readiness.questions.length && <p>No required setup questions were identified in this proposal.</p>}
+      </section>}
+      <CompanyPolicy key={plan.client_id} client={plan.client_id} onSaved={()=>{
+        setPlan(undefined);setPreview(undefined);seen.current="";
+        setMessage("Policy saved. Generate a fresh setup proposal before approval.");
+      }}/>
       <strong>{plan.company}</strong> · {plan.documents} documents
       <div className="break-all text-xs">Tally company ID · {plan.company_guid}</div>
       {staged > 0 && <p role="status">{staged} {staged===1?"decision":"decisions"} selected for verification. Approval and Tally readback are still pending.</p>}

@@ -19,3 +19,4 @@ from app.models.accounting_work import AccountingJob, AccountingReview, Document
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.subscription import Subscription, Usage, Challenge, Notice, Bill
 from app.models.validation import ValidationRun
+from app.models.company_policy import CompanyPolicy
