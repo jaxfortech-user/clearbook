@@ -21,3 +21,11 @@ Petty cash, warehouses, returns, courier and fixed assets are unchanged and stil
 ## Release
 
 There is no database migration. Deploy the API first, then the web app. Startup queues one recheck per active company because the discovery version is now 15. In a test company check that the form is filled in, that the confirmation box is empty, and that a changed document asks for a fresh review. To roll back, restore the previous API and web release. Approved policies remain valid.
+
+## New companies
+
+If a complete Tally read shows only built-in masters (Cash, Profit & Loss A/c, Main Location, Primary), there is nothing to match or duplicate. The proposal then also ticks petty cash, returns, courier and fixed asset accounts, the only warehouse named in the documents, and stock items with their suggested group. Evidence of at least 85/100 is still required, and any conflict, similar name, second warehouse, possible item match or weak evidence stays a question. Creating a fixed asset account does not decide how a purchase is recorded.
+
+One reviewed approval creates the selection. After that the company is no longer new, so later masters return to the normal questions. An existing company never gets this wider proposal.
+
+The policy section is now first and open until it is confirmed, and confirming it refreshes the proposal.

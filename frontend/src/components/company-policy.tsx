@@ -86,8 +86,8 @@ export function CompanyPolicy({client,onSaved}:{client:string;onSaved:()=>void})
   const needsRate=show("vat_rate")||(show("tax_registered")&&values?.vat_rate==null);
   const locked=!!saved?.conflicts?.some(k=>["tax_identity_mismatch","currency_evidence_conflict"].includes(k));
   const counts=(items?:Record<string,number>,suffix="")=>Object.entries(items||{}).map(([key,n])=>key+suffix+" ("+n+")").join(", ");
-  return <details className="my-3 rounded-lg border bg-white p-3">
-    <summary className="cursor-pointer font-semibold">Company accounting policy · {saved?.revision ? "Approved" : "Discovery"}</summary>
+  return <details className="my-3 rounded-lg border bg-white p-3" open={!!saved&&(!saved.revision||!!saved.conflicts?.length)}>
+    <summary className="cursor-pointer font-semibold">Company accounting policy · {saved?.revision ? "Approved" : saved ? "Confirm this first" : "Loading"}</summary>
     <p className="text-sm">Connector {health?.connector||"status unavailable"}
       {health?.tally && " / Tally "+health.tally}
       {health?.heartbeat_seconds!=null && " / Last heartbeat "+health.heartbeat_seconds+"s ago"}

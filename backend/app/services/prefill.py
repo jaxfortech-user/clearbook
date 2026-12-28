@@ -15,6 +15,39 @@ BANK_GROUPS = {"bank accounts", "bank od a/c", "bank occ a/c", "bank od accounts
 ROUTINE = {"Verify the account and company settings before selection.",
            "Confirm this account and its group against the original source"}
 
+ROUTINE_LEDGER = ROUTINE | {"Confirm this account against the source before selection."}
+# A company with only Tally's built-in masters has nothing to match or duplicate.
+# These prompts guard existing books, so they do not apply to a new company.
+NEW_COMPANY = {
+    "Cash-in-Hand": set(),
+    "Sales Accounts": {"Confirm how this company records returns"},
+    "Purchase Accounts": {"Confirm how this company records returns"},
+    "Indirect Expenses": {"Review the indirect expense group before replacing the local courier draft"},
+    "Fixed Assets": {"Confirm the asset classification and ledger before creation"},
+}
+NEW_STOCK = {"Confirm the suggested stock group", "Match the printed warehouse in Tally",
+             "Selection capped at 65/100 until the stock group is verified"}
+DEFAULTS = dict(ledgers={"cash", "profit & loss a/c"}, godowns={"main location"}, stock_groups={"primary"})
+
+
+def new_company(catalog, nodes):
+    """True only for a completely read company that holds nothing except Tally defaults."""
+    names = catalog.get("ledger_names")
+    if not all(isinstance(catalog.get(k), list) for k in ("ledger_names", "stock_items", "godowns", "stock_groups")):
+        return False
+    return ({inventory_key(n) for n in [*names, *nodes]} <= DEFAULTS["ledgers"] and not catalog["stock_items"]
+            and {inventory_key(n) for n in catalog["godowns"]} <= DEFAULTS["godowns"]
+            and {inventory_key(n) for n in catalog["stock_groups"]} <= DEFAULTS["stock_groups"])
+
+
+def _asked(proposal, kind, index, label):
+    """Decisions recorded for one row. They are not all repeated in its review reasons."""
+    found = set()
+    for e in proposal["exceptions"]:
+        if e["kind"] == kind and e.get("index") == index:
+            found.update(e["message"].removeprefix(label + " · ").split(" · "))
+    return found
+
 
 def settings(effective, evidence, blockers, rate=None):
     """Return (candidates, supporting document ids) for currency and registration."""
@@ -66,10 +99,53 @@ def _bank_in_tally(nodes):
     return False
 
 
-def accounts(proposal, policy, nodes):
-    """Tick bank and VAT accounts that the documents settle. The reviewer still approves them."""
+def _new_masters(proposal, chosen):
+    """Propose what the documents name in an empty company. One approval still covers all of it."""
+    for i, row in enumerate(proposal["ledgers"]):
+        allowed = NEW_COMPANY.get(row.get("group"))
+        if (allowed is None or row.get("action") != "Create" or row.get("selected") or not row.get("name")
+                or row.get("purpose") != "Required by documents" or (row.get("confidence") or 0) < MIN_EVIDENCE
+                or row.get("similar_accounts")
+                or (set(row.get("review_reasons") or []) | _asked(proposal, "ledgers", i, row["name"])) - ROUTINE_LEDGER - allowed):
+            continue
+        named = row["group"] == "Cash-in-Hand"
+        files = _proof(row, lambda e: not named or inventory_key(str(e.get("value") or "")) == inventory_key(row["name"]))
+        if files:
+            reason = ("Creates the account only. How each purchase is recorded is still reviewed."
+                      if row["group"] == "Fixed Assets" else "Named in the documents. Tally has no accounts of its own yet.")
+            chosen[i] = files, reason
+    places = proposal.get("warehouses") or []
+    ready = {w["source"] for w in places if w.get("target")}
+    waiting = [w for w in places if not w.get("target")]
+    # Two new names can be one building, so only a single new warehouse is proposed.
+    if len(places) == 1 and waiting and waiting[0].get("can_create") and not waiting[0].get("conflict"):
+        w = waiting[0]
+        w["choice"] = dict(source=w["source"], target=w["source"], create=True)
+        w["prefilled"] = dict(reason="The only warehouse named in the documents.", files=list(w.get("files") or []))
+        ready.add(w["source"])
+    ledgers = {inventory_key(r["name"]) for r in proposal["ledgers"] if r.get("name")}
+    items = set()
+    for i, row in enumerate(proposal["items"]):
+        reasons = set(row.get("review_reasons") or []) | _asked(proposal, "items", i, row["name"])
+        if (row.get("existing") or row.get("selected") or row.get("match_candidates") or row.get("group_candidates")
+                or inventory_key(row.get("parent_group") or "") in ("", "primary")
+                or (row.get("evidence_score") or 0) < MIN_EVIDENCE or reasons - NEW_STOCK
+                or inventory_key(row["name"]) in ledgers
+                or any(not p["verified"] and p["name"] not in ready for p in row.get("warehouses") or [])):
+            continue
+        files = _proof(row, lambda e: str(e.get("field") or "").rsplit(".", 1)[-1] in ("quantity", "unit", "per"))
+        if files:
+            row.update(selected=True, review_reasons=[], prefilled=dict(
+                reason=f"Code, quantity and unit agree across the documents. Suggested group {row['parent_group']}.", files=files))
+            items.add(i)
+    return items
+
+
+def accounts(proposal, policy, nodes, catalog=None):
+    """Tick accounts that the documents settle. The reviewer still approves them."""
     rows = proposal["ledgers"]
     chosen = {}
+    items = _new_masters(proposal, chosen) if catalog and new_company(catalog, nodes) else set()
     banks = [i for i, r in enumerate(rows) if r.get("group") == "Bank Accounts" and r.get("name")]
     # One bank in the documents and none in Tally. Otherwise it may be the same
     # account under another name, which only a person can tell.
@@ -92,8 +168,10 @@ def accounts(proposal, policy, nodes):
             chosen[i] = files, "Matches the company VAT rate and the VAT printed on the documents."
     for i, (files, reason) in chosen.items():
         rows[i].update(selected=True, review_reasons=[], prefilled=dict(reason=reason, files=files))
-    if chosen:
+    placed = {i for i, w in enumerate(proposal.get("warehouses") or []) if w.get("prefilled")}
+    settled = dict(ledgers=chosen, items=items, warehouses=placed)
+    if chosen or items or placed:
         proposal["exceptions"] = [e for e in proposal["exceptions"]
-                                  if e["kind"] != "ledgers" or e.get("index") not in chosen]
+                                  if e.get("index") not in settled.get(e["kind"], ())]
         proposal["warnings"] = [e["message"] for e in proposal["exceptions"]]
     return proposal
