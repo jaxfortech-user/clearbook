@@ -443,10 +443,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     @patch.dict("app.core.tally_routing._report_backoff", clear=True)
     async def test_tally_export_pauses_before_recovery_and_import_is_never_replayed(self):
         from app.core.tally_routing import route_tally_xml
+        from contextlib import nullcontext
         client=NS(id='client',name='Test Client',tenant_id='tenant',tally_host='localhost',
             tally_port=9000,tally_direct_mode=True)
         export='<ENVELOPE><HEADER><TALLYREQUEST>Export</TALLYREQUEST></HEADER></ENVELOPE>'
-        write='<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER></ENVELOPE>'
+        client.is_active=True
+        client.connector_id=None
+        client.tally_company="Test"
+        client.tally_setup={"company_guid":"guid"}
+        write='<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><SVCURRENTCOMPANY>Test</SVCURRENTCOMPANY></BODY></ENVELOPE>'
         with patch('app.core.tally_routing._connector_for_client',AsyncMock(return_value=None)), \
              patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=[TimeoutError('slow'),'<ENVELOPE/>'])) as send:
             with self.assertRaises(TimeoutError):
@@ -460,7 +465,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await route_tally_xml(client,export),'<ENVELOPE/>')
             self.assertEqual(send.await_count,2)
         with patch('app.core.tally_routing._connector_for_client',AsyncMock(return_value=None)), \
-             patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=TimeoutError('ambiguous'))) as send:
+             patch('app.services.posting_controls.dispatch_fence', return_value=nullcontext()), \
+             patch('app.core.tally_routing._direct_http',AsyncMock(side_effect=['<ENVELOPE><COMPANY NAME="Test"><GUID>guid</GUID></COMPANY></ENVELOPE>', TimeoutError('ambiguous')])) as send:
             with self.assertRaises(TimeoutError):
                 await route_tally_xml(client,write)
-            self.assertEqual(send.await_count,1)
+            self.assertEqual(send.await_count,2)
+            self.assertEqual(sum(call.args[2] == write for call in send.await_args_list),1)

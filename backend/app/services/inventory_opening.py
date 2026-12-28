@@ -57,7 +57,17 @@ def opening_xml(company, name, unit, rows):
     return ET.tostring(root, encoding="unicode")
 
 async def execute_opening_job(db, client, job, actor):
+    from app.services.posting_controls import intent
+    with intent("opening", job.id, actor, copy.deepcopy(job.payload)):
+        return await _execute_approved(db, client, job, actor)
+
+
+async def _execute_approved(db, client, job, actor):
     async with company_post_lock(client, client.tally_company):
+        if isinstance(job, TallySetupJob):
+            await db.refresh(job)
+            if job.state == "verified":
+                return job_dict(job)
         catalog = await refresh_company(db, client)
         if catalog["company_guid"] != job.company_guid: raise HTTPException(409, "Tally company identity changed")
         if catalog.get("books_begin") != job.payload["books_begin"].replace("-", ""):
@@ -83,7 +93,7 @@ async def execute_opening_job(db, client, job, actor):
                 if step.get("state") in ("sending", "verified") and matches:
                     step["state"] = "verified"
                 else:
-                    if step.get("state") == "verified": raise ValueError(f"Verified opening stock for {name} changed in Tally")
+                    if step.get("state") in ("sending", "verified"): raise ValueError(f"Verified opening stock for {name} changed in Tally")
                     if name in used: raise ValueError(f"{name} already has transactions. Opening inventory will not overwrite used stock")
                     raw = txt(node, "OPENINGBALANCE")
                     balance = quantity(raw)[0] if raw and raw not in ("0", "0.00") else Decimal(0)
@@ -120,6 +130,9 @@ async def create_opening_job(db, client, payload, actor):
     job = (await db.execute(select(TallySetupJob).where(TallySetupJob.client_id == client.id,
         TallySetupJob.company_guid == guid, TallySetupJob.request_key == key))).scalar_one_or_none()
     if not job:
+        from app.services.posting_controls import opening_evidence
+        payload["approved_by"] = actor
+        payload["opening_evidence"] = await opening_evidence(db, client, [source.id])
         job = TallySetupJob(tenant_id=client.tenant_id, client_id=client.id, company_guid=guid,
             request_key=key, state="prepared", payload=payload, progress={})
         db.add(job)

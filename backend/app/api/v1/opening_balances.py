@@ -28,10 +28,14 @@ async def approve_opening(client_id: str, job_id: str, db=Depends(get_db), user=
     if not job or job.payload.get("kind")!="company_opening":
         raise HTTPException(404,"Opening plan not found")
     if not job.payload.get("approved_by"):
+        from app.services.posting_controls import opening_evidence
+        if not job.payload.get("source_document_ids"):
+            raise HTTPException(409, "Attach the opening evidence and review the plan again.")
+        evidence = await opening_evidence(db, client, job.payload["source_document_ids"])
         self_approved = job.payload["prepared_by"] == user.email
         job.payload={**copy.deepcopy(job.payload),"approved_by":user.email,
             "approval_mode": "single_ca" if self_approved else "independent",
-            "self_approved": self_approved}
+            "self_approved": self_approved, "opening_evidence": evidence}
         await audit_log(db,"client",client.id,"opening_plan_approved",client_id=client.id,
             tenant_id=client.tenant_id,actor=user.email,details={"job_id":job.id,
                 "prepared_by":job.payload["prepared_by"],"approved_by":user.email,

@@ -59,9 +59,20 @@ def xml_root(raw):
         return "" if value < 32 and value not in (9, 10, 13) else match[0]
     raw = re.sub(r"&#(x[0-9a-fA-F]+|[0-9]+);", enum_prefix, raw)
     root = ET.fromstring(raw)
-    if root.tag == "ERRORMSG":
-        raise LinkedPostingError((root.text or "Tally returned an error without details")[:400])
-    if root.find(".//LINEERROR") is not None or root.find(".//IMPORTERROR") is not None:
+    def tag(n):
+        return n.tag.rsplit("}", 1)[-1].upper()
+    envelope = [root] + [n for n in root if tag(n) in ("HEADER", "BODY", "RESPONSE")]
+    statuses = [n for section in envelope for n in section if tag(n) == "STATUS"]
+    if len(statuses) > 1 or any((n.text or "").strip() != "1" for n in statuses):
+        raise LinkedPostingError("Tally reported a failed or ambiguous XML status")
+    if tag(root) in ("ERROR", "ERRORMSG", "LINEERROR", "IMPORTERROR"):
+        raise LinkedPostingError("Tally returned an error")
+    if any(tag(n) in ("ERRORMSG", "ERROR") for n in root.iter()):
+        raise LinkedPostingError("Tally returned an error")
+    if any(tag(n) in ("ERRORS","EXCEPTIONS") and (n.text or "").strip() != "0"
+           for n in root.iter()):
+        raise LinkedPostingError("Tally reported import errors or exceptions")
+    if any(tag(n) in ("LINEERROR", "IMPORTERROR") for n in root.iter()):
         detail = root.findtext(".//LINEERROR") or root.findtext(".//IMPORTERROR") or "No error detail returned"
         raise LinkedPostingError("Tally rejected the request: " + detail[:400])
     return root
@@ -201,7 +212,8 @@ def identity(node):
 
 
 def active(node):
-    return txt(node, "ISCANCELLED").lower() != "yes" and txt(node, "ISOPTIONAL").lower() != "yes"
+    return all(txt(node, key).strip().casefold() not in {"yes","true","1"}
+               for key in ("ISCANCELLED", "ISOPTIONAL", "ISDELETED"))
 
 
 def tracking_signature(node):
@@ -309,7 +321,10 @@ class TallyGateway:
     async def object(self, kind, name, fields):
         xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Object</TYPE><SUBTYPE>{kind}</SUBTYPE><ID TYPE="Name">{escape(name)}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{self.first:%Y%m%d}</SVFROMDATE><SVTODATE>{self.last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><FETCHLIST>' + ''.join(f'<FETCH>{f}</FETCH>' for f in fields) + '</FETCHLIST></DESC></BODY></ENVELOPE>'
         root = xml_root(await route_tally_xml(self.client, xml))
-        result = next((n for n in root.iter(kind.upper()) if (n.get("NAME") or txt(n, "NAME")).strip() == name), None)
+        matches = [n for n in root.iter(kind.upper()) if (n.get("NAME") or txt(n, "NAME")).strip() == name]
+        if len(matches) > 1:
+            raise LinkedPostingError("Tally returned ambiguous object identities")
+        result = matches[0] if matches else None
         if result is None: raise LinkedPostingError(f"Tally did not return the requested {kind}: {name}")
         return result
 
@@ -1023,6 +1038,8 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
                 sent_at = datetime.fromisoformat(step["sent_at"]) if step.get("sent_at") else None
                 if sent_at and now()-sent_at < RECOVERY_COOLDOWN:
                     raise LinkedPostingError("The previous write may still be finishing. Wait five minutes before recovery; do not create another voucher")
+                if sent_at:
+                    raise LinkedPostingError("A prior linked write remains uncertain. Reconcile its identity before continuing.")
                 if recovering and note and note["voucher_type"] == "Delivery Note" and hasattr(gateway, "readiness"):
                     readiness = await gateway.readiness([note], catalog, availability=True)
                     if not readiness["ready"]: raise LinkedPostingError(readiness["reason"])

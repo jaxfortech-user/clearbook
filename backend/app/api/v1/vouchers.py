@@ -378,11 +378,13 @@ async def record_voucher_approval(voucher_id, req, db, current_user):
         await validate_settlement(db,_cl_check,v)
     v.approved_by = approver
     v.approved_at = datetime.utcnow()
+    from app.services.posting_controls import snapshot
+    v.posting_authority = await snapshot(db, v, _cl_check, current_user.id)
     v.status = "approved"
     v.updated_at = datetime.utcnow()
     await audit_log(db, "voucher", v.id, "approved", client_id=v.client_id,
                     tenant_id=v.tenant_id, actor=approver,
-                    details={"entries_count": len(approved or []),
+                    details={"posting_authority": v.posting_authority, "entries_count": len(approved or []),
                              "prepared_by": v.created_by, "approved_by": approver,
                              "self_approved": self_approved,
                              "approval_mode": "single_ca" if self_approved else "independent"})
@@ -939,6 +941,12 @@ async def post_voucher_to_tally(
     current_user: User = Depends(get_current_user),
     retry_as_new: bool = False,
 ):
+    return await dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, repost,
+                                  db, current_user, retry_as_new)
+
+
+async def dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, repost,
+                           db, current_user, retry_as_new=False, *, queued_attempt=None):
     result = await db.execute(select(Voucher).filter(Voucher.id == voucher_id))
     v = result.scalar_one_or_none()
     if not v:
@@ -952,6 +960,20 @@ async def post_voucher_to_tally(
     client_lock = (await db.execute(client_query)).scalar_one_or_none()
     if not client_lock:
         raise HTTPException(404, "Client not found")
+    from app.services.posting_controls import admit
+    if queued_attempt is not None and (
+        v.status != "queued_for_tally" or (client_lock.connector_id, v.updated_at) != queued_attempt
+    ):
+        raise HTTPException(409, "Queued posting changed while reconnecting.")
+    try:
+        await admit(db, v, client_lock, current_user.id, recovery=repost)
+    except HTTPException as exc:
+        if queued_attempt is None:
+            await audit_log(db, "voucher", v.id, "tally_post_blocked", client_id=v.client_id,
+                            actor=current_user.email, tenant_id=v.tenant_id,
+                            details={"code": exc.status_code, "recovery": repost, "retry_as_new": retry_as_new})
+            await db.commit()
+        raise
     if client_lock.parent_client_id:
         from app.services.tally_workspaces import check_shared_source
         if v.document_id:
@@ -972,6 +994,10 @@ async def post_voucher_to_tally(
     approved_revision=getattr(v,'updated_at',None)
     recovering_interrupted_attempt = False
     if retry_as_new:
+        if v.tally_post_attempt_id and datetime.utcnow() - v.updated_at < POSTING_STALE_AFTER:
+            raise HTTPException(409, "Wait for the prior attempt to settle before authorising a new write.")
+        if not v.bill_ref or not str(v.bill_ref).strip():
+            raise HTTPException(409, "An uncertain posting without a business reference needs manual reconciliation.")
         if previous_status != "verification_failed" or repost:
             raise HTTPException(409, "A new posting retry is available only for an unverified voucher. Refresh and review its current status.")
         if getattr(v, "tally_linked_posting", None):
@@ -1007,20 +1033,9 @@ async def post_voucher_to_tally(
         matches = await find_native_duplicates(client_lock, v, company_node, for_recovery=True)
         if matches:
             raise HTTPException(409, "Tally contains a voucher with this reference. Review and reconcile it before retrying.")
-        v.status = "approved"
-        v.tally_voucher_id = None
-        v.tally_sync_at = None
-        v.tally_verified_at = None
-        v.tally_verification = None
-        v.tally_post_started_at = None
-        v.tally_post_attempt_id = None
-        v.updated_at = datetime.utcnow()
         await audit_log(db, "voucher", v.id, "tally_retry_as_new_authorized",
                         client_id=v.client_id, actor=current_user.email, tenant_id=v.tenant_id,
                         details={"reason": "No existing Clearbook identity or exact Tally reference found"})
-        await db.commit()
-        previous_status = "approved"
-        approved_revision = v.updated_at
     if previous_status == "posting_to_tally":
         stale_before = datetime.utcnow() - POSTING_STALE_AFTER
         if not repost or not v.tally_post_started_at or v.tally_post_started_at > stale_before:
@@ -1031,8 +1046,8 @@ async def post_voucher_to_tally(
             raise HTTPException(400, f"Only a voucher with an existing or uncertain Tally posting can be recovered. Status: '{previous_status}'")
         if previous_status in ("synced_to_tally", "posted_to_tally") and not v.tally_voucher_id:
             raise HTTPException(400, "The Tally voucher identity is missing. Resolve this posting manually before retrying.")
-        recovering_interrupted_attempt = previous_status == "verification_failed"
-    elif previous_status not in ("approved", "queued_for_tally"):
+        recovering_interrupted_attempt = True
+    elif not retry_as_new and previous_status not in ("approved", "queued_for_tally"):
         raise HTTPException(400, f"Voucher must be approved before posting. Status: '{previous_status}'")
 
     if getattr(v, 'purchase_jobs', None) and not repost and not v.tally_linked_posting:
@@ -1041,16 +1056,15 @@ async def post_voucher_to_tally(
         if waiting:
             raise HTTPException(409, waiting)
 
-    from app.services.invoice_party_setup import ensure_invoice_party
-    party_issue = await ensure_invoice_party(db, client_lock, v,
-        allow_create=not repost and current_user.role in ('ca_admin', 'super_admin'), actor=current_user.email)
-    if party_issue:
-        raise HTTPException(409, party_issue['message'])
-
-    if not repost:
+    if not repost and not retry_as_new:
+        from app.services.invoice_party_setup import ensure_invoice_party
         from app.services.voucher_ledger_setup import ensure_approved_invoice_ledgers
-        await ensure_approved_invoice_ledgers(db, client_lock, v,
-            allow_create=current_user.role in ('ca_admin', 'super_admin'), actor=current_user.email)
+        from app.services.posting_controls import intent
+        with intent("prepare", v.id, current_user.id, approved_revision):
+            party_issue = await ensure_invoice_party(db, client_lock, v, allow_create=True, actor=current_user.email)
+            if party_issue:
+                raise HTTPException(409, party_issue["message"])
+            await ensure_approved_invoice_ledgers(db, client_lock, v, allow_create=True, actor=current_user.email)
 
     attempt_id = str(uuid.uuid4())
     claim_query = update(Voucher).where(
@@ -1064,6 +1078,8 @@ async def post_voucher_to_tally(
         claim_query = claim_query.where(Voucher.tally_post_started_at <= stale_before)
     claim = await db.execute(
         claim_query.values(status="posting_to_tally", tally_post_started_at=datetime.utcnow(),
+                           **({"tally_voucher_id": None, "tally_sync_at": None,
+                               "tally_verified_at": None, "tally_verification": None} if retry_as_new else {}),
                            tally_post_attempt_id=attempt_id, updated_at=datetime.utcnow())
         .execution_options(synchronize_session=False)
     )
@@ -1072,13 +1088,15 @@ async def post_voucher_to_tally(
         raise HTTPException(409, "Another posting attempt changed this voucher. Refresh it before retrying.")
     await audit_log(db, "voucher", v.id, "tally_post_claimed", client_id=v.client_id,
                     actor=current_user.email, tenant_id=v.tenant_id,
-                    details={"attempt_id": attempt_id, "recovery": recovering_interrupted_attempt,
+                    details={"attempt_id": attempt_id, "authority": v.posting_authority, "recovery": recovering_interrupted_attempt,
                              "previous_status": previous_status})
     await db.commit()
 
     tally_client_obj = client_lock
     source_document = (await db.execute(select(Document).where(Document.id == v.document_id))).scalar_one_or_none() if v.document_id else None
-    tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port,
+    from app.services.posting_controls import intent
+    with intent("voucher", v.id, current_user.id, attempt_id):
+        tally_result = await _post_to_tally_sync(v, tally_company, tally_host, tally_port,
                                             client_obj=tally_client_obj,
                                             party_data=source_document.extracted_data if source_document else None,
                                             attempt_id=attempt_id, recovery=recovering_interrupted_attempt)
@@ -1089,7 +1107,7 @@ async def post_voucher_to_tally(
         raise HTTPException(409, "Posting ownership changed. Refresh the voucher to see its current result")
     v = owned
     if tally_result.get("offline"):
-        if repost or recovering_interrupted_attempt:
+        if repost or recovering_interrupted_attempt or retry_as_new:
             v.status = "verification_failed"
             v.tally_post_started_at = None
             v.tally_verification = {"verified": False, "reason": "Tally was offline before recovery could be sent.", "attempt_id": attempt_id}
@@ -1101,29 +1119,29 @@ async def post_voucher_to_tally(
             raise HTTPException(503, "Tally is offline. This voucher remains in recovery; retry the existing posting when Tally is online.")
         return await _queue_for_tally(db, v, tally_result)
     if tally_result.get("success"):
-        v.tally_voucher_id = tally_result.get("tally_voucher_id", "")
         v.tally_company = tally_company
         v.tally_sync_at = datetime.utcnow()
-        v.status = "synced_to_tally"
         v.updated_at = datetime.utcnow()
-        await audit_log(db, "voucher", v.id, "posted_to_tally", client_id=v.client_id,
-                        details={"tally_company": tally_company,
-                                 "tally_voucher_id": tally_result.get("tally_voucher_id")})
-
-        # Read-back verification
-        verification = tally_result.get("verification") if v.logistics_mode == "linked_notes" else await _verify_tally_voucher(
-            tally_client_obj, tally_company, str(v.id), v.voucher_date,
-            entries=v.approved_entries or v.ledger_entries or [],
-            narration=v.narration or "",
-            voucher_number=v.voucher_number,
-            bill_ref=v.bill_ref,
-            stock_items=v.stock_items, delivery_notes=None if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
-            receipt_notes=normalize_receipt_notes(getattr(v, "receipt_notes", None) or (v.delivery_notes if (v.voucher_type or "").lower() == "purchase" else [])), invoice_subtype=v.invoice_subtype,
-            reference_invoice=v.reference_invoice,
-            tally_master_id=tally_result.get("tally_voucher_id"), voucher_type=v.voucher_type,
-        )
-        verified = verification.get("verified", False)
-        tally_result["verified"] = verified
+        try:
+            if tally_result.get("reconciled_existing") or v.logistics_mode == "linked_notes":
+                verification = tally_result.get("verification") or {}
+            else:
+                verification = await _verify_tally_voucher(
+                    tally_client_obj, tally_company, str(v.id), v.voucher_date,
+                    entries=v.approved_entries or v.ledger_entries or [], narration=v.narration or "",
+                    voucher_number=v.voucher_number, bill_ref=v.bill_ref, stock_items=v.stock_items,
+                    delivery_notes=None if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
+                    receipt_notes=normalize_receipt_notes(getattr(v, "receipt_notes", None) or
+                        (v.delivery_notes if (v.voucher_type or "").lower() == "purchase" else [])),
+                    invoice_subtype=v.invoice_subtype, reference_invoice=v.reference_invoice,
+                    tally_master_id=tally_result.get("tally_voucher_id"), voucher_type=v.voucher_type)
+        except Exception as exc:
+            verification = {"verified": False, "reason": type(exc).__name__}
+        verification = {**verification, "attempt_id": attempt_id}
+        v.tally_voucher_id = verification.get("tally_master_id") or tally_result.get("tally_voucher_id") or v.tally_voucher_id
+        verified = verification.get("verified") is True
+        tally_result.update(success=verified, verified=verified, recovery_required=not verified,
+                            tally_voucher_id=v.tally_voucher_id, verification=verification)
         v.tally_verified_at = datetime.utcnow() if verified else None
         v.tally_verification = verification
         v.status = "synced_to_tally" if verified else "verification_failed"
@@ -1131,7 +1149,7 @@ async def post_voucher_to_tally(
         tally_result["status"] = v.status
         await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
                         client_id=v.client_id,
-                        details={"tally_voucher_id": tally_result.get("tally_voucher_id"), "verified": verified})
+                        tenant_id=v.tenant_id, actor=current_user.email, details={"attempt_id": attempt_id, "tally_voucher_id": v.tally_voucher_id, "verified": verified})
         if verified:
             # Queue statement refreshes in the same transaction as the
             # verified posting. The durable worker performs Clearbook-only
@@ -1156,7 +1174,7 @@ async def post_voucher_to_tally(
             except Exception:
                 logger.exception("Could not queue reconciliation refresh after verified posting voucher=%s", v.id)
         await db.commit()
-    elif tally_result.get("ambiguous"):
+    elif tally_result.get("ambiguous") or recovering_interrupted_attempt or retry_as_new:
         v.status = "verification_failed"
         v.tally_verified_at = None
         v.tally_post_started_at = None
@@ -1283,9 +1301,21 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
         return {"success": False, "error": "A persisted posting claim is required before sending linked stock notes"}
     try:
         async with company_post_lock(client_obj or v, company):
+            from app.services.accounting_pipeline import verify_company_identity
+            from app.services.native_duplicates import find_native_duplicates
+            bound = await verify_company_identity(client_obj, v.voucher_date)
+            if not recovery and not v.tally_linked_posting:
+                matches = await find_native_duplicates(client_obj, v, bound)
+                if matches:
+                    return {"success": False, "ambiguous": True,
+                            "error": "A matching voucher already exists. Reconcile before posting."}
             return await _post_to_tally_sync_unlocked(v, company, host, port, tally_edu_mode, client_obj, party_data, attempt_id, recovery)
-    except LinkedPostingError as exc:
-        return {"success": False, "error": str(exc)}
+    except ConnectionError:
+        return {"success": False, "offline": True, "error": "Company verification unavailable."}
+    except (LinkedPostingError, HTTPException) as exc:
+        return {"success": False, "ambiguous": recovery, "error": str(exc)}
+    except Exception as exc:
+        return {"success": False, "ambiguous": True, "error": type(exc).__name__}
 
 
 async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port: int,
@@ -1381,13 +1411,12 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
                 if str(_e.get("ledger_name", "")).strip().lower() == v.party_name.strip().lower() and not _e.get("bill_ref"):
                     _e["bill_ref"] = _bill_target
 
-        if client_obj is not None:
-            from app.api.v1.tally_masters import _make_cost_centre_xml, _parse_tally_response
-            cost_centres = {str(e.get("cost_centre") or "").strip() for e in entries + stock_items}
-            for centre in sorted(cost_centres - {""}):
-                ok, message = _parse_tally_response(await route_tally_xml(client_obj, _make_cost_centre_xml(company, centre)))
-                if not ok:
-                    return {"success": False, "error": f"Cost centre {centre} could not be prepared: {message}"}
+        cost_centres = {str(e.get("cost_centre") or "").strip() for e in entries + stock_items} - {""}
+        if cost_centres:
+            from app.services.linked_tally import TallyGateway
+            gateway = TallyGateway(client_obj, company, voucher_date, voucher_date)
+            for centre in sorted(cost_centres):
+                await gateway.object("CostCentre", centre, ["Name"])
 
         if getattr(v, "logistics_mode", None) == "linked_notes":
             if client_obj is None:
@@ -1469,34 +1498,28 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
                     self.tally_direct_mode = False
             client_obj = _TallyClient(host, port, v.client_id)
 
-        xml = _retag_voucher(xml, str(v.id), recovery or v.status in ("synced_to_tally", "posted_to_tally", "verification_failed"))
+        xml = _retag_voucher(xml, str(v.id), False)
+        proof = await _verify_tally_voucher(client_obj, company, str(v.id), v.voucher_date,
+                                              entries=entries, voucher_type=v.voucher_type)
+        if proof.get("reason") != "No exported Tally voucher with the Clearbook remote ID":
+            return {"success": False, "ambiguous": True,
+                    "error": "The remote identity already exists or absence could not be verified."}
         write_started = True
         response_text = await route_tally_xml(client_obj, xml)
 
-        if 'ACTION="Alter"' in xml:
-            _altered = re.search(r"<ALTERED>\s*(\d+)\s*</ALTERED>", response_text)
-            if not _altered or int(_altered.group(1)) == 0:
-                return {"success": False, "error": "Tally did not find the voucher to re-post, so nothing was changed. Response: " + response_text[:500]}
-        if "LINEERROR" in response_text or "IMPORTERROR" in response_text:
-            return {"success": False, "error": response_text}
+        from app.services.linked_tally import xml_root
+        root = xml_root(response_text)
+        counts = [n.text.strip() if n.text else "" for n in root.iter("CREATED")]
+        if counts != ["1"] or any((n.text or "").strip() != "0"
+                                  for tag in ("ALTERED", "DELETED", "IGNORED", "CANCELLED")
+                                  for n in root.iter(tag)):
+            return {"success": False, "ambiguous": True,
+                    "error": "Tally did not confirm a single creation. Reconcile the existing attempt."}
+        native = root.findtext(".//LASTVCHID") or root.findtext(".//MASTERID") or ""
+        return {"success": True, "tally_voucher_id": native.strip()}
 
-        # Check CREATED count â€” EDU/strict Tally may accept HTTP but create 0 vouchers
-        import xml.etree.ElementTree as _ET
-        try:
-            _root = _ET.fromstring(response_text)
-            _created = _root.find(".//CREATED")
-            _altered_el = _root.find(".//ALTERED")
-            _was_altered = _altered_el is not None and _altered_el.text and int(_altered_el.text) > 0
-            if _created is not None and _created.text and int(_created.text) == 0 and not _was_altered:
-                _ignored = _root.find(".//IGNORED")
-                _exceptions = _root.find(".//EXCEPTIONS")
-                return {"success": False, "error": f"Tally accepted request but created 0 vouchers. IGNORED={getattr(_ignored,'text','?')} EXCEPTIONS={getattr(_exceptions,'text','?')} Response: {response_text[:2000]}"}
-        except Exception:
-            pass
-
-        tally_id = _extract_voucher_number(response_text) or getattr(v, "voucher_number", "") or ""
-        return {"success": True, "tally_voucher_id": tally_id, "status": "synced_to_tally"}
-
+    except HTTPException as exc:
+        return {"success": False, "error": str(exc.detail)}
     except ConnectionError as e:
         if write_started:
             return {"success": False, "ambiguous": True, "error": str(e)}
@@ -1522,7 +1545,7 @@ async def _queue_for_tally(db, v: Voucher, tally_result: dict) -> dict:
     v.queue_alert_sent_at = None
     v.updated_at = datetime.utcnow()
     await audit_log(db, "voucher", v.id, "queued_for_tally", client_id=v.client_id,
-                    details={"reason": str(tally_result.get("error", ""))[:300]})
+                    tenant_id=v.tenant_id, details={"attempt_id": v.tally_post_attempt_id, "reason": "offline before dispatch"})
     await db.commit()
     return {"success": False, "queued": True, "message": QUEUED_MESSAGE, "error": tally_result.get("error", "")}
 
@@ -1567,10 +1590,12 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
 </ENVELOPE>"""
         response = await route_tally_xml(client_obj, xml)
         root = xml_root(response)
+        if len([n for n in root.iter() if n.tag.rsplit("}",1)[-1].upper() == "COLLECTION"]) != 1:
+            return {"verified": False, "reason": "No collection to verify the remote ID"}
         candidates = [node for collection in root.iter() if collection.tag.rsplit("}", 1)[-1].upper() == "COLLECTION"
                       for node in collection if node.tag.rsplit("}", 1)[-1].upper() == "VOUCHER"]
         def local_child_text(parent, name):
-            found = next((child for child in parent.iter()
+            found = next((child for child in parent
                           if child.tag.rsplit("}", 1)[-1].upper() == name.upper()), None)
             return (found.text or "").strip() if found is not None else ""
         matches = [item for item in candidates if
@@ -1588,6 +1613,9 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                            and local_child_text(item, "GUID").startswith(company_guid + "-")]
                 identity_source = "tally_master_id_and_company_guid"
         if not matches:
+            if any(not (n.get("REMOTEID") or local_child_text(n, "GUID") or local_child_text(n, "REMOTEID")
+                        or local_child_text(n, "MASTERID")) for n in candidates):
+                return {"verified": False, "reason": "Incomplete remote ID evidence in voucher collection"}
             return {"verified": False, "reason": "No exported Tally voucher with the Clearbook remote ID"}
         if len(matches) != 1:
             return {"verified": False, "reason": "Multiple Tally vouchers match the saved posting identity"}
@@ -1657,10 +1685,10 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                 if ref:
                     actual_refs.add(ref.casefold())
         checks["ledger_amounts"] = actual.keys() == expected.keys() and all(abs(actual.get(name, -1) - amount) <= 0.01 for name, amount in expected.items())
+        checks["active_posting"] = all(child_text(node, k).casefold() not in ("yes","true","1")
+                                       for k in ("ISCANCELLED","ISOPTIONAL","ISDELETED"))
         if validation_only:
             # A benchmark must not silently accept rounding, split or duplicate lines.
-            checks["active_posting"] = all(child_text(node, k).casefold() not in ("yes","true","1")
-                                           for k in ("ISCANCELLED","ISOPTIONAL","ISDELETED"))
             checks["exact_journal_lines"] = Counter(
                 (child_text(row,"LEDGERNAME"),Decimal(child_text(row,"AMOUNT").replace(",","")))
                 for row in financial_rows if populated(row)
@@ -1677,7 +1705,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
             expected_refs.add(str(expected_bill).strip().casefold())
         checks["bill_references"] = expected_refs.issubset(actual_refs)
         allocated=[e for e in entries or [] if e.get('bill_ref')]
-        if len(allocated)>1:
+        if allocated and expects_bill_allocations:
             from collections import defaultdict
             wanted=defaultdict(Decimal);found=defaultdict(Decimal)
             for e in allocated:
