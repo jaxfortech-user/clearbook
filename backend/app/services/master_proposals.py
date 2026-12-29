@@ -14,13 +14,14 @@ from app.models.document import Document
 from app.models.party import Party
 from app.services import ledger_import as chart
 from app.services.company_setup import requirements
-from app.services.expense_selection import SERVICE_ACCOUNTS, service_category, nonstock_account, expense_category
+from app.services.expense_selection import (SERVICE_ACCOUNTS, SERVICE_INCOME, expense_category,
+    is_service_income, nonstock_account, service_category, service_income)
 from app.services.linked_tally import TallyGateway, inventory_key as key, txt, _unit_equivalent
 
 from app.services.line_classification import line_kind, canonical_unit, physical_unit, split_stock_description, printed_batch, stock_label
 from app.services.party_resolution import classify_invoice_direction
 from app.services.source_decisions import equivalent_account, named_cash
-from app.services.master_evidence import add_stock_observations, ledger_proofs, stock_summary, explain
+from app.services.master_evidence import add_stock_observations, ledger_proofs, proof, statement_fee, stock_summary, explain
 from app.services.logistics_extraction import normalize_logistics_locations
 
 AUTO_SCORE = 85
@@ -495,6 +496,11 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                     warnings.append(f"{doc.file_name} · Confirm the bank ledger for {bank}.")
             if statement and bank and data.get("bank_name") and data.get("account_number") and not named_cash(bank) and key(bank) not in {"bank","bank account"}:
                 ledger(bank, "Bank Accounts", doc.file_name, score=score)
+            fee = statement_fee(data) if statement else None
+            if fee and not any(equivalent_account(r["name"]) == "bank charges" for r in ledgers.values()
+                               if r["source"] == "Tally"):
+                ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
+                ledger_evidence[key("Bank Charges")].append(proof(doc, "transactions", fee[0], fee[1], score))
             if doc.declared_side == "bank_charges_voucher":
                 ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
             if doc.declared_side == "bank_interest_received_voucher":
@@ -587,7 +593,8 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         if goods and doc.declared_side in ("our_sales_invoice", "supplier_invoice") and lines and (not supplier or any(not nonstock_account(line) for line in lines)):
             group = "Purchase Accounts" if supplier else "Sales Accounts"
             if not any(r["group"] == group and equivalent_account(r["name"]) not in ("sales return", "purchase return")
-                       and key(r["name"]) != key(STARTERS[group][0]) for r in ledgers.values()):
+                       and key(r["name"]) != key(STARTERS[group][0]) and not (group == "Sales Accounts" and is_service_income(r["name"]))
+                       for r in ledgers.values()):
                 ledger(STARTERS[group][0], group, doc.file_name, score=goods_score)
         if not goods and draft["kind"] == "supplier" and not any(nonstock_account(line) for line in lines):
             category = service_category(data)
@@ -621,7 +628,13 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                     else:
                         warnings.append(f"{doc.file_name} · Confirm the expense account for {label}.")
                 else:
-                    ledger("Sales Account", "Sales Accounts", doc.file_name, score=line_score)
+                    account, matches = service_income((n.get("NAME") or txt(n, "NAME"), txt(n, "PARENT")) for n in nodes.values())
+                    ledger(*(account or ("Sales Account", "Sales Accounts")), doc.file_name, score=line_score)
+                    if len(matches) > 1:
+                        warnings.append("Service lines stay in Sales Account. Several service income accounts fit: " +
+                                        ", ".join(sorted(name for name, _ in matches)))
+                    elif not account:
+                        ledger(*SERVICE_INCOME, "Starter suggestion", False)
             elif line_kind(line) == "asset":
                 warnings.append(f"{doc.file_name} · Review asset accounting for {label}.")
             elif line_kind(line) == "stock":

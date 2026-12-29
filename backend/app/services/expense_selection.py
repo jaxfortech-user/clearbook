@@ -29,6 +29,46 @@ NONSTOCK_ACCOUNTS = {
 }
 
 
+SERVICE_INCOME = ("Service Revenue", "Sales Accounts")
+INCOME_GROUPS = {"sales accounts", "direct incomes", "indirect incomes"}
+
+
+def is_service_income(name):
+    """A ledger name that says it holds service income. The caller checks its group."""
+    label = str(name or "").casefold()
+    return bool(re.search(r"\b(?:services?|labou?r|consult(?:ing|ancy|ation)|professional)\b", label)
+                and not re.search(r"\b(?:returns?|discounts?|deferred|unearned|advances?|interest)\b", label))
+
+
+def service_income(chart):
+    """Return (account, matches) for service lines from (name, group) pairs.
+
+    The company's own chart wins. A default is offered only while it has no
+    income ledger at all, so an existing company is never forced to split sales.
+    """
+    income = [(name, group) for name, group in chart if inventory_key(group) in INCOME_GROUPS]
+    matches = [row for row in income if is_service_income(row[0])]
+    if len(matches) > 1:
+        exact = [row for row in matches if inventory_key(row[0]) in ("service revenue", "service income")]
+        matches = exact if len(exact) == 1 else matches
+    if len(matches) == 1:
+        return matches[0], matches
+    return (None if income else SERVICE_INCOME), matches
+
+
+def service_income_ledger(client):
+    """Name from the verified catalog, or None to keep the company's general sales ledger."""
+    setup = getattr(client, "tally_setup", None) or {}
+    catalog = setup.get("catalog") or {}
+    groups = catalog.get("ledger_groups")
+    if (not setup.get("company_guid") or catalog.get("company_guid") != setup["company_guid"]
+            or catalog.get("company") != client.tally_company or catalog.get("ledger_names_unavailable")
+            or not isinstance(groups, dict) or not catalog.get("ledger_names")):
+        return None
+    account, _ = service_income((name, groups.get(inventory_key(name))) for name in catalog["ledger_names"])
+    return account[0] if account else None
+
+
 def nonstock_account(line):
     if not isinstance(line, dict) or line.get("batch"):
         return None
