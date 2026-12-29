@@ -6,6 +6,13 @@ from collections import defaultdict
 from fastapi import HTTPException
 
 
+# Raised for a document but answered once for the company. Matched exactly, never by similarity.
+COMPANY_WIDE = {
+    "Verify company tax registration before preparing this document.": "tax_registration",
+    "Tally settings conflict with the approved company policy. Review the policy.": "policy_conflict",
+}
+
+
 def structured_issues(issues, category):
     result = {}
     for raw in issues:
@@ -44,6 +51,8 @@ def structured_issues(issues, category):
                     code, scope = "stock_unit_mapping", "tally_setup"
                 else:
                     code = scope.removesuffix("_review") + "_review"
+            if part in COMPANY_WIDE:
+                code, scope, subject, fields = "company_policy", "tally_setup", COMPANY_WIDE[part], []
             identity = (code, tuple(map(str,fields)), str(subject or part).casefold(),
                         tuple(raw.get("purchase_documents") or []))
             result.setdefault(identity, {**raw,"message":part,"category":scope,"code":code,

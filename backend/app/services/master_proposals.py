@@ -196,12 +196,6 @@ def item_match_candidates(name, unit, catalog, aliases, quantity=None):
     return sorted(ranked, key=lambda row: (-row["confidence"], row["name"].casefold()))[:3]
 
 
-def invoice_terms(data):
-    return {int(days) for days in re.findall(
-        r"(?im)^\s*(?:payment\s+)?terms\s*:\s*(?:net\s+)?([0-9]{1,4})\s+days?\b",
-        str(data.get("source_text") or ""))}
-
-
 def identity_conflicts(people, nodes, conflicts, warnings):
     by_trn = defaultdict(set)
     for k, node in nodes.items():
@@ -545,6 +539,7 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
         for field in ("trn", "email", "phone"):
             draft[field] = draft[field] or None
         if doc.declared_side in {"our_sales_invoice", "supplier_invoice"}:
+            from app.services.payment_terms import invoice_terms
             terms[k].update(invoice_terms(data))
         invoices[k].append({"id": doc.id, "file": doc.file_name})
         previous = people.get(k)

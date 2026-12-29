@@ -2,6 +2,7 @@
 from collections import Counter
 from app.services.linked_tally import inventory_key
 from app.services.decision_engine import digest
+from app.services.prefill import new_company
 
 
 def readiness(proposal, catalog):
@@ -9,8 +10,8 @@ def readiness(proposal, catalog):
     known = all(isinstance(catalog.get(s), list) for s in sections)
     bound = bool(proposal.get("company_guid") and proposal.get("company") == catalog.get("company")
                  and proposal["company_guid"] == catalog.get("company_guid"))
-    populated = any(catalog.get(s) for s in ("ledger_names", "stock_items", "godowns"))
-    mode = "unknown" if not bound or not known else "existing" if populated else "new"
+    # Same test as the automatic setup: Tally's own built-in masters are not existing books.
+    mode = "unknown" if not bound or not known else "new" if new_company(catalog, []) else "existing"
     rows, questions = [], {}
     for kind in ("parties", "items", "ledgers", "warehouses"):
         for row in proposal.get(kind, []):

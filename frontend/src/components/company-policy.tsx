@@ -10,7 +10,7 @@ type Saved = {evidence_version:string;company_guid:string|null;revision:number;p
   tally_trace?:{returned_fields?:string[];synced_at?:string;currency_records?:number;statutory_records?:number};
   fields?:Record<string,{status:string;confidence:string;review_required:boolean}>;
   candidates?:{vat_rate?:number;tax_registered?:boolean;currency?:string};provenance?:Record<string,{at?:string}>;
-  rate_evidence?:{rate_blockers?:string[];currencies?:Record<string,number>;issuer_rates?:Record<string,number>;issues?:Record<string,number>;
+  rate_evidence?:{rate_blockers?:string[];set_aside?:string[];currencies?:Record<string,number>;issuer_rates?:Record<string,number>;issues?:Record<string,number>;
     sources?:Array<{document_id:string;file_name?:string;role?:string;document_type?:string;document_roles?:string[];currency?:string;rates?:number[];methods?:string[];observed_at?:string;issue?:string;detail?:string}>;
     multiple_rates?:boolean;different_issuer_rates?:string[];reason?:string;rates:Record<string,number>;documents_checked:number;truncated:boolean;corroborated:boolean}};
 const labels:Record<string,string>={currency:"Currency",tax_registered:"VAT registration",
@@ -115,6 +115,7 @@ export function CompanyPolicy({client,onSaved}:{client:string;onSaved:()=>void})
         {evidence.corroborated&&<p>The company rate appears on issued documents.</p>}
         {evidence.multiple_rates&&<p>Multiple VAT rates appear in this sample. Check the tax treatment before selecting a standard rate.</p>}
         {!!evidence.different_issuer_rates?.length&&<p role="alert">Issued documents show {evidence.different_issuer_rates.join("% and ")}%. Check for different tax treatments.</p>}
+        {!!evidence.set_aside?.length&&<p role="alert">Check the totals on {evidence.set_aside.join(", ")}. The other documents still support these settings.</p>}
         {!!evidence.rate_blockers?.length&&<p role="alert">VAT evidence needs review &middot; {evidence.rate_blockers.map(k=>k.replaceAll("_"," ")).join(", ")}</p>}
         <details><summary className="cursor-pointer">Sources and exclusions</summary>
           {saved.tally_trace?.synced_at&&<p>Tally snapshot {new Date(saved.tally_trace.synced_at).toLocaleString()} / Fields returned {saved.tally_trace.returned_fields?.join(", ")||"unavailable"}</p>}

@@ -141,7 +141,9 @@ def document_party_draft(doc, client):
     own_names = {" ".join(str(n or "").casefold().split()) for n in (client.name, client.tally_company)} - {""}
     if " ".join(draft["name"].casefold().split()) in own_names:
         draft = {k: "" for k in draft}
-    draft.update(kind=kind, maintain_billwise=True, credit_days=0)
+    from app.services.payment_terms import credit_days
+    draft.update(kind=kind, maintain_billwise=True, credit_days=credit_days(data)
+                 if doc.declared_side in ("our_sales_invoice", "supplier_invoice") else 0)
     return {"draft": draft, "source_hash": digest, "source_document_id": doc.id,
             "missing_fields": [k for k in ("name", "address", "city", "country") if not draft[k]]}
 
