@@ -190,7 +190,7 @@ RULES:
 - is_handwritten: true if any part of the document is handwritten
 - overall_confidence: weighted average 0.0-1.0 (be honest - penalise blurry, handwritten, partial docs)
 - For Arabic handwriting, overall_confidence should rarely exceed 0.75
-- inventory_categories is a suggestion only. For resale goods infer a reusable product family from business activity and product semantics in the document language. Prefer a shared category for related merchandise. Never use company, brand, SKU, size, instructions or model as a group. Omit services, assets and uncertain goods. Return [] when unclear.
+- inventory_categories is a suggestion only. For resale goods infer a reusable product family from business activity and product semantics in the document language. Prefer a shared category for related merchandise. Never use company, brand, SKU, size, instructions or model as a group. Parts and consumables that a workshop or service business sells to its customers are resale goods. Omit services, assets and uncertain goods. Return [] when unclear.
 - Never duplicate UAE TRNs into GSTIN fields or vice versa. Preserve leading zeros and count digits against the original labels.
 - line_items: extract EVERY line item shown on the invoice, including services; never skip any line
 - For each line, keep description as the product/service name only. Put the printed measure in unit and per, and a
@@ -676,7 +676,7 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
             ledger = (li.get("ledger_name") or extracted_data.get("default_expense_ledger")
                       or (account[0] if account else SERVICE_ACCOUNTS[category][0] if category else None))
             if doc_type == "sales_invoice":
-                ledger = "Sales Account"
+                ledger = (extracted_data.get("service_income_ledger") if line_kind(li) == "service" else None) or "Sales Account"
             if not ledger:
                 return {"needs_review": True, "review_reason": "Choose the expense ledger for the non-stock invoice lines.",
                         "voucher_type": None, "entries": [], "stock_items": [], "total_amount": total}
@@ -982,7 +982,9 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
                     "cost_centre": item.get("cost_centre"),
                 })
         else:
-            entries.append({"ledger_name": "Sales Account", "is_debit": False, "amount": round(subtotal, 2), "notes": "Revenue", "cost_centre": invoice_cost_centre})
+            services = bool(other_lines) and all(line_kind(li) == "service" for li in other_lines)
+            revenue = (extracted_data.get("service_income_ledger") if services else None) or "Sales Account"
+            entries.append({"ledger_name": revenue, "is_debit": False, "amount": round(subtotal, 2), "notes": "Revenue", "cost_centre": invoice_cost_centre})
         entries.extend(nonstock_entries)
         if vat_amount > 0:
             entries.append({

@@ -501,6 +501,66 @@ async def _refresh_nonstock_draft(db, doc, v, client, user):
     return replacement
 
 
+async def _refresh_service_income_draft(db, doc, v, client, user):
+    """Rebuild an untouched machine draft that put service lines in the general sales ledger."""
+    from app.services.expense_selection import service_income_ledger
+    from app.services.line_classification import line_kind, split_stock_description
+    from app.services.trading_details import normalize_stock_items
+    from app.api.v1.documents import prepare_document_voucher
+    from app.services.audit_service import log
+
+    target = service_income_ledger(client)
+
+    def stale(voucher):
+        # Compare the whole journal with the expected ledger, never a similar name.
+        return (voucher.voucher_type == 'Sales' and voucher.status == 'draft'
+                and not any(e.get('ledger_name') == target for e in voucher.ledger_entries or [] if isinstance(e, dict)))
+
+    if not target or not stale(v):
+        return None
+    scope = dict(tenant_id=client.tenant_id, client_id=client.id)
+    doc = (await db.execute(select(Document).filter_by(id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    v = (await db.execute(select(Voucher).filter_by(id=v.id, document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    if (doc.status != 'voucher_created' or doc.declared_side != 'our_sales_invoice' or doc.corrections
+            or doc.accounting_review or not stale(v) or v.approved_entries or v.approved_at or v.approved_by
+            or v.tally_linked_posting or v.tally_sync_at or v.tally_voucher_id or v.tally_verified_at
+            or v.tally_verification or v.tally_post_started_at or v.tally_post_attempt_id):
+        return None
+    lines = [split_stock_description(line) for line in (doc.extracted_data or {}).get('line_items') or []
+             if isinstance(line, dict)]
+    kinds = {line_kind(line) for line in lines}
+    if 'service' not in kinds or not kinds <= {'service', 'stock'}:
+        return None
+    review = (await db.execute(select(AccountingReview).filter_by(document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if review and (review.reviewed_at or review.reviewed_by or review.reviewed_fingerprint):
+        return None
+    history = (await db.execute(select(AuditLog.action).filter_by(
+        entity_type='voucher', entity_id=v.id, client_id=client.id).where(
+        (AuditLog.tenant_id == client.tenant_id) | AuditLog.tenant_id.is_(None)))).scalars().all()
+    if history != ['created_from_document']:
+        return None
+    async with db.begin_nested():
+        v.status = 'rejected'
+        v.rejection_reason = 'Superseded by separate service income'
+        await db.flush()
+        result = await prepare_document_voucher(doc.id, db, user)
+        replacement = (await db.execute(select(Voucher).filter_by(
+            id=result['voucher_id'], document_id=doc.id, **scope))).scalar_one()
+        def stock(voucher):
+            rows = normalize_stock_items(voucher.stock_items, voucher.voucher_type)
+            return len(rows), sum(Decimal(str(row['amount'])) for row in rows)
+        if (stale(replacement) or replacement.voucher_type != 'Sales' or replacement.amount != v.amount
+                or replacement.tax_amount != v.tax_amount or replacement.party_name != v.party_name
+                or replacement.bill_ref != v.bill_ref or stock(replacement) != stock(v)):
+            raise HTTPException(422, 'Review the service income account before replacing this draft.')
+        await log(db, 'voucher', v.id, 'draft_service_income_separated', **scope,
+                  details={'replacement_id': replacement.id, 'ledger': target})
+    return replacement
+
+
 async def _refresh_missing_stock_draft(db, doc, v, client, user):
     """Recover legacy machine drafts whose goods were suppressed by a service line.
 
@@ -681,6 +741,8 @@ async def prepare_document(db,doc,user,*,decision=None):
         replacement = await _refresh_nonstock_draft(db, doc, v, client, user)
         if replacement:
             return await set_review(db,doc,'ready_for_review',voucher=replacement,client=client)
+        # The rebuilt draft still needs its goods notes and stock checks below.
+        v = await _refresh_service_income_draft(db, doc, v, client, user) or v
         replacement = await _refresh_missing_stock_draft(db, doc, v, client, user)
         if replacement:
             return await _prepare_review(db, doc, replacement, client, user)

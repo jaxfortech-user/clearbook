@@ -285,7 +285,7 @@ def finish_suggestion(result,data,terms,context):
     if terms.transaction_kind=='advance_tax_invoice':
         if kind not in {'Sales','Purchase'} or result.get('stock_items'):
             raise ValueError('A tax advance is an accounting invoice, not a stock delivery')
-        operating=next((e for e in entries if e['ledger_name'] in ('Sales Account','Purchase Account') or
+        operating=next((e for e in entries if e['ledger_name'] in ('Sales Account','Purchase Account',data.get('service_income_ledger')) or
             e['ledger_name']==data.get('default_expense_ledger')),None)
         if not operating:raise ValueError('Review the tax advance net accounting ledger')
         operating['ledger_name']=terms.advance_ledger

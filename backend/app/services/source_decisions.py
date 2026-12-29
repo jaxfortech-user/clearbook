@@ -143,6 +143,11 @@ def journal_proof(data):
 
 def category_hint(name):
     families = (
+        (r"\b(?:(?:engine|motor|gear|hydraulic|transmission) oils?|lubricants?|greases?|coolants?|(?:brake|transmission) fluids?)\b", "Lubricants"),
+        (r"\b(?:(?:oil|air|fuel|cabin) filters?|brake (?:pads?|discs?|shoes?|rotors?)|(?:drive|timing|fan|serpentine) belts?|"
+         r"spark plugs?|wiper blades?|clutch (?:kits?|plates?)|shock absorbers?|radiators?|alternators?|spare parts?)\b", "Spare Parts"),
+        (r"\b(?:tyres?|tires?)\b", "Tyres"),
+        (r"\b(?:cartons?|bubble (?:wrap|envelopes?)|mailers?|stretch film|(?:packing|sealing) tape|packaging)\b", "Packaging"),
         (r"\b(?:cables?|wires?|switchgear|circuit breakers?|electrical)\b", "Electrical Supplies"),
         (r"\b(?:tools?|wrenches|spanners?|screwdrivers?|hammers?)\b", "Tools & Equipment"),
         (r"\b(?:pipes?|elbows?|plumbing|valves?)\b", "Plumbing Supplies"),

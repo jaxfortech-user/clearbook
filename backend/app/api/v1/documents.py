@@ -1370,6 +1370,9 @@ async def prepare_document_voucher(doc_id, db, user, *, decision=None):
     else:
         from app.services.expense_selection import select_service_expense
         data = await select_service_expense(db, client_row, data)
+    if doc.declared_side == "our_sales_invoice" and client_row:
+        from app.services.expense_selection import service_income_ledger
+        data = {**data, "service_income_ledger": service_income_ledger(client_row)}
     accounting_context=None
     if accounting_terms:
         try:data,accounting_context=prepare_source(data,accounting_terms)

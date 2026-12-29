@@ -20,7 +20,7 @@ Petty cash, warehouses, returns, courier and fixed assets are unchanged and stil
 
 ## Release
 
-There is no database migration. Deploy the API first, then the web app. Startup queues one recheck per active company because the discovery version is now 16. In a test company check that the form is filled in, that the confirmation box is empty, and that a changed document asks for a fresh review. To roll back, restore the previous API and web release. Approved policies remain valid.
+There is no database migration. Deploy the API first, then the web app. Startup queues one recheck per active company because the discovery version is now 17. In a test company check that the form is filled in, that the confirmation box is empty, and that a changed document asks for a fresh review. To roll back, restore the previous API and web release. Approved policies remain valid.
 
 ## Rounding, odd documents and terms
 
@@ -28,6 +28,14 @@ There is no database migration. Deploy the API first, then the web app. Startup 
 - A document whose own sums fail is named and set aside. It does not stop the suggestions when it prints the same rate as the other documents. A different rate, currency, tax identity or reference still does.
 - Printed terms such as "Payment terms 30 days", "Net 30 days" and "Payment due within 30 days" set the credit period of a new party. Different periods across one party's invoices stay a question. Terms counted from the end of a month are not read.
 - A question about the company, such as VAT registration, appears once with every affected document.
+
+## Service income, bank fees and stock groups
+
+- Service and labour lines on a sale go to the company's own service income ledger. A new company gets *Service Revenue* under Sales Accounts. An existing company without such a ledger keeps its general sales ledger, and *Service Revenue* is offered as an optional account.
+- An untouched draft that mixed both is rebuilt when checks are refreshed. Reviewed, edited or submitted drafts are never replaced.
+- A fee printed on a bank statement proposes *Bank Charges*.
+- Common product families suggest a stock group. Unknown or ambiguous products still ask.
+- A blank capitalization threshold is no longer listed as an open policy question. Each asset purchase still needs its own review.
 
 ## New companies
 

@@ -416,8 +416,8 @@ def project(client, row, evidence):
     if rate is None and (effective.get("tax_registered") is True or
                          effective.get("tax_registered") is None and issued):
         unresolved.append("vat_rate")
-    if evidence["assets"] and effective.get("capitalization_threshold") is None:
-        unresolved.append("capitalization_threshold")
+    # The capitalization threshold is optional. An asset is reviewed on its own
+    # document, so a blank threshold is not an open question about the company.
     candidates = {}
     # A document whose own sums do not add up is flagged by itself. It cannot hold
     # back the company settings unless it also prints a different rate.
@@ -469,11 +469,11 @@ def project(client, row, evidence):
         }.get(status,"unresolved" if status!="not_required" else "not_applicable"),
             review_required=conflict or key in unresolved or
             (key=="vat_rate" and bool(evidence["different_issuer_rates"] or "registration_disagreement" in rate_blockers)))
-    payload = [16,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
+    payload = [17,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
                tax_id(client.trn),facts,approved,row.revision if row else 0,
                {k:v for k,v in evidence.items() if k!="verified_at"}]
     version = hashlib.sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    return dict(discovery_version=16,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
+    return dict(discovery_version=17,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
                 policy=approved, suggestions=facts, effective_policy=effective, conflicts=disagreements,
                 sources=sources, provenance=provenance, candidates=candidates, unresolved=unresolved,
                 rate_evidence=evidence, **policy_diagnostics(client,unresolved,facts))

@@ -1225,6 +1225,54 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.session.query(Voucher).filter_by(status='draft').count(), 1)
 
 
+    async def test_service_income_rebuild_keeps_amounts_and_protects_reviewed_drafts(self):
+        from app.services.accounting_pipeline import _refresh_service_income_draft as refresh
+        from app.models.audit_log import AuditLog
+        from app.services.ai_extraction_service import suggest_voucher_entries
+        self.client.tally_setup = dict(company_guid='g', catalog=dict(company_guid='g', company=self.client.tally_company,
+            ledger_names=['Cash'], ledger_groups={'cash': 'Cash-in-Hand'}))
+        self.doc.declared_side = 'our_sales_invoice'
+        self.doc.extracted_data = data = dict(document_type='sales_invoice', invoice_subtype='item_invoice',
+            vendor_name='Company A', buyer_name='External Customer', subtotal=300, total_amount=315,
+            vat_amount=15, vat_rate=5, line_items=[
+                dict(description='Repair kit', unit='Set', quantity=1, unit_price=100, amount=100),
+                dict(description='Installation labour', unit='Job', quantity=1, unit_price=200, amount=200)])
+        old = suggest_voucher_entries(data, 'Company A')
+        self.v.voucher_type = 'Sales'; self.v.invoice_subtype = 'item_invoice'; self.v.amount = 315; self.v.tax_amount = 15
+        self.v.party_name = 'External Customer'; self.v.bill_ref = 'INV1'
+        self.v.stock_items = old['stock_items']; self.v.ledger_entries = old['entries']
+        self.v.delivery_notes = [dict(delivery_note_no='DN-1')]
+        self.db.add(AuditLog(entity_type='voucher', entity_id=self.v.id, action='created_from_document',
+            client_id=self.client.id, tenant_id=self.client.tenant_id))
+        self.session.commit()
+        total = [315]
+        async def rebuild(doc_id, db, user):
+            new = suggest_voucher_entries({**data, 'service_income_ledger': 'Service Revenue'}, 'Company A')
+            row = Voucher(id='split-' + str(create.await_count), document_id=self.doc.id, tenant_id=self.client.tenant_id,
+                client_id=self.client.id, voucher_type='Sales', invoice_subtype='item_invoice', stock_items=new['stock_items'],
+                ledger_entries=new['entries'], amount=total[0], tax_amount=15, party_name=self.v.party_name,
+                bill_ref=self.v.bill_ref, status='draft', voucher_date=self.v.voucher_date)
+            db.add(row); await db.flush()
+            return {'voucher_id': row.id}
+        with patch('app.api.v1.documents.prepare_document_voucher', new=AsyncMock(side_effect=rebuild)) as create:
+            for obj, field, value in [(self.review, 'reviewed_by', 'reviewer'), (self.v, 'status', 'pending_approval'),
+                                     (self.v, 'approved_entries', old['entries']), (self.v, 'tally_voucher_id', 'posted'),
+                                     (self.doc, 'corrections', {'subtotal': 300})]:
+                before = getattr(obj, field); setattr(obj, field, value); self.session.commit()
+                self.assertIsNone(await refresh(self.db, self.doc, self.v, self.client, self.user), field)
+                setattr(obj, field, before); self.session.commit()
+            create.assert_not_awaited()
+            total[0] = 999
+            with self.assertRaises(HTTPException):
+                await refresh(self.db, self.doc, self.v, self.client, self.user)
+            self.assertEqual(self.session.get(Voucher, 'proposal').status, 'draft')
+            total[0] = 315
+            replacement = await refresh(self.db, self.doc, self.v, self.client, self.user)
+            self.assertEqual(self.v.status, 'rejected')
+            self.assertEqual({e['ledger_name']: e['amount'] for e in replacement.ledger_entries if not e['is_debit']},
+                             {'Sales Account': 100, 'Service Revenue': 200, 'Output VAT 5%': 15})
+            self.assertIsNone(await refresh(self.db, self.doc, replacement, self.client, self.user))
+
     async def test_mixed_discounted_invoice_passes_real_source_validation_and_approval(self):
         from app.services.ai_extraction_service import suggest_voucher_entries
         from app.services.accounting_pipeline import validate_proposal

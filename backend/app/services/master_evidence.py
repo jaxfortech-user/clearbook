@@ -1,6 +1,7 @@
 """Evidence shared by the read-only master proposal and its approval preview."""
 import re
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 
 from app.services.line_classification import (canonical_unit, printed_batch, same_stock_code,
                                                split_stock_description, stock_identity, stock_label)
@@ -12,6 +13,27 @@ from app.services.logistics_extraction import printed_locations
 def proof(doc, field, value, quote, confidence):
     return dict(file=doc.file_name, document_id=doc.id, field=field, value=value,
                 text=quote[:500], confidence=confidence)
+
+
+FEE = re.compile(r"\b(?:bank|account|transaction|transfer|wire|maintenance)\s+(?:service\s+|maintenance\s+)?(?:fees?|charges?)\b", re.I)
+PERIODIC_FEE = re.compile(r"^\s*(?:monthly|quarterly|annual)\s+(?:account\s+|service\s+)?(?:fees?|charges?)\b", re.I)
+
+
+def statement_fee(data):
+    """First printed bank fee paid from the account, as (amount, quote). Names of payees are not used."""
+    for row in data.get("transactions") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            paid = Decimal(str(row.get("debit") or 0))
+        except InvalidOperation:
+            continue
+        description = str(row.get("description") or "")
+        # A reference is printed as BANK-FEE or OTB-FEE-2604 / Account service fee.
+        words = re.sub(r"[-_/]+", " ", f"{row.get('reference') or ''} {description}")
+        if paid.is_finite() and paid > 0 and (FEE.search(words) or PERIODIC_FEE.match(description)):
+            return str(paid), " ".join(words.split())
+    return None
 
 
 def ledger_proofs(doc, data, score):
