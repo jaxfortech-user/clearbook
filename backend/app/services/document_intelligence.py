@@ -248,8 +248,37 @@ def order_calculations(data, profile):
     return proofs
 
 
+def no_discount(data, field, value):
+    """A zero discount is an absence, not a printed number. Accept it only if the sums need no discount."""
+    if number(value) != 0:
+        return False
+    if field == "discount_amount":
+        total, net = number(data.get("total_amount")), number(data.get("subtotal"))
+        taxes = [number(data.get(k) or 0) for k in ("vat_amount", "gst_amount")]
+        return None not in (total, net, *taxes) and abs(net+sum(taxes)-total) <= Decimal(".01")
+    match = re.fullmatch(r"line_items\.(\d+)\.discount_amount", field)
+    lines = data.get("line_items")
+    if not match or not isinstance(lines, list) or int(match[1]) >= len(lines) or not isinstance(lines[int(match[1])], dict):
+        return False
+    q, price, amount = (number(lines[int(match[1])].get(k)) for k in ("quantity", "unit_price", "amount"))
+    return None not in (q, price, amount) and abs(q*price-amount) <= Decimal(".01")
+
+
+def clear_zero_discounts(data):
+    previous = data.get("intelligence") or {}
+    clear = {r["field"] for r in previous.get("fields", []) if isinstance(r, dict) and r.get("field")
+             and r.get("reason") == "No exact source match" and not r.get("corrected")
+             and no_discount(data, r["field"], r.get("value"))}
+    if not clear:
+        return data
+    return {**data, "intelligence": {**previous,
+        "fields": [r for r in previous["fields"] if not (isinstance(r, dict) and r.get("field") in clear)],
+        "issues": [s for s in previous.get("issues", []) if s not in {f"{k}: No exact source match" for k in clear}]}}
+
+
 def repair_wrapped_fields(data):
     """Refresh only missing literal matches. Preserve corrections and unrelated exceptions."""
+    data = clear_zero_discounts(data)
     previous = data.get("intelligence") or {}
     missing = {r.get("field") for r in previous.get("fields",[]) if isinstance(r,dict)
                and r.get("reason")=="No exact source match" and not r.get("corrected")}
@@ -371,7 +400,8 @@ def assess(data, profile, rows, memory=None):
         if not value and field.startswith("document_"):
             value = data.get(field.replace("document_", "invoice_"))
         if value is not None or (invoice and field in ("document_number", "document_date", "currency", "total_amount", "buyer_name" if kind == "sales_invoice" else "vendor_name")):
-            check(field, value, field.endswith("_amount") or field == "subtotal")
+            if not no_discount(data, field, value):
+                check(field, value, field.endswith("_amount") or field == "subtotal")
     # Record corroboration separately from required posting checks. A missing
     # optional account or logistics reference does not block unrelated fields.
     def corroborate(field, value):
@@ -445,7 +475,7 @@ def assess(data, profile, rows, memory=None):
                     checks.append(FieldCheck(field=path, value=value, evidence=hits[0],
                         strength=min(60 if path in uncertain else 100,int(hits[0].get("confidence",100)))))
         for k in ("description", "quantity", "unit_price", "discount_amount", "amount"):
-            if item.get(k) is not None:
+            if item.get(k) is not None and not no_discount(data, f"line_items.{i}.{k}", item[k]):
                 check(f"line_items.{i}.{k}", item[k], k != "description")
     checks.extend(wrapped_unit_checks(data, wrapped, checks))
     if invoice and lines and net is not None and (len(sums)!=len(lines) or abs(sum(sums)-net)>Decimal(".01")):

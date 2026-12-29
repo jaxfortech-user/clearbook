@@ -889,6 +889,51 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         return BatchApproval(reviewed=True,items=[ReviewedItem(document_id=r.document_id,fingerprint=r.fingerprint)
                                                  for r in (waiting,purchase)])
 
+    async def test_printed_invoice_links_an_untouched_payment_or_blocks_it(self):
+        from app.models.audit_log import AuditLog
+        from app.services.accounting_pipeline import refresh_settlement, check_settlement_link
+        async def refresh(): await refresh_settlement(self.db,self.doc,self.v,self.client,self.user)
+        async def guard(): await check_settlement_link(self.db,self.doc,self.v,self.client)
+        def reset(line,kind='Payment'):
+            self.session.query(AuditLog).delete()
+            self.v.voucher_type=kind; self.v.party_name='Atlas Motor Parts LLC'; self.v.bill_ref=None; self.v.status='draft'
+            self.v.ledger_entries=[dict(ledger_name='Atlas Motor Parts LLC',is_debit=kind=='Payment',amount=1000,bill_ref=''),
+                                   dict(ledger_name='Bank',is_debit=kind!='Payment',amount=1000)]
+            self.doc.declared_side='our_payment_voucher' if kind=='Payment' else 'our_receipt_voucher'
+            self.doc.corrections=None; self.review.reviewed_by=None
+            self.doc.extracted_data=dict(document_type='payment_voucher' if kind=='Payment' else 'receipt',document_number='HP-PV-001',
+                vendor_name='Atlas Motor Parts LLC',buyer_name='Atlas Motor Parts LLC',source_text='Reference HP-PV-001\n'+line)
+            self.db.add(AuditLog(entity_type='voucher',entity_id=self.v.id,action='created_from_document',
+                client_id=self.client.id,tenant_id=self.client.tenant_id))
+            self.session.commit()
+        for kind in ('Payment','Receipt'):
+            reset('Related invoice AP-PI-001',kind)
+            with self.assertRaises(HTTPException) as caught: await guard()
+            self.assertIn('names AP-PI-001 but is not linked',caught.exception.detail)
+            await refresh(); await guard()
+            self.assertEqual((self.v.bill_ref,self.v.ledger_entries[0]['bill_ref']),('AP-PI-001','AP-PI-001'))
+            self.assertNotIn('bill_ref',self.v.ledger_entries[1])
+            await refresh()
+            self.assertEqual(self.session.query(AuditLog).filter_by(action='settlement_linked').count(),1)
+        # Reviewed or edited drafts and two printed invoices are never linked by the machine, and stay blocked.
+        reset('Related invoice AP-PI-001'); self.review.reviewed_by='reviewer'; self.session.commit()
+        await refresh(); self.assertIsNone(self.v.bill_ref)
+        reset('Related invoice AP-PI-001'); self.db.add(AuditLog(entity_type='voucher',entity_id=self.v.id,action='entries_updated',
+            client_id=self.client.id,tenant_id=self.client.tenant_id)); self.session.commit()
+        await refresh(); self.assertIsNone(self.v.bill_ref)
+        reset('Related invoice AP-PI-001\nRelated invoice AP-PI-003'); await refresh(); self.assertIsNone(self.v.bill_ref)
+        with self.assertRaises(HTTPException): await guard()
+        # Unknown wording still blocks when the page prints one of this party's own invoices.
+        reset('Clearing of AP-PI-001 balance'); await guard()
+        self.session.add(Voucher(id='bill',tenant_id='tenant-a',client_id='company-a',voucher_type='Purchase',bill_ref='AP-PI-001',
+            voucher_date=date(2026,5,2),party_name='Atlas Motor Parts LLC',amount=1953,currency='AED',status='draft',created_by='x'))
+        self.session.commit()
+        with self.assertRaises(HTTPException): await guard()
+        # A genuine advance, and a person's decision to leave it unlinked, are allowed.
+        reset('Advance for June supplies'); await refresh(); await guard()
+        reset('Related invoice AP-PI-001'); self.doc.corrections={'settles_invoice_number':None}; self.session.commit()
+        await refresh(); await guard(); self.assertIsNone(self.v.bill_ref)
+
     async def test_settlement_party_and_refund_follow_the_source(self):
         from datetime import datetime
         from app.api.v1.documents import settlement_party

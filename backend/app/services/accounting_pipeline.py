@@ -196,6 +196,62 @@ async def purchases_to_post(db, v):
             if names & {str(row.get('name') or '').casefold() for row in p.stock_items or []}]
 
 
+async def link_printed_settlement(db, doc, v, client, user):
+    """Link an untouched draft to the one invoice printed on its receipt or payment."""
+    from app.services.audit_service import log
+    from app.services.bookkeeping_policy import settlement_reference
+    from app.services.settlement_narration import corrected_draft_narration
+    entries=v.ledger_entries or []
+    if v.bill_ref or doc.corrections or any(e.get('bill_ref') for e in entries):
+        return
+    data=settlement_reference(doc.extracted_data or {})
+    ref=str(data.get('settles_invoice_number') or '').strip()
+    rows=[i for i,e in enumerate(entries) if e.get('is_debit') is (v.voucher_type=='Payment')]
+    if not ref or data.get('settlement_reference_review') or len(rows)!=1:
+        return
+    review=(await db.execute(select(AccountingReview).where(AccountingReview.document_id==doc.id,
+        AccountingReview.tenant_id==client.tenant_id))).scalar_one_or_none()
+    history=(await db.execute(select(AuditLog.action).filter_by(entity_type='voucher',entity_id=v.id,
+        client_id=client.id))).scalars().all()
+    if (review and (review.reviewed_at or review.reviewed_by or review.reviewed_fingerprint)
+            or not set(history)<={'created_from_document','settlement_party_corrected'}):
+        return
+    doc.extracted_data=data
+    v.bill_ref=ref
+    v.ledger_entries=[{**e,'bill_ref':ref} if i==rows[0] else e for i,e in enumerate(entries)]
+    v.narration=corrected_draft_narration(v,data) or v.narration
+    await log(db,'voucher',v.id,'settlement_linked',client_id=client.id,tenant_id=client.tenant_id,actor=user.email,
+              details=dict(invoice=ref,source=data.get('settlement_reference_source')))
+
+
+async def check_settlement_link(db, doc, v, client):
+    """A receipt or payment that names an invoice must not be offered as an on-account entry."""
+    import re
+    from app.services.bookkeeping_policy import printed_settlements
+    data=doc.extracted_data or {}
+    if (v.voucher_type not in ('Receipt','Payment') or data.get('document_type') not in ('receipt','payment_voucher')
+            or v.accounting_context or 'settles_invoice_number' in (doc.corrections or {})
+            or any(e.get('bill_ref') for e in v.approved_entries or v.ledger_entries or [] if isinstance(e,dict))):
+        return
+    text=str(data.get('source_text') or '')
+    named=printed_settlements(data)
+    if text and not named:
+        # Any wording: does the page print the number of this party's own invoice?
+        refs=(await db.execute(select(Voucher.bill_ref).where(Voucher.tenant_id==client.tenant_id,
+            Voucher.client_id==client.id,Voucher.voucher_type.in_(['Sales','Purchase','Credit Note','Debit Note']),
+            func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
+            Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
+        named=sorted({r.strip() for r in refs if r and len(r.strip())>=4 and
+                      re.search(r'(?<![\w/-])'+re.escape(r.strip())+r'(?![\w/-])',text,re.I)})
+    if named:
+        message=(f"This {'receipt' if v.voucher_type=='Receipt' else 'payment'} names {', '.join(named[:4])} but is not linked to it. "
+                 "Confirm the settled invoice on the document.")
+        error=HTTPException(422,message)
+        error.review_issues=[dict(code='settlement_unlinked',category='accounting_decision',message=message,
+                                  fields=['settles_invoice_number'])]
+        raise error
+
+
 async def refresh_settlement(db, doc, v, client, user):
     """Correct machine-set party and refund details on an unsubmitted receipt or payment."""
     from app.api.v1.documents import SETTLEMENT_SIDES, settlement_party
@@ -204,6 +260,7 @@ async def refresh_settlement(db, doc, v, client, user):
     if v.status!='draft' or v.approved_at or v.tally_linked_posting or v.voucher_type not in ('Receipt','Payment') \
             or doc.declared_side not in SETTLEMENT_SIDES or v.accounting_context:
         return
+    await link_printed_settlement(db,doc,v,client,user)
     entries=v.ledger_entries or []
     billed=[e for e in entries if e.get('bill_ref')]
     if len(billed)!=1:
@@ -399,6 +456,7 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
         stock = return_lines(v.stock_items,v.voucher_type)
         if await prepare_return_stock(db,doc,stock,v.voucher_type) != stock:
             raise HTTPException(422,"Return stock changed. Review the original posting and return note.")
+    await check_settlement_link(db,doc,v,client)
     await validate_settlement(db,client,v)
     # Reference duplicates are company + party + voucher kind scoped.
     if v.bill_ref and v.voucher_type in ('Sales','Purchase','Credit Note','Debit Note'):
