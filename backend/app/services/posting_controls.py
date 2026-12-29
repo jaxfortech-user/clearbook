@@ -4,7 +4,7 @@ import json
 import re
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -41,6 +41,13 @@ def binding(client):
             client.tally_host, client.tally_port, client.tally_edu_mode, getattr(client, "tally_direct_mode", False), client.trn]
 
 
+def stored_value(value):
+    """One text form for a moment, whether or not the database column keeps a time zone."""
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return str(value)
+
+
 def digest(v, client, source, policy, approver):
     fields = ("id tenant_id client_id document_id replaces_voucher_id voucher_type "
               "declared_side voucher_number voucher_date party_name party_address narration "
@@ -58,7 +65,7 @@ def digest(v, client, source, policy, approver):
                     source.shared_source_hash]
     payload = [1, approver, values, binding(client), evidence,
                [policy.id, policy.revision, policy.policy] if policy else None]
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str, allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=stored_value, allow_nan=False).encode()).hexdigest()
 
 
 async def snapshot(db, v, client, approver, *, fence=False):
