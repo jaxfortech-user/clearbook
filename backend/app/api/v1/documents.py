@@ -1401,6 +1401,9 @@ async def prepare_document_voucher(doc_id, db, user, *, decision=None):
         suggestion['stock_items'] = await prepare_return_stock(db, doc,
             normalize_stock_items(suggestion['stock_items'],suggestion['voucher_type']),suggestion['voucher_type'],
             decision=decision)
+        from app.services.return_review import price_only
+        if not suggestion['stock_items'] and price_only(doc):
+            suggestion['invoice_subtype'] = 'accounting_invoice'  # Confirmed: a price change, no goods moved.
 
     # Extraction suggestions must not become chart entries without review.
     tid = tenant_filter(user) or "system"

@@ -2254,7 +2254,8 @@ async def _check_credit_note_reference(db, v):
     if getattr(v,'document_id',None):
         source = (await db.execute(select(Document).where(Document.id==v.document_id,
             Document.client_id==v.client_id,Document.tenant_id==v.tenant_id))).scalar_one_or_none()
-        if source and (source.extracted_data or {}).get('invoice_subtype')=='item_invoice' and not v.stock_items:
+        from app.services.return_review import price_only
+        if source and (source.extracted_data or {}).get('invoice_subtype')=='item_invoice' and not v.stock_items and not price_only(source):
             return 'This source is a physical return. Restore its stock lines before approval.'
         if source and v.stock_items:
             from app.services.return_stock import prepare_return_stock

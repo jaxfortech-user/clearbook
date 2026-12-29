@@ -187,8 +187,61 @@ def waits_for(row, entry):
     return sorted({ref for ref in found if ref}) or None
 
 
-def label(entry):
+def number_of(doc, entry):
+    """A receipt or payment carries the number of the invoice it settles, so show its own number."""
+    if entry["type"] in ("Receipt", "Payment"):
+        data = doc.extracted_data or {}
+        return str(data.get("document_number") or data.get("invoice_number") or "").strip() or (doc.file_name or "").rsplit(".", 1)[0]
     return entry["reference"] or entry["party"]
+
+
+def asset_question(row, entry, client):
+    """Equipment for the company's own use needs an administrator to say asset or expense."""
+    from app.services.extended_accounting import check_asset_approval
+    if not row.v or row.v.voucher_type != "Purchase":
+        return None
+    try:
+        check_asset_approval(row.doc, client, row.v)
+        return None
+    except HTTPException as exc:
+        message = str(exc.detail)
+    catalog = (client.tally_setup or {}).get("catalog") or {}
+    groups = catalog.get("ledger_groups") or {}
+    under = lambda *wanted: sorted(n for n in catalog.get("ledger_names") or [] if groups.get(key(n)) in wanted)
+    assets = under("Fixed Assets")
+    return dict(kind="asset", seen=row.doc.updated_at.isoformat(), message=message,
+                lines=[str(x.get("description") or "") for x in (row.doc.extracted_data or {}).get("line_items") or [] if isinstance(x, dict)],
+                capitalize=assets, expense=under("Direct Expenses", "Indirect Expenses"),
+                suggested=next((r["ledger"] for r in entry["lines"] if r["ledger"] in assets), None))
+
+
+async def return_question(db, row, entry, client):
+    """A credit note for goods that names no return note: did the goods move, and from where?"""
+    from app.services.ai_extraction_service import suggest_voucher_entries
+    from app.services.return_review import choose, confirmed, names_return_note, places
+    from app.services.return_stock import item_key
+    from app.services.trading_details import normalize_stock_items
+    data = row.doc.extracted_data or {}
+    if (entry["type"] not in ("Credit Note", "Debit Note") or (row.v and row.v.stock_items) or names_return_note(data)
+            or confirmed(row.doc) or data.get("invoice_subtype") != "item_invoice"):
+        return None
+    stock = normalize_stock_items(suggest_voucher_entries(
+        {**data, "document_type": "credit_note"}, own_company=client.tally_company or client.name).get("stock_items") or [], entry["type"])
+    if not stock:
+        return None
+    originals = (await db.scalars(select(Voucher).where(Voucher.tenant_id == client.tenant_id, Voucher.client_id == client.id,
+        Voucher.voucher_type == ("Sales" if entry["type"] == "Credit Note" else "Purchase"), Voucher.status.notin_(DEAD),
+        func.lower(Voucher.bill_ref) == key(entry["original"]), func.lower(Voucher.party_name) == key(entry["party"])))).all()
+    if len(originals) != 1:
+        return None
+    options, lines = places(originals[0], client), []
+    for item in stock:
+        k, quantity = item_key(item.get("name")), Decimal(str(item["quantity"]))
+        held = [dict(godown=g, batch=b) for (g, b), q in (options.get(k) or {}).items() if q >= quantity]
+        lines.append(dict(key=k, name=item["name"], quantity=str(quantity.normalize()), unit=item.get("per") or "", places=held,
+                          chosen=bool(choose(options.get(k), quantity, None))))
+    return dict(kind="return", seen=row.doc.updated_at.isoformat(), original=entry["original"], supplier=entry["type"] == "Debit Note",
+                lines=lines, message="The credit note does not name a return note.")
 
 
 async def build_plan(db, client, month):
@@ -197,6 +250,12 @@ async def build_plan(db, client, month):
     held = {i["document_id"]: i for i in (run.items if run else [])}
     plan = dict(clean=[], exceptions=[], stopped=[], waiting=[], posting=0, posted=0, supporting=0, preparing=0, later=[])
     pending, chosen = [], {}
+
+    def ask(row, entry, question):
+        title = ("Is this an asset or an expense?" if question["kind"] == "asset" else
+                 "Did you send these goods back?" if question["supplier"] else "Did the customer return these goods?")
+        plan["exceptions"].append(dict(document_id=row.doc.id, file=row.doc.file_name, title=title, guidance="",
+            message=question["message"], category="accounting_decision", party=entry["party"], amount=entry["amount"], decision=question))
 
     def exception(row, issue, entry=None):
         from app.services.autopilot import describe
@@ -216,7 +275,7 @@ async def build_plan(db, client, month):
             continue
         if v and v.status not in DRAFT:
             entry = entry_of(v)
-            view = dict(document_id=doc.id, file=doc.file_name, **entry, stage=stage_of(v.voucher_type),
+            view = dict(document_id=doc.id, file=doc.file_name, **entry, number=number_of(doc, entry), stage=stage_of(v.voucher_type),
                         message=str(((row.job.result if row.job else None) or {}).get("message") or ""))
             if row.job and row.job.state in ACTIVE_JOB:
                 plan["posting"] += 1
@@ -235,7 +294,11 @@ async def build_plan(db, client, month):
             plan["preparing"] += 1
             continue
         projected = v is None and state == "waiting_for_documents"
-        entry = entry_of(v) if v else project_return(doc, client) if projected else None
+        entry = entry_of(v) if v else project_return(doc, client) if state in ("waiting_for_documents", "needs_attention") else None
+        question = entry and not row.duplicate and (asset_question(row, entry, client) or await return_question(db, row, entry, client))
+        if question:
+            ask(row, entry, question)
+            continue
         if not entry or row.duplicate or not entry["lines"]:
             exception(row, messages(row)[0], entry)
         elif state == "ready_for_review":
@@ -310,7 +373,7 @@ async def build_plan(db, client, month):
         if row.doc.id not in ready:
             exception(row, dict(code="dependency", category="workflow_review", message=blocked[row.doc.id]), entry)
             continue
-        item = dict(document_id=row.doc.id, file=row.doc.file_name, **entry, projected=projected,
+        item = dict(document_id=row.doc.id, file=row.doc.file_name, **entry, number=number_of(row.doc, entry), projected=projected,
                     stage=stage_of(entry["type"]), digest=digest(entry, row.doc, projected),
                     after=sorted({value for kind, value in needs if kind == "ref"}))
         before = held.get(row.doc.id)
@@ -343,7 +406,7 @@ async def open_run(db, client, month, *, lock=False):
 
 def run_item(source, *, resume=False, actor=None):
     return dict(document_id=source["document_id"], file=source["file"], stage=source["stage"], date=source["date"],
-                reference=source["reference"], digest=source.get("digest"), projected=bool(source.get("projected")),
+                reference=source.get("number") or source["reference"], digest=source.get("digest"), projected=bool(source.get("projected")),
                 actor=actor, started=resume, retry=resume, state="pending", message="", checked=None)
 
 
@@ -409,6 +472,55 @@ async def resume_month(db, client, month, user):
     await log(db, "client", client.id, "month_resumed", client_id=client.id, tenant_id=client.tenant_id, actor=user.email,
               details=dict(run=run.id, month=month, entries=[i["document_id"] for i in items if i["state"] == "pending"]))
     return run
+
+
+async def continue_run(db, client, document_id, actor_id):
+    """After a decision, an entry the month already covers goes on. It still has to equal what was approved."""
+    for run in (await db.execute(select(PostingRun).where(PostingRun.tenant_id == client.tenant_id,
+            PostingRun.client_id == client.id, PostingRun.state.in_(("running", "needs_attention")))
+            .with_for_update())).scalars().all():
+        if any(i["document_id"] == document_id and i["state"] in ("waiting", "failed") and not i["started"] for i in run.items):
+            run.items = [dict(i, state="pending", checked=None, message="") if i["document_id"] == document_id else i for i in run.items]
+            run.state = "running"
+            run.updated_at = datetime.utcnow()
+            await start_worker(db, run, actor_id)
+            return True
+    return False
+
+
+async def save_return(db, client, document_id, seen, moved, chosen, user):
+    """Save whether goods moved. Preparation then checks the answer against the verified original."""
+    from app.services.accounting_jobs import enqueue
+    from app.services.return_review import source_hash
+    doc = (await db.execute(select(Document).where(Document.id == document_id, Document.tenant_id == client.tenant_id,
+        Document.client_id == client.id, Document.status != "archived").with_for_update())).scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    row = (await rows_for(db, client, ids=[doc.id]))[0]
+    if row.v and row.v.status not in DRAFT:
+        raise HTTPException(409, "This entry is already approved.")
+    entry = entry_of(row.v) if row.v else project_return(doc, client)
+    question = entry and await return_question(db, row, entry, client)
+    if not question or question["seen"] != seen:
+        raise HTTPException(409, "This credit note changed. Refresh and answer again.")
+    places = {}
+    if moved:
+        for line in question["lines"]:
+            pick = chosen.get(line["key"]) or (line["places"][0] if line["chosen"] else None)
+            if pick not in line["places"]:
+                raise HTTPException(422, f"Choose the warehouse and batch for {line['name']}." if line["places"] else
+                                    f"The original invoice does not show where {line['name']} is kept. Add its return note.")
+            places[line["key"]] = pick
+    doc.return_review = dict(moved=moved, places=places, source_hash=source_hash(doc), tenant_id=client.tenant_id,
+                             client_id=client.id, reviewed_by=user.email, reviewed_at=datetime.utcnow().isoformat())
+    if row.v:
+        row.v.status, row.v.rejection_reason = "rejected", "Superseded by reviewed accounting terms"
+        doc.status = "reviewed"
+    doc.updated_at = datetime.utcnow()
+    await log(db, "document", doc.id, "return_confirmed", client_id=client.id, tenant_id=client.tenant_id, actor=user.email,
+              details=doc.return_review)
+    await enqueue(db, tenant_id=client.tenant_id, client_id=client.id, actor_id=user.id, action="prepare",
+                  target_id=doc.id, request_key=f"return:{doc.id}:{uuid.uuid4()}")
 
 
 async def stop_month(db, client, month, user):
@@ -477,7 +589,9 @@ async def advance(run_id, tenant_id, user):
                 else:
                     startable.append((item, row, False))
             else:
-                item.update(state="waiting", message=messages(row)[0]["message"])
+                entry = entry_of(v) if v else project_return(row.doc, client)
+                after = waits_for(row, entry) if entry else None
+                item.update(state="waiting", message=f"Posts after {', '.join(after)}." if after else messages(row)[0]["message"])
         stage = min((item["stage"] for item, *_ in startable), default=None)
         if stage is not None and not any(s < stage for s in busy):
             for item, row, resume in [s for s in startable if s[0]["stage"] == stage]:

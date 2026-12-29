@@ -17,7 +17,9 @@ const fs=require('node:fs');
    entry('pay','Payment','PV-1','Willow Test Properties LLC','3150.00','0.00',[row('Willow Test Properties LLC',true,'3150.00'),row('Test Bank',false,'3150.00')],{after:['WB-1'],changed:true})];
   const stopped=[entry('sale','Sales','SI-1','Orchid Test Courier LLC','210.00','10.00',[row('Orchid Test Courier LLC',true,'210.00'),row('Service Revenue',false,'200.00'),row('Output VAT 5%',false,'10.00')],{message:'Source changed.'})];
   const start={months:['2026-05','2026-04'],month:'2026-05',clean,stopped,waiting:[],posting:0,posted:1,supporting:7,preparing:0,version:'a'.repeat(64),resumable:1,
-   exceptions:[{document_id:'broken',file:'broken.pdf',title:'Check the original document',guidance:'',message:'This file could not be read.'}],later:[{document_id:'bank',file:'BANK.pdf'}],
+   exceptions:[{document_id:'broken',file:'broken.pdf',title:'Check the original document',guidance:'',message:'This file could not be read.'},
+    {document_id:'tools',file:'SW-1.pdf',title:'Is this an asset or an expense?',message:'',party:'Summit Test Tools LLC',amount:'2100.00',decision:{kind:'asset',seen:'2026-05-05T10:00:00',lines:['Diagnostic scan tool'],capitalize:['Equipment'],expense:['Repairs'],suggested:'Equipment'}},
+    {document_id:'back',file:'CN-1.pdf',title:'Did you send these goods back?',message:'',party:'Cobalt Test Supplies LLC',amount:'68.25',decision:{kind:'return',seen:'2026-05-25T10:00:00',original:'CF-1',supplier:true,lines:[{key:'belt',name:'Drive belt',quantity:'1',unit:'Pcs',chosen:false,places:[{godown:'Main Location',batch:'Primary Batch'},{godown:'Van',batch:'B2'}]}]}}],later:[{document_id:'bank',file:'BANK.pdf'}],
    summary:{groups:[{type:'Purchase',count:1,amount:'3150.00',vat:'150.00'},{type:'Sales',count:1,amount:'210.00',vat:'10.00'},{type:'Payment',count:1,amount:'3150.00',vat:'0.00'}],
     ledgers:[{ledger:'Rent Expense',debit:'3000.00',credit:'0.00'}],debit:'6510.00',credit:'6510.00',balanced:true},run:null};
   let current=structuredClone(start);const calls=[];
@@ -38,6 +40,8 @@ const fs=require('node:fs');
     if(url.pathname==='/api/v1/accounting-review/one')body={items:[],total:0,company:'Sample Company',counts:{all:0}};
     if(url.pathname.endsWith('/batch-analysis/refresh'))body={documents:0,relationships:[],findings:[],summary:{strong_candidates:0,candidates:0,conflicts:0,missing_support:0}};
     if(url.pathname.endsWith('/one/month'))body=current;
+    const decided=/\/month\/decisions\/(\w+)\/(\w+)$/.exec(url.pathname);
+    if(decided){calls.push([decided[1],request.postDataJSON()]);current={...current,exceptions:current.exceptions.filter(e=>e.document_id!==decided[1])};body={message:'Saved.'};}
     const action=/\/month\/2026-05\/(\w+)$/.exec(url.pathname);
     if(action){
      calls.push([action[1],request.postDataJSON()]);
@@ -64,6 +68,20 @@ const fs=require('node:fs');
   await month.getByText('Changed since you approved it').waitFor();
   assert.equal(await page.getByText('Decisions by impact').isVisible(),false,'Detailed counts stay folded away');
   await page.screenshot({path:'test-results/month.png',fullPage:true,animations:'disabled'});
+  await month.getByRole('radio',{name:'Expense',exact:true}).check();
+  const save=month.getByRole('button',{name:'Save decision'});
+  assert.equal(await save.first().isDisabled(),true,'An expense needs its own ledger');
+  await month.getByRole('radio',{name:/Asset the business/}).check();
+  await save.first().click();
+  await month.getByText('Is this an asset or an expense?').waitFor({state:'detached'});
+  assert.deepEqual(calls.at(-1),['tools',{seen:'2026-05-05T10:00:00',treatment:'capitalize',ledger:'Equipment',reason:'Used in the business for more than one year'}]);
+  await month.getByRole('radio',{name:/we sent them back/}).check();
+  assert.equal(await save.isDisabled(),true,'Two locations need a choice');
+  await month.getByRole('combobox',{name:/Drive belt/}).selectOption({label:'Van, batch B2'});
+  await save.click();
+  await month.getByText('Did you send these goods back?').waitFor({state:'detached'});
+  assert.deepEqual(calls.at(-1),['back',{seen:'2026-05-25T10:00:00',moved:true,places:{belt:{godown:'Van',batch:'B2'}}}]);
+  calls.length=0;
   const approve=month.getByRole('button',{name:'Approve and post 3 entries'}),tick=month.getByRole('checkbox');
   assert.equal(await month.getByRole('button',{name:'Resume all'}).count(),0,'One approval already covers the stopped entry');
   assert.equal(await approve.isDisabled(),true);
@@ -83,7 +101,7 @@ const fs=require('node:fs');
   current=structuredClone(start);
   const staff=await open('staff',390),view=staff.getByRole('region',{name:'Month approval'});
   await view.getByText('A CA administrator approves the month.').waitFor();
-  assert.equal(await view.getByRole('button',{name:/Approve|Resume/}).count(),0);
+  assert.equal(await view.getByRole('button',{name:/Approve|Resume|Save/}).count(),0);
   assert(await staff.evaluate(()=>document.querySelector('[aria-label="Month approval"]').scrollWidth<=document.querySelector('[aria-label="Month approval"]').clientWidth+1));
   await staff.screenshot({path:'test-results/month-mobile.png',fullPage:true,animations:'disabled'});
   assert.deepEqual(errors,[]);

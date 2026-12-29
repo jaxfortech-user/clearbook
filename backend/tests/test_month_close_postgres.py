@@ -1,4 +1,5 @@
 """One approval for a month: real preparation, approval, posting and read-back. Only Tally is simulated."""
+import copy
 import unittest
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
@@ -18,8 +19,9 @@ from app.models.voucher import Voucher
 OWN, SUPPLIER, CUSTOMER = e2e.OWN, e2e.SUPPLIER, "Orchid Test Courier LLC"
 BANK = "Test Bank - 001"
 OWN_TRN, SUPPLIER_TRN, CUSTOMER_TRN = "100000057260500", "100000057260503", "100000057260506"
-LEDGERS = {**e2e.LEDGERS, CUSTOMER: "Sundry Debtors", "Service Revenue": "Sales Accounts",
-           "Output VAT 5%": "Duties & Taxes", BANK: "Bank Accounts", "Sales Return": "Sales Accounts"}
+LEDGERS = {**e2e.LEDGERS, "Cash": "Cash-in-Hand", "Profit & Loss A/c": "Primary", CUSTOMER: "Sundry Debtors", "Service Revenue": "Sales Accounts",
+           "Output VAT 5%": "Duties & Taxes", BANK: "Bank Accounts", "Sales Return": "Sales Accounts", "Equipment": "Fixed Assets",
+           "Purchase Account": "Purchase Accounts", "Purchase Return": "Purchase Accounts", "Repairs": "Indirect Expenses"}
 
 
 class Tally(e2e.Tally):
@@ -41,6 +43,10 @@ class Tally(e2e.Tally):
         return [v.findtext("VOUCHERTYPENAME") for v in self.vouchers]
 
 
+async def held(self, items):
+    return {i["name"]: "9" for i in items}
+
+
 @unittest.skipUnless(base.TEST_URL, "Requires an explicitly configured isolated PostgreSQL test database")
 class MonthClose(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = e2e.PostingEndToEnd.asyncSetUp
@@ -58,7 +64,9 @@ class MonthClose(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as db:
             db.add_all([Client(id="c", tenant_id="t", name=OWN, trn=OWN_TRN, connector_id="pc", tally_company=OWN,
                                tally_host="localhost", tally_port=9000,
-                               tally_setup=dict(company=OWN, company_guid="g", catalog=dict(company=OWN, company_guid="g"))),
+                               tally_setup=dict(company=OWN, company_guid="g", catalog=dict(company=OWN, company_guid="g",
+                                   ledger_names=list(LEDGERS), ledger_groups={k.casefold(): v for k, v in LEDGERS.items()},
+                                   godowns=["Main Location"], stock_items=[dict(name="Drive belt DB-8", unit="Pcs", batchwise=False)]))),
                         Tenant(id="t", name="Firm", slug="firm"),
                         User(id="u", tenant_id="t", email="ca@example.test", role="ca_admin", hashed_password="unused"),
                         User(id="s", tenant_id="t", email="staff@example.test", role="staff", hashed_password="unused"),
@@ -343,6 +351,142 @@ Total AED 21.00
         view = await self.prepare(Tally())
         self.assertNotIn("receipt", [i["document_id"] for i in view["clean"]])
         self.assertIn("more than the invoice", next(i["message"] for i in view["exceptions"] if i["document_id"] == "receipt"))
+
+    def purchase(self, db, pk, ref, text, account, quantity=1, price=100, unit="Pcs", stock=()):
+        net, vat = quantity * price, quantity * price * .05
+        self.add(db, pk, "Purchase", date(2026, 5, 5), SUPPLIER, ref, net + vat, vat,
+                 [(account, net, True), ("Input VAT 5%", vat, True), (SUPPLIER, net + vat, False)],
+                 dict(currency="AED", source_text_method="pdf_text", vat_rate=5, document_type="purchase_invoice", vendor_name=SUPPLIER,
+                      vendor_trn=SUPPLIER_TRN, buyer_name=OWN, buyer_trn=OWN_TRN, subtotal=net,
+                      source_text=e2e.SOURCE.replace("WB-1", ref),
+                      line_items=[dict(description=text, quantity=quantity, unit=unit, unit_price=price, amount=net, vat_rate=5)]),
+                 "supplier_invoice")
+
+    def credit(self, db, pk, ref, original, text, amount, supplier):
+        seller, buyer = (SUPPLIER, OWN) if supplier else (OWN, CUSTOMER)
+        trns = {SUPPLIER: SUPPLIER_TRN, OWN: OWN_TRN, CUSTOMER: CUSTOMER_TRN}
+        source = f"""{'SUPPLIER ' if supplier else ''}TAX CREDIT NOTE
+Reference {ref} | Date 25 May 2026
+{seller}
+Office 4, Al Barsha, Dubai, UAE
+TRN {trns[seller]}
+Customer / recipient
+{buyer}
+Workshop 12, Al Quoz, Dubai, UAE | TRN {trns[buyer]}
+Original invoice reference {original}
+Total AED {amount * 1.05:.2f}
+"""
+        db.add(Document(id=pk, tenant_id="t", client_id="c", file_name=pk + ".pdf", status="extracted", confidence_score=.95,
+                        content_hash=pk, document_type="credit_note", extracted_data=dict(
+            document_type="credit_note", document_number=ref, invoice_number=ref, document_date="2026-05-25", currency="AED",
+            invoice_subtype="item_invoice", vendor_name=seller, vendor_trn=trns[seller], buyer_name=buyer, buyer_trn=trns[buyer],
+            subtotal=amount, vat_amount=round(amount * .05, 2), vat_rate=5, total_amount=round(amount * 1.05, 2),
+            source_text=source, source_text_method="pdf_text",
+            line_items=[dict(description=text, quantity=1, unit="Pcs", unit_price=amount, amount=amount, vat_rate=5)])))
+
+    async def test_equipment_asks_for_a_decision_before_the_month_is_approved(self):
+        from app.api.v1.month_close import AssetDecision
+        await self.seed()
+        async with self.sessions() as db:
+            self.purchase(db, "tools", "SW-1", "Diagnostic scan tool - workshop asset", "Equipment", price=2000)
+            await db.commit()
+        tally = Tally()
+        view = await self.prepare(tally)
+        found = {i["document_id"]: i for i in view["exceptions"]}
+        self.assertIn("tools", found, view["clean"])
+        self.assertNotIn("tools", [i["document_id"] for i in view["clean"]])
+        question = found["tools"]["decision"]
+        self.assertEqual((question["kind"], question["suggested"], question["capitalize"]), ("asset", "Equipment", ["Equipment"]))
+        self.assertEqual(question["expense"], ["Rent Expense", "Repairs"])
+        from app.core import tally_routing
+        from app.core.tally_tunnel import tunnel_manager
+        body = AssetDecision(seen=question["seen"], treatment="capitalize", ledger="Equipment", reason="Long-term workshop use")
+        with patch.object(tally_routing, "_dispatch", tally.dispatch), patch.object(tunnel_manager, "is_connected", return_value=True):
+            with self.assertRaises(HTTPException):
+                await self.api("decide_asset", "tools", body.model_copy(update={"ledger": "Repairs"}))
+            await self.api("decide_asset", "tools", body)
+        self.assertTrue(await self.work(tally))
+        view = await self.api("month_view", "2026-05")
+        self.assertIn("tools", [i["document_id"] for i in view["clean"]], view["exceptions"])
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 250))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 5), view["run"])
+
+    async def test_a_price_only_credit_note_posts_without_stock(self):
+        from app.api.v1.month_close import ReturnDecision
+        await self.seed()
+        async with self.sessions() as db:
+            self.credit(db, "allowance", "CN-9", "SI-1", "Oil filter OF-220", 35, supplier=False)
+            await db.commit()
+        tally = Tally()
+        view = await self.prepare(tally)
+        question = next(i for i in view["exceptions"] if i["document_id"] == "allowance")["decision"]
+        self.assertEqual((question["kind"], question["supplier"], question["original"]), ("return", False, "SI-1"))
+        with self.assertRaises(HTTPException) as stale:
+            await self.api("decide_return", "allowance", ReturnDecision(seen="2020-01-01", moved=False))
+        self.assertEqual(stale.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as unknown:
+            await self.api("decide_return", "allowance", ReturnDecision(seen=question["seen"], moved=True))
+        self.assertIn("does not show where", unknown.exception.detail)
+        await self.api("decide_return", "allowance", ReturnDecision(seen=question["seen"], moved=False))
+        self.assertTrue(await self.work(tally))
+        view = await self.api("month_view", "2026-05")
+        self.assertIn("allowance", [i["document_id"] for i in view["clean"]], view["exceptions"])
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 250))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 5), view["run"])
+        self.assertEqual(tally.order[-1], "Credit Note")
+        self.assertEqual(tally.vouchers[-1].findall(".//ALLINVENTORYENTRIES.LIST"), [])
+
+    async def test_a_confirmed_supplier_return_uses_the_original_warehouse_and_continues_the_month(self):
+        """Approved with the month, stopped for the missing note, answered, then posted without a second approval."""
+        from app.api.v1.month_close import ReturnDecision
+        from app.services.linked_tally import TallyGateway
+        await self.seed()
+        async with self.sessions() as db:
+            self.purchase(db, "belts", "CF-1", "Drive belt DB-8", "Purchase Account", quantity=10, price=65)
+            await db.flush()
+            original = await db.get(Voucher, "v-belts")
+            original.invoice_subtype = "item_invoice"
+            original.stock_items = [dict(name="Drive belt DB-8", quantity="10", per="Pcs", unit_price="65", amount="650",
+                                         ledger_name="Purchase Account", godown="Main Location", batch="")]
+            self.credit(db, "back", "CF-CN-1", "CF-1", "Drive belt DB-8", 65, supplier=True)
+            await db.commit()
+        catalog = dict(company=OWN, company_guid="g", synced_at=datetime.utcnow().isoformat() + "+00:00", tracking_enabled=True,
+                       stock_items=[dict(name="Drive belt DB-8", unit="Pcs", parent="Belts", batchwise=False)], units=["Pcs"],
+                       unit_precision={"Pcs": 0}, godowns=["Main Location"], batches={"Drive belt DB-8": []}, stock_groups=["Belts"],
+                       ledger_names=list(LEDGERS), ledger_groups={k.casefold(): v for k, v in LEDGERS.items()})
+        async def masters(*args, **kwargs): return copy.deepcopy(catalog)
+        async def refresh(*args, **kwargs): return copy.deepcopy(catalog)
+        async def none(*args, **kwargs): return []
+        with patch.object(TallyGateway, "inventory_masters", masters), patch.object(TallyGateway, "availability_issues", none), \
+                patch("app.services.company_setup.refresh_company", refresh), \
+                patch.object(TallyGateway, "stock", lambda self, items: self._held(items), create=True), \
+                patch.object(TallyGateway, "_held", held, create=True):
+            tally = Tally()
+            view = await self.prepare(tally)
+            question = next(i for i in view["exceptions"] if i["document_id"] == "back")["decision"]
+            self.assertEqual(question["lines"][0]["places"], [dict(godown="Main Location", batch="Primary Batch")])
+            # As in the earlier release: the credit note was already approved with the month.
+            from app.services import month_close
+            async def silent(*args): return None
+            with patch.object(month_close, "return_question", silent):
+                await self.approve(await self.api("month_view", "2026-05"))
+            self.assertTrue(await self.work(tally, 300))
+            view = await self.api("month_view", "2026-05")
+            self.assertEqual({i["document_id"]: i["state"] for i in view["run"]["items"]}, {"back": "waiting"}, view["run"])
+            question = next(i for i in view["exceptions"] if i["document_id"] == "back")["decision"]
+            result = await self.api("decide_return", "back", ReturnDecision(seen=question["seen"], moved=True))
+            self.assertIn("already approved", result["message"])
+            self.assertTrue(await self.work(tally, 300))
+            view = await self.api("month_view", "2026-05")
+            self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 6), (view["run"], view["exceptions"]))
+        note = tally.vouchers[-1]
+        self.assertEqual(note.findtext("VOUCHERTYPENAME"), "Debit Note")
+        batch = note.find(".//BATCHALLOCATIONS.LIST")
+        self.assertEqual((batch.findtext("GODOWNNAME"), batch.findtext("BATCHNAME")), ("Main Location", "Primary Batch"))
 
     async def test_stop_and_access(self):
         tally, view = await self.ready()
