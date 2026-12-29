@@ -171,7 +171,7 @@ function CompanyValidation({client,openSource,masters,evidence}:{
     </div>
     <p className="my-2 text-sm">{checks.extracted||0} of {data.documents} originals extracted · {checks.balanced||0} of {data.vouchers} journals balanced · {checks.readbacks||0} of {checks.posted||0} postings with saved verification</p>
     {data.master_health&&data.connection&&<MasterHealth health={data.master_health} link={data.connection}/>}
-    {data.master_health&&<p className="mb-2 text-sm">{checks.stage_master_review||0} documents need master review · {checks.stage_accounting_review||0} need accounting review · {checks.stage_ready_for_review||0} ready for review</p>}
+    <p className="mb-2 text-sm">These are background checks. The review queue shows which documents need a person.</p>
     {data.connection&&<SetupExecution link={data.connection} masters={masters}/>}
     {!!data.setup_plan?.missing_drafts?.length&&<details className="mb-3 rounded-lg border border-amber-300 p-3 text-sm">
       <summary className="cursor-pointer font-semibold">{data.setup_plan.missing_drafts.length} originals without an active voucher</summary>
@@ -188,7 +188,7 @@ function CompanyValidation({client,openSource,masters,evidence}:{
     {data.setup_plan&&<SetupPriorities plan={data.setup_plan} client={client} masters={masters} ready={!!data.master_health?.complete}/>}
     <details>
       <summary className="cursor-pointer font-medium text-blue-800">
-        {data.total?[String(counts.conflict||0)+" conflicts",String(counts.review||0)+" to review",String(counts.open||0)+" open",String(counts.info||0)+" informational"].join(" · "):
+        {data.total?"Background findings · "+[String(counts.conflict||0)+" conflicts",String(counts.review||0)+" to compare",String(counts.open||0)+" open",String(counts.info||0)+" informational"].join(" · "):
           data.documents||data.vouchers?"No exceptions detected in available evidence":"No activity to check"}
       </summary>
       <p className="my-2 text-sm">Checks use saved evidence. Open balances can be normal. These results do not grant approval or certify live Tally balances.</p>

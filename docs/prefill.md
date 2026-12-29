@@ -37,6 +37,12 @@ There is no database migration. Deploy the API first, then the web app. Startup 
 - Common product families suggest a stock group. Unknown or ambiguous products still ask.
 - A blank capitalization threshold is no longer listed as an open policy question. Each asset purchase still needs its own review.
 
+## Payments that name an invoice
+
+- A receipt or payment with one printed document label, such as *Related invoice* or *Against document*, is linked to that document. Two different labels ask.
+- One that names an invoice but is not linked is held with a question. It is never offered as an on-account entry. A person can still leave it unlinked by correcting the field.
+- A discount of zero is accepted when the printed amounts need no discount.
+
 ## New companies
 
 If a complete Tally read shows only built-in masters (Cash, Profit & Loss A/c, Main Location, Primary), there is nothing to match or duplicate. The proposal then also ticks petty cash, returns, courier and fixed asset accounts, the only warehouse named in the documents, and stock items with their suggested group. Evidence of at least 85/100 is still required, and any conflict, similar name, second warehouse, possible item match or weak evidence stays a question. Creating a fixed asset account does not decide how a purchase is recorded.

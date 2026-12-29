@@ -6,6 +6,26 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 INVOICES = {'sales_invoice', 'purchase_invoice', 'credit_note', 'debit_note'}
 
 
+# A printed label beside a document number. Wider wordings only fill a blank;
+# they never overrule or contradict a reference that was already read.
+_SETTLED_LABEL = re.compile(
+    r'\b(?:(?:related|settles?|settling|settled|paying|paid|for|re|ref|reference)\s+(?:(?:tax|sales|purchase|supplier)\s+)?(?:invoice|bill)'
+    r'|against(?:\s+(?:document|bill))?)\s*(?:no\.?|number|#)?\s*[:#-]?\s*([A-Z0-9][A-Z0-9/_-]*)(?![A-Z0-9/_-]|[.,]\d)', re.I)
+
+
+def printed_settlements(data):
+    """Document numbers printed as the item being settled, in source order."""
+    own = {str(data.get(k) or '').strip().casefold() for k in ('document_number', 'invoice_number', 'payment_reference')}
+    result = {}
+    for match in _SETTLED_LABEL.finditer(str(data.get('source_text') or '')):
+        ref = match[1].strip('-/_')
+        labelled = re.search(r'invoice|bill', match[0][:match.start(1)-match.start()], re.I)
+        numbered = any(c.isdigit() for c in ref) and (any(c.isalpha() for c in ref) or bool(labelled) and len(ref) >= 3)
+        if numbered and ref.casefold() not in own:
+            result.setdefault(ref.casefold(), ref)
+    return list(result.values())
+
+
 def settlement_reference(data):
     result = copy.deepcopy(data)
     if result.get('document_type') not in {'receipt', 'payment_voucher'}:
@@ -21,6 +41,13 @@ def settlement_reference(data):
     elif len(references) == 1 and not existing:
         result['settles_invoice_number'] = next(iter(references.values()))
         result['settlement_reference_source'] = 'explicit invoice label in independent source text'
+    elif not existing:
+        printed = printed_settlements(result)
+        if len(printed) > 1:
+            result['settlement_reference_review'] = 'Review multiple or conflicting invoice allocations for this settlement.'
+        elif printed:
+            result['settles_invoice_number'] = printed[0]
+            result['settlement_reference_source'] = 'printed document label in independent source text'
     return result
 
 
