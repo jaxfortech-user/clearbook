@@ -30,6 +30,7 @@ class Document(Base):
     declared_side = Column(String(32), nullable=True)
     corrections = Column(JSON, nullable=True)
     accounting_review = Column(JSON, nullable=True)
+    return_review = Column(JSON, nullable=True)
     bundle_parent_id = Column(String(36), nullable=True,index=True)
     bundle_range = Column(String(20), nullable=True)
     notes = Column(Text)

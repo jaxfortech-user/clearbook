@@ -3,6 +3,7 @@ import re
 from decimal import Decimal
 from sqlalchemy import select,func
 from fastapi import HTTPException
+from app.models.client import Client
 from app.models.document import Document
 from app.models.voucher import Voucher
 from app.services.credit_note_reference import normalize_credit_reference
@@ -104,6 +105,10 @@ async def prepare_return_stock(db, doc, stock, voucher_type, *, decision=None):
                 or (compact[0][1].casefold()=="dispatch")!=(voucher_type=="Debit Note")):
             raise HTTPException(422,"Review conflicting return references.")
         references.add(compact[0][2])
+    from app.services.return_review import confirmed, confirmed_stock
+    if not references and confirmed(doc):
+        client = await db.get(Client, doc.client_id)
+        return confirmed_stock(doc, client, original, stock, already)
     if len(references) != 1:
         raise HTTPException(422,'A physical return needs one explicit supporting return note reference')
     number = next(iter(references))

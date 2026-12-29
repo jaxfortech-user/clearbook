@@ -419,8 +419,10 @@ async def validate_proposal(db,doc,v,client,*,live=True,stock_snapshot=None):
                     for item in details.stock_items:
                         if item.name not in masters or item.per!=masters[item.name]['unit']:
                             raise HTTPException(422,'Review stock item and unit mapping in the company catalog')
+                        # Tally keeps an item without batches in its own Primary Batch.
+                        plain=not masters[item.name].get('batchwise') and item.batch=='Primary Batch'
                         if v.voucher_type in ('Credit Note','Debit Note') and (item.godown not in catalog['godowns'] or
-                            item.batch not in catalog['batches'].get(item.name,[])):
+                            not plain and item.batch not in catalog['batches'].get(item.name,[])):
                             raise HTTPException(422,'Review the return warehouse and batch')
                     if v.voucher_type == 'Sales':
                         from app.services.linked_tally import verify_direct_stock, InsufficientStock, LinkedPostingError

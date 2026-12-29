@@ -1,5 +1,8 @@
 """One screen and one approval for a month."""
 from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
@@ -67,3 +70,55 @@ async def stop_month(client_id: str, month: str, db=Depends(get_db), user=Depend
     await month_close.stop_month(db, client, month, user)
     await saved(db)
     return {"message": "Stopped. An entry already being sent to Tally will finish."}
+
+
+class AssetDecision(BaseModel):
+    seen: datetime
+    treatment: Literal["capitalize", "expense"]
+    ledger: str = Field(min_length=1, max_length=255)
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class Place(BaseModel):
+    godown: str = Field(min_length=1, max_length=255)
+    batch: str = Field(min_length=1, max_length=255)
+
+
+class ReturnDecision(BaseModel):
+    seen: str = Field(max_length=40)
+    moved: bool
+    places: dict[str, Place] = Field(default_factory=dict, max_length=100)
+
+
+async def continued(db, client, document_id, user):
+    going = await month_close.continue_run(db, client, document_id, user.id)
+    await saved(db)
+    return {"message": "Saved. You already approved this entry with the month, so it posts next if its accounts are unchanged."
+            if going else "Saved. The entry is being prepared for your approval."}
+
+
+@router.post("/{client_id}/month/decisions/{document_id}/asset", status_code=202)
+async def decide_asset(client_id: str, document_id: str, body: AssetDecision, db=Depends(get_db), user=Depends(get_current_user)):
+    from sqlalchemy import select
+    from app.api.v1.documents import AccountingReviewRequest, review_accounting_terms
+    from app.models.document import Document
+    client = await administrator(db, user, client_id)
+    doc = (await db.execute(select(Document).where(Document.id == document_id, Document.client_id == client.id,
+                                                   Document.tenant_id == client.tenant_id))).scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    # The same review as the full form, so every ledger, period and source check still applies.
+    terms = {**((doc.accounting_review or {}).get("terms") or {}), "asset_treatment": body.treatment,
+             "asset_basis": body.reason.strip(), "reviewed_expense_ledger": body.ledger}
+    await review_accounting_terms(document_id, AccountingReviewRequest(
+        expected_updated_at=body.seen, reviewed=True, terms=terms), db, user)
+    return await continued(db, client, document_id, user)
+
+
+@router.post("/{client_id}/month/decisions/{document_id}/return", status_code=202)
+async def decide_return(client_id: str, document_id: str, body: ReturnDecision, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await administrator(db, user, client_id)
+    await month_close.save_return(db, client, document_id, body.seen, body.moved,
+                                  {k: p.model_dump() for k, p in body.places.items()}, user)
+    await saved(db)
+    return await continued(db, client, document_id, user)
