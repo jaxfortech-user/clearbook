@@ -59,7 +59,9 @@ async def _set_connector_status(connector_id: str, status: str) -> None:
         await db.execute(
             update(Client)
             .where(Client.connector_id == connector_id)
-            .values(tally_connector_status=status)
+            # Going on or offline is not a change to the company. Keep its own timestamp,
+            # or every prepared entry would be reported as changed after a reconnect.
+            .values(tally_connector_status=status, updated_at=Client.updated_at)
         )
         await db.commit()
 

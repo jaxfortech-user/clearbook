@@ -93,6 +93,49 @@ class PostgreSQLQueueTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(DropSchema(self.schema,cascade=True))
         await self.engine.dispose()
 
+    async def test_reconnecting_tally_keeps_entries_ready(self):
+        from app.api.v1 import tally_ws
+        from app.core.tally_tunnel import tunnel_manager
+        from app.models.accounting_work import AccountingReview
+        from app.services.decision_jobs import reconnected
+        catalog=dict(company='Company',company_guid='g',connector_id='pc',ledger_groups={'rent':'Indirect Expenses'})
+        async with self.sessions() as db:
+            client=Client(id='c',tenant_id='t',name='Company',connector_id='pc',tally_company='Company',
+                          tally_setup=dict(company='Company',company_guid='g',catalog=catalog))
+            doc=Document(id='d',tenant_id='t',client_id='c',file_name='rent.pdf',status='voucher_created',
+                         extracted_data={'document_type':'purchase_invoice'})
+            voucher=Voucher(id='v',tenant_id='t',client_id='c',document_id='d',voucher_type='Purchase',status='draft',
+                            voucher_date=date(2026,5,4),amount=3150,ledger_entries=[])
+            db.add_all([client,doc,voucher]); await db.commit()
+            await set_review(db,doc,'ready_for_review',[],voucher,client)
+        user=SimpleNamespace(role='ca_admin',tenant_id='t',id='u',email='u@example.com')
+        async def queue():
+            async with self.sessions() as db:
+                page=await review_queue('c',0,50,db,user,'all')
+                return page['items'][0]['state'],page['counts']
+        self.assertEqual(await queue(),('ready_for_review',{'ready_for_review':1,'all':1}))
+        with patch.object(tally_ws,'AsyncSessionLocal',self.sessions), \
+                patch.object(tunnel_manager,'company_open',return_value=True):
+            for status in ('checking','connected','offline','connected'):
+                await tally_ws._set_connector_status('pc',status)
+                await reconnected(self.sessions,'t','pc')
+        async with self.sessions() as db:
+            client=await db.get(Client,'c')
+            self.assertEqual(client.tally_connector_status,'connected')
+            self.assertTrue(client.tally_setup['refresh_requested'])
+            # A catalog read reloads the row, then adds what Tally now holds.
+            await db.refresh(client,with_for_update=True)
+            client.tally_setup={'company':'Company','company_guid':'g','checked_at':'2',
+                'catalog':{**catalog,'ledger_groups':{'rent':'Indirect Expenses','owner':'Capital Account'}}}
+            client.tally_last_sync=datetime.utcnow()
+            await db.commit()
+        self.assertEqual(await queue(),('ready_for_review',{'ready_for_review':1,'all':1}))
+        async with self.sessions() as db:
+            client=await db.get(Client,'c')
+            client.tally_setup={**client.tally_setup,'catalog':{**catalog,'ledger_groups':{}}}
+            await db.commit()
+        self.assertEqual((await queue())[0],'needs_attention')
+
     async def test_trial_http_access(self):
         from app.core.database import get_db
         from app.core.config import settings

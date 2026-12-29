@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime, date
-from sqlalchemy import String, DateTime, Boolean, Text, UniqueConstraint, Date, JSON, Index, text
+from sqlalchemy import String, DateTime, Boolean, Text, UniqueConstraint, Date, JSON, Index, text, event, inspect, select
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from app.core.database import Base
 
 
@@ -45,3 +46,63 @@ class Client(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# Columns the background connection and catalog jobs write on their own.
+BACKGROUND_COLUMNS = {"tally_connector_status", "tally_last_sync", "tally_setup"}
+_ROUTINE_SETUP = {"catalog", "checked_at", "status", "refresh_requested"}
+
+
+def _masters(setup):
+    """Names that prepared entries can depend on, with the group or unit that gives them meaning."""
+    catalog = (setup or {}).get("catalog") or {}
+    names = set()
+    groups = catalog.get("ledger_groups")
+    if not catalog.get("ledger_names_unavailable") and isinstance(groups, dict):
+        names.update(("ledger", name, str(group)) for name, group in groups.items())
+    names.update(("item", str(row.get("name")), str(row.get("unit")))
+                 for row in catalog.get("stock_items") or [] if isinstance(row, dict))
+    for section in ("units", "godowns"):
+        names.update((section, str(name), "") for name in catalog.get(section) or [])
+    return names
+
+
+def routine_setup_change(before, after):
+    """True when a catalog read only refreshed, or added to, what earlier checks relied on."""
+    before, after = before or {}, after or {}
+    settings = [{k: v for k, v in setup.items() if k not in _ROUTINE_SETUP} for setup in (before, after)]
+    if settings[0] != settings[1]:
+        return False
+    facts = [(setup.get("catalog") or {}).get("policy_facts") or {} for setup in (before, after)]
+    if any(facts[0][key] != facts[1][key] for key in set(facts[0]) & set(facts[1])):
+        return False  # The company's own VAT, currency or stock setting changed in Tally.
+    known, current = _masters(before), _masters(after)
+    # A failed or partial read proves nothing was removed. Posting checks live Tally again.
+    catalog = after.get("catalog") or {}
+    if catalog.get("failed_sections") or catalog.get("ledger_names_unavailable"):
+        return True
+    return known <= current
+
+
+@event.listens_for(Client, "before_update")
+def keep_company_timestamp(mapper, connection, client):
+    """Prepared entries go stale when the company changes, not when a background job reads it."""
+    state = inspect(client)
+    changed = {attr.key for attr in state.attrs if attr.history.has_changes()}
+    if not changed or not changed <= BACKGROUND_COLUMNS:
+        return
+    table = Client.__table__
+
+    def stored(column):
+        return connection.execute(select(column).where(table.c.id == state.identity[0])).scalar_one()
+
+    history = state.attrs.tally_setup.history
+    if history.has_changes():
+        before = history.deleted[0] if history.deleted else stored(table.c.tally_setup)
+        if not routine_setup_change(before, client.tally_setup):
+            return
+    # Writing the current value keeps the column default from replacing it. Read it on this
+    # connection when it is not loaded, because a flush cannot load it by itself.
+    if "updated_at" in state.unloaded:
+        set_committed_value(client, "updated_at", stored(table.c.updated_at))
+    flag_modified(client, "updated_at")
