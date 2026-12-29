@@ -21,6 +21,12 @@ def describe(issue):
     if issue["code"] == "ledger_missing" and subject:
         return (f"Which Tally account should represent {subject}?",
                 "Check the company’s existing accounts first. Propose a new ledger only if there is no suitable match.")
+    if issue["code"] == "company_policy":
+        if subject == "tax_registration":
+            return ("Is this company registered for VAT?",
+                    "Confirm it once in the company accounting policy. The answer applies to every document listed here.")
+        return ("Do the Tally settings or the company policy need correcting?",
+                "Compare them once in the company accounting policy. The answer applies to every document listed here.")
     return {
         "extraction_evidence": ("Check the original document",
             "Compare the flagged value with the original page. Correct it only when the source supports the change."),
@@ -67,7 +73,7 @@ async def project(db, client, selection, state, category):
         for issue in issues:
             # Never infer shared identity from similar prose, filenames, totals or field names.
             subject = issue.get("subject")
-            shared = (issue["code"] == "ledger_missing" and isinstance(subject, str)
+            shared = (issue["code"] in ("ledger_missing", "company_policy") and isinstance(subject, str)
                       and subject.strip() and issue["category"] == "tally_setup")
             identity = [client.tenant_id, client.id, issue["category"], issue["code"],
                         issue.get("fields"), subject, issue.get("purchase_documents")]

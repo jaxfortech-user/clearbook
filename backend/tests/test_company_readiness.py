@@ -12,7 +12,7 @@ def test_required_questions_and_optional_starters():
                 "ledgers":[{"name":"Input VAT","purpose":"Required by documents","selected":False,
                             "sources":["a.pdf"]},
                            {"name":"Office Equipment","purpose":"Optional starter","selected":False}]}
-    catalog = {"company":"A","company_guid":"1","ledger_names":["Cash"],"stock_items":[],
+    catalog = {"company":"A","company_guid":"1","ledger_names":["Cash","Rent"],"stock_items":[],
                "units":[],"godowns":[],"stock_groups":[]}
     result = readiness(proposal,catalog)
     assert result["mode"] == "partial"

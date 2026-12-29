@@ -45,6 +45,22 @@ class Adapter:
         with self.session.begin_nested(): yield
 
 class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_autopilot_asks_a_company_question_once(self):
+        from app.api.v1.accounting_review import autopilot
+        for i in range(14):
+            doc = Document(id=f"tax-{i}", tenant_id=self.client.tenant_id, client_id=self.client.id,
+                file_name=f"tax-{i}.pdf", s3_key=f"tax/{i}", file_type="pdf", status="extracted",
+                uploaded_by=self.user.email)
+            self.db.add(doc)
+            await set_review(self.db, doc, "needs_attention", [
+                {"message":"Verify company tax registration before preparing this document."}])
+        await self.db.commit()
+        snapshot = await autopilot(self.client.id, self.db, self.user)
+        task, = [t for t in snapshot["tasks"] if t["code"]=="company_policy"]
+        self.assertEqual(len(task["documents"]), 14)
+        self.assertEqual(task["title"], "Is this company registered for VAT?")
+        self.assertEqual(task["category"], "tally_setup")
+
     async def test_autopilot_groups_ledger_dependencies_and_versions_questions(self):
         from app.api.v1.accounting_review import autopilot, review_message, ReviewMessage, review_history
         from app.models.audit_log import AuditLog

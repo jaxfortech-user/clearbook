@@ -129,7 +129,7 @@ async def queue_legacy_reports(factory=AsyncSessionLocal):
             SELECT c.tenant_id,c.id FROM clients c
             LEFT JOIN company_validation v ON v.tenant_id=c.tenant_id AND v.client_id=c.id
             WHERE c.is_active AND c.tenant_id IS NOT NULL
-              AND ((v.result->>'resolution_version') IS DISTINCT FROM '5' OR (v.result->'policy_discovery'->>'discovery_version') IS DISTINCT FROM '15')
+              AND ((v.result->>'resolution_version') IS DISTINCT FROM '5' OR (v.result->'policy_discovery'->>'discovery_version') IS DISTINCT FROM '16')
               AND NOT EXISTS (SELECT 1 FROM validation_changes q
                               WHERE q.tenant_id=c.tenant_id AND q.client_id=c.id)
             ON CONFLICT DO NOTHING

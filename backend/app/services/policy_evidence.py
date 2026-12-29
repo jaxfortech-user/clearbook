@@ -236,6 +236,11 @@ def document_scope(data, document_type=None):
     return "tax"
 
 
+# Faults inside one document's own sums. Identity, direction, rate and reference
+# conflicts are not here: those can mean the document says something else.
+ARITHMETIC = frozenset({"tax_conflict", "total_conflict", "line_conflict"})
+
+
 def observation(data, trn, document_type=None):
     if not isinstance(data,dict) or not usable(data):
         return {"issue":"unverified_source"}
@@ -288,6 +293,8 @@ def observation(data, trn, document_type=None):
             return {**result,"issue":"rate_conflict"}
     if not rates:
         return {**result,"issue":"missing_printed_rate"}
+    # Kept even when the arithmetic fails, so a different rate is never hidden.
+    result["printed_rates"] = sorted(map(float,rates))
     if structured is not None:
         sources["structured"] = {structured}
     totals = amounts(data,lines,currency)
@@ -306,7 +313,10 @@ def observation(data, trn, document_type=None):
         return {**result,"issue":"mixed_lines_unverified"}
     expected = sum(n*r/100 for r,n in table) if table else net*next(iter(rates))/100
     quantum = Decimal(1).scaleb(min(-2,tax.as_tuple().exponent,total.as_tuple().exponent))
-    if expected.quantize(quantum,rounding=ROUND_HALF_UP) != tax:
+    # Billing systems round half a cent up, down or per line. Allow one smallest
+    # unit per printed line, capped at ten, the same limit used before posting.
+    count = max(1,len(table),len(line_items) if isinstance(line_items,list) else 0)
+    if abs(expected.quantize(quantum,rounding=ROUND_HALF_UP)-tax) > quantum*min(10,count):
         return {**result,"issue":"tax_conflict"}
     return {**result,"rates":sorted(map(float,rates)), "methods":sorted(sources)}
 
@@ -409,8 +419,15 @@ def project(client, row, evidence):
     if evidence["assets"] and effective.get("capitalization_threshold") is None:
         unresolved.append("capitalization_threshold")
     candidates = {}
+    # A document whose own sums do not add up is flagged by itself. It cannot hold
+    # back the company settings unless it also prints a different rate.
+    printed = {float(r) for r in issued}
+    set_aside = [s for s in evidence["sources"] if s.get("issue") in ARITHMETIC
+                 and printed and set(s.get("printed_rates") or []) == printed]
+    isolated = Counter(s["issue"] for s in set_aside)
+    evidence["set_aside"] = [s.get("file_name") or s["document_id"] for s in set_aside]
     rate_blockers = sorted(k for k,n in evidence["issues"].items()
-                           if n and (k.endswith("_conflict") or k=="mixed_lines_unverified"))
+                           if n > isolated[k] and (k.endswith("_conflict") or k=="mixed_lines_unverified"))
     if evidence["issues"].get("unbound_identity"):
         rate_blockers.append("unbound_identity")
     if evidence["multiple_rates"]:
@@ -452,11 +469,11 @@ def project(client, row, evidence):
         }.get(status,"unresolved" if status!="not_required" else "not_applicable"),
             review_required=conflict or key in unresolved or
             (key=="vat_rate" and bool(evidence["different_issuer_rates"] or "registration_disagreement" in rate_blockers)))
-    payload = [15,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
+    payload = [16,client.tenant_id,client.id,setup.get("company_guid"),getattr(client,"connector_id",None),
                tax_id(client.trn),facts,approved,row.revision if row else 0,
                {k:v for k,v in evidence.items() if k!="verified_at"}]
     version = hashlib.sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    return dict(discovery_version=15,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
+    return dict(discovery_version=16,fields=fields,evidence_version=version,company_guid=setup.get("company_guid"),revision=row.revision if row else 0,
                 policy=approved, suggestions=facts, effective_policy=effective, conflicts=disagreements,
                 sources=sources, provenance=provenance, candidates=candidates, unresolved=unresolved,
                 rate_evidence=evidence, **policy_diagnostics(client,unresolved,facts))
