@@ -80,6 +80,10 @@ async def purchase_wait_message(db, voucher):
                Voucher.voucher_type == 'Purchase', Voucher.logistics_mode == 'linked_notes'))).all()
     if len(rows) != len(ids):
         raise HTTPException(409, 'A required purchase is unavailable. Withdraw the sale and review the batch.')
+    # A resumed purchase has a newer job than the one saved with the sale.
+    resumed = set((await db.execute(select(AccountingJob.target_id).where(AccountingJob.tenant_id == voucher.tenant_id,
+        AccountingJob.action == 'post', AccountingJob.target_id.in_([p.id for _, p, _ in rows]),
+        AccountingJob.state.in_(['running','queued','retry'])))).scalars().all())
     waiting = []
     for job, purchase, client in rows:
         ref = purchase.bill_ref or purchase.id
@@ -95,7 +99,7 @@ async def purchase_wait_message(db, voucher):
                     and checks.get('all_native_notes_verified') is True):
                 raise HTTPException(409, f'Verify receipt and stock movement for {ref} in this Tally company.')
             continue
-        if job.state not in ('running','queued','retry'):
+        if job.state not in ('running','queued','retry') and purchase.id not in resumed:
             raise HTTPException(409, f'Purchase {ref} needs attention. Verify it before resuming this sale.')
         waiting.append(ref)
     return 'Awaiting verified purchases: ' + ', '.join(sorted(waiting)) if waiting else None

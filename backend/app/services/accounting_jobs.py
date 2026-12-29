@@ -249,6 +249,9 @@ async def execute_job(job):
                     if not isinstance(exc,HTTPException): logger.exception('Accounting preparation failed job=%s',job.id)
                     return {'state':'needs_attention','message':message}
             return {'state':'done'}
+        if job.action=='month_run':
+            from app.services.month_close import advance
+            return await advance(job.target_id,job.tenant_id,user)
         if job.action=='post':
             if user.role not in ('ca_admin','super_admin'): raise HTTPException(403,'An authorised administrator must request posting')
             v=(await db.execute(select(Voucher).where(Voucher.id==job.target_id,Voucher.tenant_id==job.tenant_id,
@@ -282,6 +285,7 @@ async def execute_job(job):
                     return {'state':'retry','message':'Waiting for the Tally connection'}
             from app.services.accounting_pipeline import verify_company_identity
             company=await verify_company_identity(client,v.voucher_date)
+            retry_as_new=False
             if v.status in ('verification_failed','posting_to_tally','synced_to_tally','posted_to_tally') and not v.tally_voucher_id and not v.tally_linked_posting:
                 # A response can be lost after Tally assigns its native ID.
                 # Recover a unique business reference only after a full read-back;
@@ -291,9 +295,16 @@ async def execute_job(job):
                 from app.services.trading_details import normalize_receipt_notes
                 matches=await find_native_duplicates(client,v,company,for_recovery=True)
                 matches=[match for match in matches if (match.get('date') or '').replace('-','')==v.voucher_date.strftime('%Y%m%d')]
-                if not matches or len(matches)>10: raise HTTPException(409,'The existing posting has no unique verifiable Tally identity. Reconcile it in Tally before retrying; no new entry was sent.')
+                if not matches and v.status=='verification_failed' and v.bill_ref and job.request_key.startswith('resend:'):
+                    # An administrator asked to resume. The posting path repeats these absence
+                    # checks and refuses while an earlier request could still arrive in Tally.
+                    from app.api.v1.vouchers import POSTING_STALE_AFTER
+                    if v.tally_post_attempt_id and datetime.utcnow()-v.updated_at<POSTING_STALE_AFTER:
+                        return {'state':'retry','message':'Waiting a few minutes to be sure Tally did not receive the earlier attempt'}
+                    retry_as_new=True
+                elif not matches or len(matches)>10: raise HTTPException(409,'The existing posting has no unique verifiable Tally identity. Reconcile it in Tally before retrying; no new entry was sent.')
                 proved=[]
-                for match in matches:
+                for match in matches if not retry_as_new else ():
                     proof=await _verify_tally_voucher(client,client.tally_company,str(v.id),v.voucher_date,
                         entries=v.approved_entries or v.ledger_entries or [],narration=v.narration or '',
                         bill_ref=v.bill_ref,reference_invoice=v.reference_invoice,stock_items=v.stock_items,
@@ -301,17 +312,18 @@ async def execute_job(job):
                         delivery_notes=None if v.voucher_type=='Purchase' else v.delivery_notes,
                         receipt_notes=normalize_receipt_notes(v.receipt_notes or (v.delivery_notes if v.voucher_type=='Purchase' else [])))
                     if proof.get('verified'): proved.append((match['master_id'],proof))
-                if len(proved)!=1: raise HTTPException(409,'The matching Tally entries cannot be uniquely verified against the approved accounting. Reconcile them before retrying; nothing was changed.')
-                native_id,proof=proved[0]
-                assigned=(await db.execute(select(Voucher.id).where(Voucher.tenant_id==job.tenant_id,
-                    Voucher.client_id==client.id,Voucher.id!=v.id,Voucher.tally_voucher_id==native_id,
-                    Voucher.tally_verified_at.is_not(None)))).first()
-                if assigned: raise HTTPException(409,'This Tally entry is already linked to another verified voucher. Review the duplicate source.')
-                v.status='verification_failed'; v.tally_voucher_id=native_id; v.tally_company=client.tally_company
-                from app.services.audit_service import log as audit_log
-                await audit_log(db,'voucher',v.id,'native_identity_recovered',client_id=client.id,
-                    tenant_id=client.tenant_id,actor=user.email,details={'native_master_id':native_id,'verification':proof,'write_sent':False})
-                await db.commit()
+                if len(proved)!=1 and not retry_as_new: raise HTTPException(409,'The matching Tally entries cannot be uniquely verified against the approved accounting. Reconcile them before retrying; nothing was changed.')
+                if proved:
+                    native_id,proof=proved[0]
+                    assigned=(await db.execute(select(Voucher.id).where(Voucher.tenant_id==job.tenant_id,
+                        Voucher.client_id==client.id,Voucher.id!=v.id,Voucher.tally_voucher_id==native_id,
+                        Voucher.tally_verified_at.is_not(None)))).first()
+                    if assigned: raise HTTPException(409,'This Tally entry is already linked to another verified voucher. Review the duplicate source.')
+                    v.status='verification_failed'; v.tally_voucher_id=native_id; v.tally_company=client.tally_company
+                    from app.services.audit_service import log as audit_log
+                    await audit_log(db,'voucher',v.id,'native_identity_recovered',client_id=client.id,
+                        tenant_id=client.tenant_id,actor=user.email,details={'native_master_id':native_id,'verification':proof,'write_sent':False})
+                    await db.commit()
             if v.status in ('approved','queued_for_tally') and v.logistics_mode=='linked_notes' and v.document_id:
                 if source is None:
                     source=(await db.execute(select(Document).where(Document.id==v.document_id,
@@ -331,11 +343,14 @@ async def execute_job(job):
                     await db.commit()
             from app.api.v1.vouchers import post_voucher_to_tally
             result=await post_voucher_to_tally(v.id,client.tally_company,client.tally_host or 'localhost',
-                client.tally_port or 9000,v.status in ('posting_to_tally','verification_failed','posted_to_tally','synced_to_tally'),db,user)
+                client.tally_port or 9000,not retry_as_new and v.status in ('posting_to_tally','verification_failed','posted_to_tally','synced_to_tally'),db,user,
+                retry_as_new=retry_as_new)
             if result.get('queued') or result.get('offline'):
                 return {'state':'retry','message':'Waiting for the Tally connection'}
             if result.get('verified') or result.get('verification',{}).get('verified'):
                 await enqueue_company_preparation(db,client.id,job.tenant_id,user.id,job.id)
+                from app.services.month_close import wake
+                await wake(db,client,user.id)
                 await db.commit()
                 return {'state':'done','verified':True}
             if result.get('status')=='verification_failed' and job.attempts<3:
@@ -370,7 +385,7 @@ async def work_once():
             await heartbeat
             raise RuntimeError('Accounting job lease ownership was lost')
         result=await operation
-        delay = {"validation":10, "connection":120}.get(result.get("wait_reason"),60)
+        delay = {"validation":10, "connection":120, "month":5}.get(result.get("wait_reason"),60)
         await finish(job,result.get('state','done'),result,delay if result.get('state')=='retry' else 0)
     except asyncio.CancelledError:
         # Leave the lease in place. Restart recovery claims it after expiry.

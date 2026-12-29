@@ -257,6 +257,7 @@ export default function AccountingReviewPage(){
     setMessage("Preparing a fresh draft from the source. The previous draft is retained for audit.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Could not rebuild the draft");}finally{setBusy(false);}}
   const [masterClient, setMasterClient] = useState("");
+  const [monthShown,setMonthShown]=useState(false);
   const visible=queue.items;
   const trackingCount=visible.filter(row => row.issues.some(i => i.message.includes(trackingWarning))
     || row.latest_job?.message?.includes(trackingWarning)).length;
@@ -285,10 +286,14 @@ export default function AccountingReviewPage(){
       {client&&<>
       <AccountingAutopilot key={client} client={client} view={view} change={changeView}
         workspace={workspace} analysis={batchAnalysis} busy={busy} admin={canApprove}
-        openSource={showSource} queue={showQueue} masters={showMasters}
+        openSource={showSource} queue={showQueue} masters={showMasters} revision={revision}
+        monthShown={monthShown} showMonth={setMonthShown} monthChanged={()=>void refresh().catch(()=>undefined)}
         evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
+      <details key={`checks-${view==="auto"&&monthShown}`} open={!(view==="auto"&&monthShown)||undefined}>
+        <summary className="cursor-pointer py-2 text-sm font-semibold">Background checks</summary>
       <ContinuousValidation key={"checks-"+client} client={client} openSource={showSource}
         masters={canApprove?showMasters:undefined} evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
+      </details>
       {trackingCount>0 && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
         <strong>{trackingWarning}</strong>
         <p>{trackingCount} documents on this page need tracking. Activate Receipt Note and Delivery Note in Tally, then refresh checks.</p>

@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:review": "node tests/review-flow.cjs"
+    "test:review": "node tests/review-flow.cjs && node tests/month-close.cjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.5",
