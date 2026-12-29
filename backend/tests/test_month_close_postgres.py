@@ -1,0 +1,363 @@
+"""One approval for a month: real preparation, approval, posting and read-back. Only Tally is simulated."""
+import unittest
+from datetime import date, datetime, timedelta
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from fastapi import HTTPException
+from sqlalchemy import select, update
+
+import test_accounting_queue_postgres as base
+import test_posting_end_to_end_postgres as e2e
+from app.models.accounting_work import AccountingJob, AccountingReview
+from app.models.client import Client
+from app.models.document import Document
+from app.models.posting_run import PostingRun
+from app.models.voucher import Voucher
+
+OWN, SUPPLIER, CUSTOMER = e2e.OWN, e2e.SUPPLIER, "Orchid Test Courier LLC"
+BANK = "Test Bank - 001"
+OWN_TRN, SUPPLIER_TRN, CUSTOMER_TRN = "100000057260500", "100000057260503", "100000057260506"
+LEDGERS = {**e2e.LEDGERS, CUSTOMER: "Sundry Debtors", "Service Revenue": "Sales Accounts",
+           "Output VAT 5%": "Duties & Taxes", BANK: "Bank Accounts", "Sales Return": "Sales Accounts"}
+
+
+class Tally(e2e.Tally):
+    def __init__(self):
+        super().__init__()
+        self.refuse, self.offline = set(), False
+
+    async def dispatch(self, client, xml, connector, key):
+        if self.offline:
+            raise ConnectionError("Tally did not respond.")
+        node = ET.fromstring(xml).find(".//VOUCHER")
+        if node is not None and node.findtext("REFERENCE") in self.refuse:
+            return "<RESPONSE><CREATED>0</CREATED><ERRORS>1</ERRORS><LINEERROR>Refused</LINEERROR></RESPONSE>"
+        with patch.object(e2e, "LEDGERS", LEDGERS):
+            return await super().dispatch(client, xml, connector, key)
+
+    @property
+    def order(self):
+        return [v.findtext("VOUCHERTYPENAME") for v in self.vouchers]
+
+
+@unittest.skipUnless(base.TEST_URL, "Requires an explicitly configured isolated PostgreSQL test database")
+class MonthClose(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = e2e.PostingEndToEnd.asyncSetUp
+    asyncTearDown = e2e.PostingEndToEnd.asyncTearDown
+
+    async def seed(self):
+        from app.models.company_policy import CompanyPolicy
+        from app.models.party import Party
+        from app.models.tally_connector import TallyConnector
+        from app.models.tenant import Tenant
+        from app.models.user import User
+        party = lambda pk, name, kind, trn: Party(id=pk, tenant_id="t", client_id="c", name=name, name_key=name.casefold(),
+            kind=kind, address="Office 4, Al Barsha", city="Dubai", country="United Arab Emirates", trn=trn,
+            sync_status="verified", synced_company=OWN)
+        async with self.sessions() as db:
+            db.add_all([Client(id="c", tenant_id="t", name=OWN, trn=OWN_TRN, connector_id="pc", tally_company=OWN,
+                               tally_host="localhost", tally_port=9000,
+                               tally_setup=dict(company=OWN, company_guid="g", catalog=dict(company=OWN, company_guid="g"))),
+                        Tenant(id="t", name="Firm", slug="firm"),
+                        User(id="u", tenant_id="t", email="ca@example.test", role="ca_admin", hashed_password="unused"),
+                        User(id="s", tenant_id="t", email="staff@example.test", role="staff", hashed_password="unused"),
+                        TallyConnector(id="pc", tenant_id="t", name="PC", api_key="unused"),
+                        CompanyPolicy(tenant_id="t", client_id="c", company_guid="g", verified_by="u",
+                                      policy=dict(base_currency="AED", tax_registered=True, vat_rate=5)),
+                        party("p1", SUPPLIER, "supplier", SUPPLIER_TRN), party("p2", CUSTOMER, "customer", CUSTOMER_TRN)])
+            await db.commit()
+            invoice = dict(currency="AED", source_text_method="pdf_text", vat_rate=5)
+            line = lambda text, amount: [dict(description=text, quantity=1, unit="Job", unit_price=amount, amount=amount, vat_rate=5)]
+            sale = f"""{OWN}
+Workshop 12, Al Quoz, Dubai, UAE
+TRN {OWN_TRN}
+TAX INVOICE
+Reference SI-1 | Date 06 May 2026
+Customer / recipient
+{CUSTOMER}
+Office 4, Al Barsha, Dubai, UAE | TRN {CUSTOMER_TRN}
+Service labour 1 Job 200.00 200.00
+Total AED 210.00
+"""
+            self.add(db, "rent", "Purchase", date(2026, 5, 4), SUPPLIER, "WB-1", 3150, 150,
+                     [("Rent Expense", 3000, True), ("Input VAT 5%", 150, True), (SUPPLIER, 3150, False)],
+                     dict(invoice, document_type="purchase_invoice", vendor_name=SUPPLIER, vendor_trn=SUPPLIER_TRN,
+                          buyer_name=OWN, buyer_trn=OWN_TRN, subtotal=3000, line_items=line("Workshop rent - May 2026", 3000),
+                          source_text=e2e.SOURCE), "supplier_invoice")
+            self.add(db, "sale", "Sales", date(2026, 5, 6), CUSTOMER, "SI-1", 210, 10,
+                     [(CUSTOMER, 210, True), ("Service Revenue", 200, False), ("Output VAT 5%", 10, False)],
+                     dict(invoice, document_type="sales_invoice", vendor_name=OWN, vendor_trn=OWN_TRN, buyer_name=CUSTOMER,
+                          buyer_trn=CUSTOMER_TRN, subtotal=200, line_items=line("Service labour", 200), source_text=sale),
+                     "our_sales_invoice")
+            self.add(db, "pay", "Payment", date(2026, 5, 20), SUPPLIER, "WB-1", 3150, 0,
+                     [(SUPPLIER, 3150, True, "WB-1"), (BANK, 3150, False)],
+                     dict(currency="AED", document_type="payment_voucher", vendor_name=SUPPLIER, buyer_name=OWN,
+                          settles_invoice_number="WB-1"), "our_payment_voucher", number="PV-1")
+            self.add(db, "receipt", "Receipt", date(2026, 5, 16), CUSTOMER, "SI-1", 100, 0,
+                     [(BANK, 100, True), (CUSTOMER, 100, False, "SI-1")],
+                     dict(currency="AED", document_type="receipt", buyer_name=CUSTOMER, vendor_name=OWN,
+                          settles_invoice_number="SI-1"), "our_receipt_voucher", number="RV-1")
+            db.add(Document(id="broken", tenant_id="t", client_id="c", file_name="broken.pdf", status="failed",
+                            extracted_data={}, content_hash="broken"))
+            await db.commit()
+
+    @staticmethod
+    def add(db, pk, kind, day, party, ref, amount, vat, rows, data, side, number=None):
+        db.add(Document(id=pk, tenant_id="t", client_id="c", file_name=pk + ".pdf", status="voucher_created",
+                        confidence_score=.95, declared_side=side, content_hash=pk, document_type=data["document_type"],
+                        extracted_data=dict(data, document_number=number or ref, invoice_number=number or ref,
+                                            document_date=str(day), total_amount=amount, vat_amount=vat)))
+        db.add(Voucher(id="v-" + pk, tenant_id="t", client_id="c", document_id=pk, voucher_type=kind, status="draft",
+                       voucher_date=day, party_name=party, amount=amount, tax_amount=vat, bill_ref=ref, created_by="u",
+                       invoice_subtype="accounting_invoice", narration=pk,
+                       ledger_entries=[dict(ledger_name=r[0], amount=float(r[1]), is_debit=r[2],
+                                            **({"bill_ref": r[3]} if len(r) > 3 else {})) for r in rows]))
+
+    async def work(self, tally, steps=80):
+        """Run the real worker until nothing is due, skipping retry delays."""
+        from app.core import tally_routing
+        from app.core.tally_tunnel import tunnel_manager
+        tally_routing._report_backoff.clear()
+        with patch("app.core.tally_routing._dispatch", tally.dispatch), \
+                patch.object(tunnel_manager, "is_connected", return_value=True), \
+                patch.object(tunnel_manager, "tally_alive", side_effect=lambda *a: not tally.offline):
+            for _ in range(steps):
+                if await base.jobs.work_once():
+                    continue
+                async with self.sessions() as db:
+                    # Nothing is due now. Take the one that has waited longest.
+                    job = (await db.scalars(select(AccountingJob).where(AccountingJob.state == "retry")
+                                            .order_by(AccountingJob.updated_at).limit(1))).first()
+                    if job is None:
+                        return True
+                    job.available_at = datetime.utcnow()
+                    await db.commit()
+        return False
+
+    async def api(self, name, *args, user="u"):
+        from app.api.v1 import month_close as api
+        from app.models.user import User
+        async with self.sessions() as db:
+            return await getattr(api, name)("c", *args, db=db, user=await db.get(User, user))
+
+    async def prepare(self, tally):
+        from app.api.v1.accounting_review import prepare_company
+        from app.models.user import User
+        async with self.sessions() as db:
+            await db.execute(update(Document).where(Document.id == "broken").values(status="archived"))
+            await db.commit()
+            await prepare_company("c", db, await db.get(User, "u"))
+            await db.execute(update(Document).where(Document.id == "broken").values(status="failed"))
+            await db.commit()
+        self.assertTrue(await self.work(tally))
+        return await self.api("month_view", None)
+
+    async def approve(self, view):
+        from app.api.v1.month_close import MonthApproval
+        return await self.api("approve_month", view["month"], MonthApproval(reviewed=True, version=view["version"]))
+
+    async def ready(self):
+        await self.seed()
+        tally = Tally()
+        return tally, await self.prepare(tally)
+
+    async def test_one_approval_posts_the_month_in_order(self):
+        tally, view = await self.ready()
+        self.assertEqual(view["month"], "2026-05")
+        self.assertEqual([i["document_id"] for i in view["clean"]], ["rent", "sale", "receipt", "pay"], view["exceptions"])
+        self.assertEqual([i["document_id"] for i in view["exceptions"]], ["broken"])
+        self.assertEqual(next(i for i in view["clean"] if i["document_id"] == "pay")["after"], ["WB-1"])
+        self.assertTrue(view["summary"]["balanced"])
+        self.assertEqual(view["summary"]["debit"], "6610.00")
+        await self.approve(view)
+        with self.assertRaises(HTTPException) as again:
+            await self.approve(view)
+        self.assertEqual(again.exception.status_code, 409)
+        self.assertTrue(await self.work(tally, 200))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"], view["posted"]), ("completed", 4, 4), view["run"])
+        self.assertEqual(sorted(tally.order[:2]), ["Purchase", "Sales"])
+        self.assertEqual(tally.order[0], "Purchase")
+        self.assertEqual(sorted(tally.order[2:]), ["Payment", "Receipt"])
+        self.assertEqual(len(tally.vouchers), 4)
+        self.assertEqual(view["clean"], [])
+
+    async def test_a_refused_entry_stops_only_what_depends_on_it_and_resumes_once(self):
+        tally, view = await self.ready()
+        tally.refuse.add("WB-1")
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 200))
+        view = await self.api("month_view", "2026-05")
+        states = {i["document_id"]: i["state"] for i in view["run"]["items"]}
+        self.assertEqual((view["run"]["state"], states), ("needs_attention", {"rent": "failed", "pay": "waiting"}))
+        self.assertEqual(view["resumable"], 2)
+        self.assertEqual(tally.order, ["Sales", "Receipt"])
+        tally.refuse.clear()
+        await self.api("resume_month", "2026-05")
+        # The earlier request could still arrive, so nothing is sent until that is impossible.
+        self.assertFalse(await self.work(tally, 40))
+        self.assertNotIn("Purchase", tally.order)
+        with patch("app.api.v1.vouchers.POSTING_STALE_AFTER", timedelta(0)):
+            self.assertTrue(await self.work(tally, 200))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 4), view["run"])
+        self.assertEqual(sorted(tally.order), ["Payment", "Purchase", "Receipt", "Sales"])
+
+    async def test_an_entry_that_did_reach_tally_is_adopted_not_repeated(self):
+        """The answer was lost after Tally saved the entry. Resuming must find it, not send it again."""
+        tally, view = await self.ready()
+        original, lost = tally.dispatch, []
+        async def dispatch(client, xml, connector, key):
+            result = await original(client, xml, connector, key)
+            if not lost and ET.fromstring(xml).find(".//VOUCHER") is not None:
+                lost.append(1)
+                raise ConnectionError("The answer was lost.")
+            return result
+        tally.dispatch = dispatch
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 200))
+        if (await self.api("month_view", "2026-05"))["run"]["state"] != "completed":
+            await self.api("resume_month", "2026-05")
+            self.assertTrue(await self.work(tally, 200))
+        self.assertEqual((await self.api("month_view", "2026-05"))["run"]["state"], "completed")
+        self.assertEqual(tally.order.count("Purchase"), 1)
+
+    async def test_tally_offline_waits_without_losing_the_approval(self):
+        tally, view = await self.ready()
+        await self.approve(view)
+        tally.offline = True
+        self.assertFalse(await self.work(tally, 15))
+        self.assertEqual(tally.vouchers, [])
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual(view["run"]["state"], "running")
+        tally.offline = False
+        self.assertTrue(await self.work(tally, 200))
+        self.assertEqual((await self.api("month_view", "2026-05"))["run"]["state"], "completed")
+        self.assertEqual(len(tally.vouchers), 4)
+
+    async def test_an_entry_changed_after_approval_needs_a_new_one(self):
+        tally, view = await self.ready()
+        await self.approve(view)
+        async with self.sessions() as db:
+            v = await db.get(Voucher, "v-sale")
+            v.ledger_entries = [dict(r, ledger_name="Rent Expense" if r["ledger_name"] == "Service Revenue" else r["ledger_name"])
+                                for r in v.ledger_entries]
+            await db.commit()
+        await self.work(tally, 200)
+        view = await self.api("month_view", "2026-05")
+        self.assertIn(("sale", "changed"), [(i["document_id"], i["state"]) for i in view["run"]["items"]])
+        self.assertNotIn("Sales", tally.order)
+        self.assertEqual([(i["document_id"], i["changed"]) for i in view["clean"]], [("sale", True)])
+
+    async def test_a_withdrawn_entry_is_never_posted_by_the_month(self):
+        from app.api.v1.accounting_review import withdraw_approval
+        from app.models.user import User
+        tally, view = await self.ready()
+        await self.approve(view)
+        tally.offline = True
+        await self.work(tally, 6)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Voucher, "v-rent")).status, "approved")
+            await withdraw_approval("c", "v-rent", db, await db.get(User, "u"))
+        tally.offline = False
+        await self.prepare(tally)
+        await self.work(tally, 200)
+        self.assertNotIn("Purchase", tally.order)
+
+    async def test_a_credit_note_posts_after_its_original_under_the_same_approval(self):
+        await self.seed()
+        text = f"""{OWN}
+Workshop 12, Al Quoz, Dubai, UAE
+TRN {OWN_TRN}
+TAX CREDIT NOTE
+Reference CN-1 | Date 24 May 2026
+Original invoice: SI-1
+Customer / recipient
+{CUSTOMER}
+Office 4, Al Barsha, Dubai, UAE | TRN {CUSTOMER_TRN}
+Total AED 21.00
+"""
+        async with self.sessions() as db:
+            self.add(db, "credit", "Credit Note", date(2026, 5, 24), CUSTOMER, "CN-1", 21, 1,
+                     [(CUSTOMER, 21, False), ("Sales Return", 20, True), ("Output VAT 5%", 1, True)],
+                     dict(currency="AED", source_text_method="pdf_text", vat_rate=5, document_type="credit_note", vendor_name=OWN,
+                          vendor_trn=OWN_TRN, buyer_name=CUSTOMER, buyer_trn=CUSTOMER_TRN, subtotal=20, source_text=text,
+                          reference_invoice_number="SI-1",
+                          line_items=[dict(description="Service labour allowance", quantity=1, unit="Job", unit_price=20, amount=20, vat_rate=5)]),
+                     "our_credit_note")
+            await db.flush()
+            (await db.get(Voucher, "v-credit")).reference_invoice = "SI-1"
+            await db.commit()
+        tally = Tally()
+        view = await self.prepare(tally)
+        self.assertEqual([i["document_id"] for i in view["clean"]][-1], "credit", view["exceptions"])
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 200))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 5), view["run"])
+        self.assertEqual(tally.order[-1], "Credit Note")
+
+    async def test_entries_already_approved_and_stopped_join_the_same_approval(self):
+        """Approved one by one, stopped by an old fault. One month approval finishes them with the rest."""
+        tally, view = await self.ready()
+        async with self.sessions() as db:
+            review = await db.get(AccountingReview, "rent")
+            fingerprint = review.fingerprint
+        from app.api.v1 import accounting_review as review_api
+        from app.models.user import User
+        async with self.sessions() as db:
+            await review_api.approve_batch("c", review_api.BatchApproval(reviewed=True, items=[
+                dict(document_id="rent", fingerprint=fingerprint)]), db, await db.get(User, "u"))
+            await db.execute(update(AccountingJob).where(AccountingJob.action == "post").values(
+                state="needs_attention", result={"message": "Source changed. Review the approval again."}))
+            await db.commit()
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual([i["document_id"] for i in view["stopped"]], ["rent"])
+        self.assertEqual([i["document_id"] for i in view["clean"]], ["sale", "receipt", "pay"])
+        self.assertEqual(view["resumable"], 1)
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 200))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 4), view["run"])
+        self.assertEqual(tally.order.count("Purchase"), 1)
+
+    async def test_two_administrators_approving_together_create_one_run(self):
+        import asyncio
+        tally, view = await self.ready()
+        results = await asyncio.gather(*(self.approve(view) for _ in range(4)), return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, dict) for r in results), 1, results)
+        self.assertTrue(all(isinstance(r, dict) or r.status_code == 409 for r in results), results)
+        self.assertTrue(await self.work(tally, 200))
+        self.assertEqual(len(tally.vouchers), 4)
+
+    async def test_an_overpaid_invoice_is_an_exception(self):
+        await self.seed()
+        async with self.sessions() as db:
+            v = await db.get(Voucher, "v-receipt")
+            v.amount = 500
+            v.ledger_entries = [dict(r, amount=500.0) for r in v.ledger_entries]
+            d = await db.get(Document, "receipt")
+            d.extracted_data = {**d.extracted_data, "total_amount": 500}
+            await db.commit()
+        view = await self.prepare(Tally())
+        self.assertNotIn("receipt", [i["document_id"] for i in view["clean"]])
+        self.assertIn("more than the invoice", next(i["message"] for i in view["exceptions"] if i["document_id"] == "receipt"))
+
+    async def test_stop_and_access(self):
+        tally, view = await self.ready()
+        with self.assertRaises(HTTPException) as denied:
+            from app.api.v1.month_close import MonthApproval
+            await self.api("approve_month", "2026-05", MonthApproval(reviewed=True, version=view["version"]), user="s")
+        self.assertEqual(denied.exception.status_code, 403)
+        await self.approve(view)
+        await self.api("stop_month", "2026-05")
+        await self.work(tally, 60)
+        self.assertEqual(tally.vouchers, [])
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(PostingRun.state)), "stopped")
+        self.assertEqual(len((await self.api("month_view", "2026-05"))["clean"]), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -572,6 +572,15 @@ async def approve_batch(client_id:str,body:BatchApproval,db=Depends(get_db),user
 async def recover_posting(client_id:str,voucher_id:str,db=Depends(get_db),user=Depends(get_current_user)):
     if user.role not in ('ca_admin','super_admin'): raise HTTPException(403,'Only an authorised administrator can request recovery')
     client=await company_for(db,user,client_id)
+    job=await queue_recovery(db,user,client,voucher_id)
+    await db.commit()
+    return {'job_id':job.id,'status':job.state}
+
+async def queue_recovery(db,user,client,voucher_id,*,resend=False):
+    """Resume one saved approval. The caller commits.
+
+    resend lets the worker send again only after it proves the entry is absent from Tally.
+    """
     v=(await db.execute(select(Voucher).where(Voucher.id==voucher_id,Voucher.client_id==client.id,
         Voucher.tenant_id==client.tenant_id).with_for_update())).scalar_one_or_none()
     if (not v or v.status not in ('approved','queued_for_tally','verification_failed','posting_to_tally','synced_to_tally','posted_to_tally')
@@ -579,14 +588,13 @@ async def recover_posting(client_id:str,voucher_id:str,db=Depends(get_db),user=D
         raise HTTPException(409,'This voucher does not need approved-post recovery')
     active=(await db.execute(select(AccountingJob).where(AccountingJob.tenant_id==client.tenant_id,
         AccountingJob.target_id==v.id,AccountingJob.action=='post',AccountingJob.state.in_(['queued','retry','running'])))).scalars().first()
-    if active: return {'job_id':active.id,'status':active.state}
+    if active: return active
     job=await enqueue(db,tenant_id=client.tenant_id,client_id=client.id,actor_id=user.id,action='post',
-                      target_id=v.id,request_key=f'recover:{v.id}:{uuid.uuid4()}')
+                      target_id=v.id,request_key=f"{'resend' if resend else 'recover'}:{v.id}:{uuid.uuid4()}")
     original=(await db.execute(select(AccountingJob).where(AccountingJob.target_id==v.id,
         AccountingJob.tenant_id==client.tenant_id,AccountingJob.approved_fingerprint.is_not(None))
         .order_by(AccountingJob.created_at.desc()).limit(1))).scalar_one_or_none()
     if original: job.approved_fingerprint=original.approved_fingerprint
     await audit_log(db,'voucher',v.id,'background_recovery_requested',client_id=client.id,
                     tenant_id=client.tenant_id,actor=user.email,details={'job_id':job.id})
-    await db.commit()
-    return {'job_id':job.id,'status':'queued'}
+    return job

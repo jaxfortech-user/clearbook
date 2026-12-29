@@ -4,6 +4,7 @@ import {ArrowRight, BookOpen, CircleCheck, History, Inbox, ListChecks, Sparkles,
 import Link from "next/link";
 import {api} from "@/lib/api";
 import type {Comparisons} from "@/components/batch-comparisons";
+import {MonthClose} from "@/components/month-close";
 import styles from "./accounting-autopilot.module.css";
 
 export type View = "auto"|"guided"|"professional";
@@ -75,9 +76,10 @@ type Props={
   client:string; view:View; change:(v:View)=>void; workspace:ReturnType<typeof useDecisions>;
   analysis?:Analysis; busy:boolean; admin:boolean; openSource:(d:Source)=>void;
   masters:()=>void; queue:(state:string)=>void; evidence:()=>void;
+  revision:string; monthShown:boolean; showMonth:(shown:boolean)=>void; monthChanged:()=>void;
 };
 
-export function AccountingAutopilot({client,view,change,workspace,analysis,busy,admin,openSource,masters,queue,evidence}:Props){
+export function AccountingAutopilot({client,view,change,workspace,analysis,busy,admin,openSource,masters,queue,evidence,revision,monthShown,showMonth,monthChanged}:Props){
   const {data,error,reload}=workspace;
   const [history,setHistory]=useState(false),[inbox,setInbox]=useState(false);
   const [current,setCurrent]=useState(""),[search,setSearch]=useState("");
@@ -120,9 +122,11 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
     </header>
     {history&&<Audit client={client}/>}
     {feedback&&<p role="status">{feedback}</p>}
+    {view==="auto"&&<MonthClose client={client} admin={admin} revision={revision} available={showMonth} changed={monthChanged}/>}
     {error?<div role="alert" className={styles.box}>{error} <button onClick={reload}>Retry overview</button></div>:
     !data?<p>Checking the workspace…</p>:<>
-      {view==="auto"&&<>
+      {view==="auto"&&<details className={styles.overview} open={!monthShown||undefined} key={String(monthShown)}>
+        <summary>All checks and document counts</summary>
         <div className={styles.hero}>
           <div><span><Sparkles size={16}/> Jaxfor AI Autopilot</span>
             <h2>{!counts.all?"Start with your documents":preparing?"Preparing your documents":
@@ -161,7 +165,7 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
             {admin&&<button onClick={masters} disabled={locks}>Open company setup</button>}
           </div>
         </div>
-      </>}
+      </details>}
       {view==="guided"&&<div className={styles.box}>
         <div className={styles.bar}><b>{inbox?"Senior review inbox":"Guided decisions"}{task?" · "+(index+1)+" of "+guided.length:""}</b>
           {inbox&&<button onClick={()=>select("guided")} disabled={locks}><X size={15}/> Back to decisions</button>}</div>
