@@ -552,6 +552,9 @@ async def list_periods(
 
     if client_id:
         q = q.where(ClientPeriod.client_id == str(client_id))
+    else:
+        from app.services.company_lifecycle import live
+        q = q.where(live(ClientPeriod.client_id))
 
     q = q.order_by(ClientPeriod.period_start.desc())
     result = await db.execute(q)

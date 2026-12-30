@@ -8,6 +8,7 @@ from app.models.client import Client
 from app.models.document import Document
 from app.models.voucher import Voucher
 from app.models.audit_log import AuditLog
+from app.services.company_lifecycle import live
 
 router = APIRouter()
 
@@ -24,9 +25,9 @@ async def get_dashboard(
         if model is Client:
             q = q.where(Client.parent_client_id.is_(None))
         elif model is Document:
-            q = q.where(Document.source_document_id.is_(None))
+            q = q.where(Document.source_document_id.is_(None), live(Document.client_id, tid))
         elif model is Voucher:
-            q = q.where(Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None))))
+            q = q.where(Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None), Client.is_active.is_(True))))
         if tid and hasattr(model, "tenant_id"):
             q = q.where(model.tenant_id == tid)
         for f in filters:
@@ -41,10 +42,10 @@ async def get_dashboard(
     posted_vouchers  = (await db.execute(_c(Voucher, Voucher.status.in_(["synced_to_tally", "posted_to_tally"])))).scalar() or 0
     rejected_vouchers= (await db.execute(_c(Voucher, Voucher.status == "rejected"))).scalar() or 0
     review_docs      = (await db.execute(_c(Document, Document.status.in_(["needs_review", "failed"])))).scalar() or 0
-    tally_connected  = (await db.execute(_c(Client, Client.tally_company != None))).scalar() or 0
+    tally_connected  = (await db.execute(_c(Client, Client.tally_company != None, Client.is_active.is_(True)))).scalar() or 0
 
     # Recent activity from audit log
-    audit_q = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(8)
+    audit_q = select(AuditLog).where(live(AuditLog.client_id, tid)).order_by(AuditLog.created_at.desc()).limit(8)
     if tid:
         audit_q = audit_q.where(AuditLog.tenant_id == tid)
     recent_logs = (await db.execute(audit_q)).scalars().all()
@@ -91,7 +92,7 @@ async def get_dashboard(
     # Fallback to recent vouchers if audit log is empty
     if not activity:
         v_q = select(Voucher).where(Voucher.client_id.in_(
-            select(Client.id).where(Client.parent_client_id.is_(None)))).order_by(Voucher.updated_at.desc()).limit(6)
+            select(Client.id).where(Client.parent_client_id.is_(None), Client.is_active.is_(True)))).order_by(Voucher.updated_at.desc()).limit(6)
         if tid:
             v_q = v_q.where(Voucher.tenant_id == tid)
         for v in (await db.execute(v_q)).scalars().all():

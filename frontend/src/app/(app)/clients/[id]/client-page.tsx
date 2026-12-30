@@ -7,6 +7,7 @@ import { CompanyTallySetup } from "@/components/company-tally-setup";
 import { TallyWorkspaces } from "@/components/tally-workspaces";
 import tallyStyles from "@/components/tally-workspace.module.css";
 import ManualVoucherModal from "@/components/ManualVoucherModal";
+import { ArchiveCompany, isCaAdmin } from "@/components/company-lifecycle";
 
 import { Suspense } from "react";
 import { useEffect, useState } from "react";
@@ -17,14 +18,14 @@ import { Button } from "@/components/ui/button";
 import {
   ArrowLeft, Building2, FileText, Receipt,
   Phone, Mail, MapPin, Calendar, AlertCircle, Loader2,
-  Plug, CheckCircle, Wifi, WifiOff, ClipboardList, Plus, ChevronDown, ChevronRight, Trash2
+  Plug, CheckCircle, Wifi, WifiOff, ClipboardList, Plus, ChevronDown, ChevronRight, Archive
 } from "lucide-react";
 import {
   getClientById, getClientDocuments, getClientVouchers,
   approveVoucher, updateTallyMapping, testTallyConnection,
   getPeriods, createPeriod, markPeriodAsVat, tickChecklistItem, getVatReturn, updateVatReturn,
   getLedgers, createLedger, updateLedger, deleteLedger, getOutstanding, settleVoucher,
-  deleteClient, postOpeningBalances,
+  postOpeningBalances,
   type Client, type Document, type Voucher, type Period, type PeriodChecklistItem, type VATReturn, type Ledger, type OutstandingVoucher,
   type OpeningLinePayload
 } from "@/lib/api";
@@ -122,8 +123,7 @@ function ClientDetailInner() {
   const [tallyError, setTallyError] = useState("");
 
 
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
   const [openingBooksBegin, setOpeningBooksBegin] = useState("");
   const [openingRows, setOpeningRows] = useState<OpeningRow[]>([
     { ledger: "", group: "Bank Accounts", type: "debit", amount: "" },
@@ -165,18 +165,6 @@ function ClientDetailInner() {
       .finally(() => { if (active) setPeriodsLoading(false); });
     return () => { active = false; };
   }, [id, tab, searchParams]);
-
-  async function handleDeleteClient() {
-    setDeleting(true);
-    try {
-      await deleteClient(id);
-      router.push("/clients");
-    } catch (e: unknown) {
-      alert(e instanceof Error ? e.message : "Failed to delete company");
-      setDeleting(false);
-      setShowDeleteConfirm(false);
-    }
-  }
 
   async function handleSaveTally() {
     if (!tallyCompany.trim()) { setTallyError("Company name is required."); return; }
@@ -406,14 +394,14 @@ function ClientDetailInner() {
           >
             <ArrowLeft size={14} /> Back to Clients
           </button>
-          {client && (
+          {client && client.status !== "inactive" && isCaAdmin() && (
             <button
-              onClick={() => setShowDeleteConfirm(true)}
+              onClick={() => setShowArchive(true)}
               style={{ display: "flex", alignItems: "center", gap: "6px", height: "30px", padding: "0 12px", background: "none", border: "1px solid #e3e8f2", borderRadius: "7px", fontSize: "12px", color: "#5a6b89", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
               onMouseEnter={e => { e.currentTarget.style.background = "#fef2f2"; e.currentTarget.style.borderColor = "#fca5a5"; e.currentTarget.style.color = "#dc2626"; }}
               onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = "#e3e8f2"; e.currentTarget.style.color = "#5a6b89"; }}
             >
-              <Trash2 size={12} /> Delete Company
+              <Archive size={12} /> Archive Company
             </button>
           )}
         </div>
@@ -937,44 +925,7 @@ function ClientDetailInner() {
 
       </div>
 
-      {/* ── DELETE CONFIRM DIALOG ── */}
-      {showDeleteConfirm && client && (
-        <div
-          onClick={() => { if (!deleting) setShowDeleteConfirm(false); }}
-          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.35)", backdropFilter: "blur(4px)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            style={{ background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 60px rgba(0,0,0,0.15)", width: "100%", maxWidth: "420px", padding: "24px" }}
-          >
-            <div style={{ display: "flex", alignItems: "flex-start", gap: "14px", marginBottom: "20px" }}>
-              <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "#fef2f2", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                <Trash2 size={16} color="#dc2626" />
-              </div>
-              <div>
-                <h3 style={{ fontSize: "14px", fontWeight: 650, color: "#192952", marginBottom: "4px" }}>Delete Company</h3>
-                <p style={{ fontSize: "13px", color: "#525252", lineHeight: 1.5 }}>
-                  This will permanently delete <strong>{client.name}</strong> and all its documents and vouchers. This cannot be undone.
-                </p>
-              </div>
-            </div>
-            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-              <button
-                onClick={() => setShowDeleteConfirm(false)}
-                disabled={deleting}
-                style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e3e8f2", borderRadius: "7px", fontSize: "13px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-              >Cancel</button>
-              <button
-                onClick={handleDeleteClient}
-                disabled={deleting}
-                style={{ height: "32px", padding: "0 14px", background: deleting ? "#f5f5f5" : "#dc2626", color: deleting ? "#5a6b89" : "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: deleting ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-              >
-                {deleting ? <><Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> Deleting…</> : "Delete Company"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {showArchive && client && <ArchiveCompany client={client} onClose={() => setShowArchive(false)} onArchived={() => router.push("/clients")} />}
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>

@@ -85,7 +85,7 @@ async def home(offset:int=Query(0,ge=0),user=actor,db=session):
     companies=(await db.execute(select(Client.id,Client.name,func.count(Document.id)).outerjoin(
         Document,(Document.client_id==Client.id)&(Document.tenant_id==tid)&
         (Document.status!="archived")&Document.content_hash.isnot(None))
-        .where(Client.tenant_id==tid).group_by(Client.id,Client.name).order_by(Client.name,Client.id))).all()
+        .where(Client.tenant_id==tid,Client.is_active.is_(True)).group_by(Client.id,Client.name).order_by(Client.name,Client.id))).all()
     users=(await db.execute(select(User.id,User.full_name,User.email,User.role).where(
         User.tenant_id==tid,User.is_active.is_(True),User.role.in_(("ca_staff","ca_admin"))))).all()
     return dict(me=user.id,admin=user.role=="ca_admin",companies=[

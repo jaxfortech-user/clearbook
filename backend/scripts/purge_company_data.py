@@ -49,7 +49,7 @@ def _s3_client():
 
 async def _s3_objects(tenant_id: str, client_ids: set[str], document_keys: set[str]) -> set[tuple[str, str | None]]:
     client = _s3_client()
-    prefixes = {f"documents/{tenant_id}/"}
+    prefixes = {f"documents/{tenant_id}/", f"documents/test/{tenant_id}/"}
     prefixes.update(f"documents/{client_id}/" for client_id in client_ids)
     found: set[tuple[str, str | None]] = set()
     for prefix in sorted(prefixes):

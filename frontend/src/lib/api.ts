@@ -87,9 +87,11 @@ export interface Client {
   vatPeriod?: string;
   registrationDate?: string;
   contactPerson?: string;
+  is_test?: boolean;
 }
 
 export interface CreateClientPayload {
+  is_test?: boolean;
   name: string;
   trn: string;
   type: string;
@@ -120,10 +122,6 @@ export function createClient(payload: CreateClientPayload) {
 
 export function updateClient(id: string, payload: Partial<CreateClientPayload>) {
   return api.put<Client>(`/api/v1/clients/${id}`, payload);
-}
-
-export function deleteClient(id: string) {
-  return api.delete<{ ok: boolean }>(`/api/v1/clients/${id}`);
 }
 
 export function updateTallyMapping(id: string, payload: TallyMappingPayload) {
