@@ -1599,8 +1599,20 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
       </COLLECTION></TDLMESSAGE></TDL>
   </DESC></BODY>
 </ENVELOPE>"""
-        response = await route_tally_xml(client_obj, xml)
-        root = xml_root(response)
+        # An entry that was just sent is on its own date. Read that day first, and the whole window only when it is not there.
+        root = None
+        if tally_master_id and not validation_only:
+            day = voucher_date.strftime("%Y%m%d")
+            narrow = xml.replace(f"<SVFROMDATE>{window_from:%Y%m%d}<", f"<SVFROMDATE>{day}<").replace(
+                f"<SVTODATE>{window_to:%Y%m%d}<", f"<SVTODATE>{day}<").replace("      </COLLECTION></TDLMESSAGE>",
+                '      <FILTER>CBReadbackDay</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBReadbackDay">'
+                '$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE>')
+            found = xml_root(await route_tally_xml(client_obj, narrow))
+            if any(voucher_id in (n.get("REMOTEID"), n.findtext("REMOTEID"), n.findtext("GUID"))
+                   or (n.findtext("MASTERID") or "").strip() == str(tally_master_id) for n in found.iter("VOUCHER")):
+                root = found
+        if root is None:
+            root = xml_root(await route_tally_xml(client_obj, xml))
         if len([n for n in root.iter() if n.tag.rsplit("}",1)[-1].upper() == "COLLECTION"]) != 1:
             return {"verified": False, "reason": "No collection to verify the remote ID"}
         candidates = [node for collection in root.iter() if collection.tag.rsplit("}", 1)[-1].upper() == "COLLECTION"

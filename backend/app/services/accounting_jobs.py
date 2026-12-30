@@ -122,7 +122,7 @@ async def finish(job,state,result,delay=0):
         if owned.action == "prepare" and owned.client_id and state in ("done", "needs_attention"):
             pending = (await db.execute(select(AccountingJob.id).where(
                 AccountingJob.tenant_id == owned.tenant_id, AccountingJob.client_id == owned.client_id,
-                AccountingJob.id != owned.id, AccountingJob.action in ("prepare", "batch_analysis"),
+                AccountingJob.id != owned.id, AccountingJob.action.in_(("prepare", "batch_analysis")),
                 AccountingJob.state == "queued").limit(1))).first()
             if not pending:
                 await enqueue(db, tenant_id=owned.tenant_id, client_id=owned.client_id,
@@ -369,12 +369,31 @@ async def execute_job(job):
             return {'state':'needs_attention','message':message,'diagnostic':error[:2000]}
         raise HTTPException(422,'Unknown accounting work action')
 
+async def post_reusing_answers(job):
+    """Entries of one approved month share what Tally already answered. Anything but success starts afresh."""
+    from types import SimpleNamespace
+    from app.core.tally_reuse import forget, posting
+    from app.models.posting_run import PostingRun
+    async with AsyncSessionLocal() as db:
+        run=(await db.execute(select(PostingRun.id).where(PostingRun.tenant_id==job.tenant_id,PostingRun.client_id==job.client_id,
+            PostingRun.state=='running').limit(1))).scalars().first()
+    done=False
+    try:
+        with posting(run or job.id): result=await execute_job(job)
+        done=result.get('state')=='done'
+        return result
+    finally:
+        if not done: forget(SimpleNamespace(id=job.client_id,tally_company=None),masters=True)
+
 async def run_owned_job(job):
     lock_key=int.from_bytes(hashlib.sha256((f'discover:{job.tenant_id}:{job.client_id or job.target_id}' if job.action=='master_discovery' else f'{job.tenant_id}:{job.client_id or job.target_id}').encode()).digest()[:8],'big',signed=True)
     async with engine.connect() as connection:
         locked=await connection.scalar(text('SELECT pg_try_advisory_lock(:key)'),{'key':lock_key})
         if not locked: return {'state':'retry','contention':True,'message':'Company work is already running'}
-        try: return await execute_job(job)
+        try:
+            if job.action == 'post':
+                return await post_reusing_answers(job)
+            return await execute_job(job)
         finally:
             try: await asyncio.shield(connection.execute(text('SELECT pg_advisory_unlock(:key)'),{'key':lock_key}))
             except BaseException:
