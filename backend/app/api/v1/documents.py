@@ -713,6 +713,9 @@ SETTLEMENT_SIDES = ("our_receipt_voucher", "our_payment_voucher", "cash_payment_
 
 def settlement_party(doc, client_row):
     """The external party of our receipt or payment, with the address printed beside it."""
+    from app.services.bookkeeping_policy import capital_receipt
+    if doc.declared_side == "our_receipt_voucher" and (capital := capital_receipt(doc.extracted_data)):
+        return capital, None  # The owner has no party ledger. Tally needs an account that exists.
     field = "buyer_name" if doc.declared_side == "our_receipt_voucher" else "vendor_name"
     name = _apply_declared_side(doc, client_row)[field]
     raw = doc.extracted_data or {}

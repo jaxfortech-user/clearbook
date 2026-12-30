@@ -26,6 +26,30 @@ def printed_settlements(data):
     return list(result.values())
 
 
+CAPITAL_HEADING = re.compile(r"(?:(?:owner|partner|shareholder)(?:['\u2019]?s)?\s+)?capital\s+(?:contribution|introduction|introduced|injection)"
+                             r"(?:\s+(?:receipt|voucher|advice|note))?", re.I)
+
+
+def capital_receipt(data):
+    """The capital account for money the owner puts in, or None. The document must say so in its heading."""
+    data = data or {}
+    if (str(data.get("document_type") or "") != "receipt" or data.get("settles_invoice_number")
+            or data.get("settlement_allocations") or data.get("_reviewed_allocations")):
+        return None
+    lines = [" ".join(line.split()) for line in str(data.get("source_text") or "").splitlines() if line.strip()]
+    if sum(bool(CAPITAL_HEADING.fullmatch(line)) for line in lines) != 1:
+        return None
+    named = {lines[i+1] for i, line in enumerate(lines[:-1])
+             if re.fullmatch(r"(?:offset|credit|contra)\s+(?:ledger|account)\s*:?", line, re.I)}
+    named |= {found[1].strip() for line in lines
+              if (found := re.fullmatch(r"(?:offset|credit|contra)\s+(?:ledger|account)\s*:\s*(.+)", line, re.I))}
+    if not named:
+        return "Owner Capital"
+    # A printed account that is not a capital account contradicts the heading, so a person decides.
+    account = next(iter(named))
+    return account if len(named) == 1 and re.search(r"\bcapital\b", account, re.I) and len(account) <= 100 else None
+
+
 def settlement_reference(data):
     result = copy.deepcopy(data)
     if result.get('document_type') not in {'receipt', 'payment_voucher'}:

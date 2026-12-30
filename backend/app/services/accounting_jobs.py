@@ -146,7 +146,9 @@ async def recover_pending_source(db, doc, user):
         return
     original = doc.extracted_data
     result = recover_source(original, company.trn)
-    if result == original or (doc.declared_side and result.get("petty_cash_verified")
+    # Kept even when the document next stops at a company question, so a settled tax warning does not return.
+    repaired = recheck_tax_evidence(original, company.trn, result)
+    if repaired == original or (doc.declared_side and result.get("petty_cash_verified")
                               and doc.declared_side not in ("our_payment_voucher", "cash_payment_voucher")):
         return
     prior_side = doc.declared_side
@@ -160,13 +162,13 @@ async def recover_pending_source(db, doc, user):
             AccountingReview.document_id == doc.id, or_(AccountingReview.reviewed_by.is_not(None),
             AccountingReview.source_reviewed_by.is_not(None), AccountingReview.confirmed_source_hash.is_not(None))))).first():
         return
-    doc.extracted_data = recheck_tax_evidence(original, company.trn, result)
+    doc.extracted_data = repaired
     doc.document_type = result.get("document_type") or doc.document_type
     if result.get("statement_review") or result.get("settlement_reference_review"):
         doc.status = "needs_review"
     doc.updated_at = datetime.utcnow()
     await log(db, "document", doc.id, "source_recovered", client_id=client_id, tenant_id=doc.tenant_id,
-              actor=user.email, details={"fields": sorted(k for k in result if original.get(k) != result[k])})
+              actor=user.email, details={"fields": sorted(k for k in repaired if original.get(k) != repaired[k])})
     await db.commit()
 
 

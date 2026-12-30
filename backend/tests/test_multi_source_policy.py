@@ -185,7 +185,7 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_conflicting_tax_sources_and_truncated_sets_remain_blocked(self):
         for kind,changes,reason in [
-            ("payment_voucher",{},"tax_scope_conflict"),
+            ("payment_voucher",{"vat_rate":13},"tax_scope_conflict"),
             ("unknown",{},"tax_scope_conflict"),
             ("purchase_invoice",{},"direction_conflict"),
             ("sales_invoice",{"buyer_trn":COMPANY},"identity_conflict"),
@@ -201,6 +201,18 @@ class MultiSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result["candidates"])
         sample = summarize([doc("one"),doc("two")],COMPANY,truncated=True)
         self.assertFalse(project(self.client,None,sample)["candidates"])
+
+    def test_a_supporting_record_that_prints_the_invoice_rate_agrees(self):
+        from types import SimpleNamespace
+        fee = lambda rate: SimpleNamespace(id="fee", file_name="fee.pdf", document_type="bank_charges_voucher", content_hash="fee",
+            extracted_data=dict(source_text_method="pdf_text", vat_amount=2.5, vat_rate=rate,
+                                source_text=f"Monthly account fee\nNet amount AED\nVAT {rate}% AED\nTotal AED\n50.00\n2.50\n52.50"))
+        rate = float(next(iter(summarize([doc("one"),doc("two")],COMPANY)["rates"])))
+        good = summarize([doc("one"),doc("two"),fee(int(rate))],COMPANY)
+        self.assertNotIn("tax_scope_conflict",good["issues"])
+        self.assertEqual(project(self.client,None,good)["candidates"]["vat_rate"],rate)
+        for docs in ([doc("one"),doc("two"),fee(int(rate)+1)], [fee(int(rate))]):
+            self.assertEqual(summarize(docs,COMPANY)["issues"]["tax_scope_conflict"],1)
 
     def test_cached_registration_expires_and_cannot_supply_rate(self):
         from app.services.autonomous_policy import tax_identity_key, suggestions

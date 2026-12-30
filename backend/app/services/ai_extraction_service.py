@@ -737,10 +737,14 @@ def _suggest_voucher_entries(extracted_data: dict, own_company: str | None = Non
         # Money received FROM a customer INTO our bank account
         # Dr Bank Account (asset increases), Cr Customer (reduces receivable)
         customer = extracted_data.get("buyer_name") or "Customer"
+        from app.services.bookkeeping_policy import capital_receipt
+        capital = None if settles else capital_receipt(extracted_data)
         narration = _build_narration({**extracted_data, "buyer_name": customer,
                                      "settles_invoice_number": settles})
         entries = [
             {"ledger_name": bank_account, "is_debit": True, "amount": round(total, 2), "notes": "Cash/bank received"},
+            # The owner's own money is capital. It never belongs to a customer account.
+            {"ledger_name": capital, "is_debit": False, "amount": round(total, 2), "notes": "Owner capital received"} if capital else
             {"ledger_name": customer, "is_debit": False, "amount": round(total, 2), "notes": "Customer receipt", "bill_ref": settles},
         ]
         return {

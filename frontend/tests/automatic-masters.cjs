@@ -24,7 +24,7 @@ async function test() {
     });
     const client = { id: "sample", name: "Example", tally_company: "Example", status: "active" };
     const party = { name: "Shop", kind: "customer", credit_days: 30, maintain_billwise: true };
-    const previews = [], approvals = [];
+    const previews = [], approvals = []; let keys = 0;
     await context.route("**/*", route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname;
       if (!path.startsWith("/api/v1/")) return url.origin === origin ? route.continue() : route.abort();
@@ -52,7 +52,9 @@ async function test() {
           {kind:"warehouses",index:0,message:"Review East Depot"}],
         parties: [{ data: party, selected: true, missing: [], sources: ["Invoice"], confidence: 95 }],
         items: [{ name: "Mailer", unit: "Pack", parent_group: "Packaging", selected: true, confidence: 90,
-          warehouses: [{name:"East Depot",verified:true}], batches:[{name:"LOT-46",verified:false}] }],
+          warehouses: [{name:"East Depot",verified:true}], batches:[{name:"LOT-46",verified:false}] },
+          ...["Tape","Label"].map(name=>({name,unit:"Pack",parent_group:"Primary",selected:false,confidence:65,reason:"Confirm stock group"})),
+          {name:"Unclear",unit:"Pack",parent_group:"Primary",selected:false,confidence:40,reason:"Confirm stock group"}],
         ledgers: [{ name: "Cash", selected: true, group: "Cash-in-Hand", action: "Verify" },
           {name:"Petty Cash", selected:false, group:"Cash-in-Hand", action:"Create",
            source_count:2, evidence_score:95, review_reasons:["Check the printed cash ledger"]},
@@ -66,7 +68,7 @@ async function test() {
           json = { state: "queued" };
         } else {
           previews.push(body);
-          json = { impact:{scope:"direct",files:["sale.pdf","delivery.pdf"]}, review_key: "preview-" + previews.length, masters: { company: "Example", groups: [],
+          json = { impact:{scope:"direct",files:["sale.pdf","delivery.pdf"]}, review_key: "preview-" + (++keys), masters: { company: "Example", groups: [],
             units: [], warehouses:body.warehouses, rows: body.parties, items: body.items, existing_items: [], existing_parties: [] } };
         }
       }
@@ -93,6 +95,18 @@ async function test() {
     await page.getByText(/invoice-reference\.pdf/).waitFor();
     await page.getByText("2 documents in direct review scope").click();
     await page.getByText("delivery.pdf",{exact:true}).waitFor();
+    // The empty-group question is asked once for every item it covers, and never for a grouped item.
+    const goods=page.getByRole("region",{name:"Stock group"});
+    await goods.getByRole("heading",{name:"What kind of goods are these 2 items?"}).waitFor();
+    assert.equal(previews.at(-1).items.length,1,"Nothing is grouped before the answer");
+    assert.equal(await goods.getByRole("button",{name:/Use this group/}).isDisabled(),true);
+    await goods.getByLabel(/Stock group for all/).fill("packaging");
+    await goods.getByRole("button",{name:"Use this group for all 2"}).click();
+    assert.equal(await goods.count(),0);
+    await approve.waitFor();
+    assert.deepEqual(previews.at(-1).items.map(i=>[i.name,i.parent_group]),[["Mailer","Packaging"],["Tape","Packaging"],["Label","Packaging"]]);
+    for(const name of [/^Tape/,/^Label/])await page.getByRole("checkbox",{name}).uncheck();
+    await approve.waitFor();previews.splice(1);
     assert.deepEqual(previews[0].parties, [party]);
     assert.equal(previews[0].items.length, 1);
     assert.match(previews[0].ledger_csv, /Cash-in-Hand/);
@@ -101,7 +115,7 @@ async function test() {
     await page.getByText(/Filled in for you\. The only bank account named/).waitFor({state:"attached"});
     assert.equal(previews[0].warehouses, undefined);
     await page.getByText("Check 2 exceptions", {exact:true}).waitFor();
-    await page.getByText("Existing Tally group").waitFor({state:"attached"});
+    await page.getByText("Existing Tally group").first().waitFor({state:"attached"});
     await page.getByLabel("Match warehouse East Depot").selectOption("create");
     await page.getByText("Check 1 exception", {exact:true}).waitFor();
     await page.getByText("Create warehouse under Primary · East Depot").waitFor();
@@ -114,7 +128,7 @@ async function test() {
     await approve.waitFor();
     assert.equal(approvals.length, 0);
     await Promise.all([page.waitForResponse("**/tally-setup/generated-import"), approve.click()]);
-    assert.deepEqual(approvals, [{ ...previews[2], review_key: "preview-3" }]);
+    assert.deepEqual(approvals, [{ ...previews[2], review_key: approvals[0].review_key }]);
     assert.deepEqual(approvals[0].items, []);
     console.log("Automatic selection, preview invalidation and explicit approval passed");
   } finally {

@@ -621,6 +621,57 @@ async def _refresh_service_income_draft(db, doc, v, client, user):
     return replacement
 
 
+async def _refresh_capital_draft(db, doc, v, client, user):
+    """Rebuild an untouched machine draft that credited the owner's capital to a party account."""
+    from app.services.bookkeeping_policy import capital_receipt
+    from app.api.v1.documents import prepare_document_voucher
+    from app.services.audit_service import log
+    from app.services.source_decisions import equivalent_account
+
+    def stale(voucher, target):
+        credits = [e for e in voucher.ledger_entries or [] if isinstance(e, dict) and not e.get('is_debit')]
+        return (voucher.voucher_type == 'Receipt' and voucher.status == 'draft'
+                and not any(equivalent_account(e.get('ledger_name')) == equivalent_account(target) for e in credits))
+
+    if v.voucher_type != 'Receipt' or doc.declared_side != 'our_receipt_voucher':
+        return None
+    target = capital_receipt(doc.extracted_data)
+    if not target or not stale(v, target):
+        return None
+    scope = dict(tenant_id=client.tenant_id, client_id=client.id)
+    doc = (await db.execute(select(Document).filter_by(id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    v = (await db.execute(select(Voucher).filter_by(id=v.id, document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    if (doc.status != 'voucher_created' or doc.corrections or doc.accounting_review or capital_receipt(doc.extracted_data) != target
+            or not stale(v, target) or v.approved_entries or v.approved_at or v.approved_by or v.tally_linked_posting
+            or v.tally_sync_at or v.tally_voucher_id or v.tally_verified_at or v.tally_verification
+            or v.tally_post_started_at or v.tally_post_attempt_id):
+        return None
+    review = (await db.execute(select(AccountingReview).filter_by(document_id=doc.id, **scope)
+        .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if review and (review.reviewed_at or review.reviewed_by or review.reviewed_fingerprint):
+        return None
+    history = (await db.execute(select(AuditLog.action).filter_by(
+        entity_type='voucher', entity_id=v.id, client_id=client.id).where(
+        (AuditLog.tenant_id == client.tenant_id) | AuditLog.tenant_id.is_(None)))).scalars().all()
+    if history != ['created_from_document']:
+        return None
+    async with db.begin_nested():
+        v.status = 'rejected'
+        v.rejection_reason = 'Superseded by owner capital classification'
+        await db.flush()
+        result = await prepare_document_voucher(doc.id, db, user)
+        replacement = (await db.execute(select(Voucher).filter_by(
+            id=result['voucher_id'], document_id=doc.id, **scope))).scalar_one()
+        if (stale(replacement, target) or replacement.voucher_type != 'Receipt' or replacement.amount != v.amount
+                or replacement.voucher_date != v.voucher_date or replacement.bill_ref != v.bill_ref):
+            raise HTTPException(422, 'Review the owner capital account before replacing this draft.')
+        await log(db, 'voucher', v.id, 'draft_capital_separated', **scope,
+                  details={'replacement_id': replacement.id, 'ledger': target})
+    return replacement
+
+
 async def _refresh_missing_stock_draft(db, doc, v, client, user):
     """Recover legacy machine drafts whose goods were suppressed by a service line.
 
@@ -803,6 +854,7 @@ async def prepare_document(db,doc,user,*,decision=None):
             return await set_review(db,doc,'ready_for_review',voucher=replacement,client=client)
         # The rebuilt draft still needs its goods notes and stock checks below.
         v = await _refresh_service_income_draft(db, doc, v, client, user) or v
+        v = await _refresh_capital_draft(db, doc, v, client, user) or v
         replacement = await _refresh_missing_stock_draft(db, doc, v, client, user)
         if replacement:
             return await _prepare_review(db, doc, replacement, client, user)
