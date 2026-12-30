@@ -527,6 +527,8 @@ async def upload_bank_statement(
     client = result.scalar_one_or_none()
     if not client:
         raise HTTPException(404, "Client not found")
+    if getattr(client, "is_active", True) is False:
+        raise HTTPException(409, "This company is archived. Restore it before uploading.")
 
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".csv", ".xlsx", ".xls", ".pdf"}:
@@ -665,7 +667,8 @@ async def upload_bank_statement(
             raise HTTPException(409, f"This statement overlaps reconciliation {previous.id}. Review the existing upload before importing a replacement")
 
     if source_document is None:
-        s3_key = f"documents/{current_user.tenant_id}/{client_id}/{source_document_id}{ext}"
+        from app.services.company_lifecycle import file_key
+        s3_key = file_key(current_user.tenant_id, client, f"{source_document_id}{ext}")
         content_types = {".pdf": "application/pdf", ".csv": "text/csv",
             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ".xls": "application/vnd.ms-excel"}

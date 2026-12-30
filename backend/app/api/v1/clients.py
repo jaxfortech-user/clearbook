@@ -7,11 +7,14 @@ from datetime import datetime, date
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, tenant_filter
+from pydantic import BaseModel
 from app.models.client import Client
+from app.models.company_erasure import CompanyErasure
 from app.models.user import User
 from app.schemas.client import ClientCreate, ClientUpdate
 
 from app.core.tally_access import tally_access
+from app.services import company_lifecycle as lifecycle
 
 router = APIRouter(dependencies=[Depends(tally_access)], prefix="/clients", tags=["Clients"])
 
@@ -41,6 +44,7 @@ def _client_to_dict(c: Client) -> dict:
         "opening_balances_posted_at": c.opening_balances_posted_at.isoformat() if c.opening_balances_posted_at else None,
         "period_locked_until": c.period_locked_until.isoformat() if getattr(c, "period_locked_until", None) else None,
         "is_active": c.is_active,
+        "is_test": bool(c.is_test),
         "status": "active" if c.is_active else "inactive",
         "docs": 0,
         "lastActivity": c.updated_at.strftime("%d %b %Y") if c.updated_at else "—",
@@ -63,6 +67,8 @@ async def create_client(
     tid = tenant_filter(user) or "system"
     from app.services.subscriptions import check_capacity
     await check_capacity(db, tid, Client)
+    if await lifecycle.trn_in_use(db, tid, data.get("trn")):
+        raise HTTPException(409, "A company with this TRN is already in your client list.")
     client = Client(id=str(uuid.uuid4()), tenant_id=tid, **{k: v for k, v in data.items() if v is not None})
     db.add(client)
     await db.flush()
@@ -83,6 +89,56 @@ async def list_clients(
         q = q.where(Client.tenant_id == tid)
     result = await db.execute(q.offset(skip).limit(limit))
     return [_client_to_dict(c) for c in result.scalars().all()]
+
+
+@router.get("/archived")
+async def archived_clients(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Archived companies and past erasures, for the people who may restore or erase them."""
+    if user.role != "ca_admin":
+        raise HTTPException(403, "Only a CA admin can see archived companies.")
+    rows = (await db.execute(select(Client).where(Client.tenant_id == user.tenant_id, Client.is_active.is_(False),
+        Client.parent_client_id.is_(None)).order_by(Client.updated_at.desc()))).scalars().all()
+    erased = (await db.execute(select(CompanyErasure).where(CompanyErasure.tenant_id == user.tenant_id)
+        .order_by(CompanyErasure.created_at.desc()).limit(20))).scalars().all()
+    return dict(companies=[await lifecycle.preview(db, row) for row in rows], erased=[lifecycle.erasure_view(r) for r in erased])
+
+
+@router.post("/erasures/{erasure_id}/files")
+async def retry_erased_files(erasure_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    record = (await db.execute(select(CompanyErasure).where(CompanyErasure.id == erasure_id,
+        CompanyErasure.tenant_id == user.tenant_id).with_for_update())).scalar_one_or_none()
+    if user.role != "ca_admin" or not record:
+        raise HTTPException(404, "Erasure not found")
+    return lifecycle.erasure_view(await lifecycle.remove_files(db, record))
+
+
+class TypedName(BaseModel):
+    name: str
+
+
+@router.post("/{client_id}/archive")
+async def archive_client(client_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    client = await lifecycle.archive(db, client_id, user)
+    return {"message": f"{client.name} is archived. Nothing was deleted.", "id": client.id}
+
+
+@router.post("/{client_id}/restore")
+async def restore_client(client_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    client = await lifecycle.restore(db, client_id, user)
+    return {"message": f"{client.name} is back in your client list.", "client": _client_to_dict(client)}
+
+
+@router.post("/{client_id}/mark-test")
+async def mark_test_client(client_id: str, body: TypedName, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(get_current_user)):
+    client = await lifecycle.mark_test(db, client_id, body.name, user)
+    return {"message": f"{client.name} is marked as a test company.", "id": client.id}
+
+
+@router.post("/{client_id}/erase")
+async def erase_client(client_id: str, body: TypedName, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(get_current_user)):
+    return lifecycle.erasure_view(await lifecycle.erase(db, client_id, body.name, user))
 
 
 @router.get("/{client_id}")
@@ -117,7 +173,9 @@ async def update_client(
     if tid and client.tenant_id != tid:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    update_data = payload.model_dump(exclude_unset=True, exclude={"type"})
+    update_data = payload.model_dump(exclude_unset=True, exclude={"type", "is_test"})
+    if update_data.pop("is_active", None) not in (None, client.is_active):
+        raise HTTPException(409, "Use Archive or Restore for this company.")
     if client.parent_client_id:
         raise HTTPException(409, "Edit company details on the shared company.")
     if ("trn" in update_data or "name" in update_data) and (await db.execute(
@@ -127,9 +185,8 @@ async def update_client(
         update_data["entity_type"] = payload.type
     update_data.pop("type", None)
 
-    if update_data.get("is_active") and not client.is_active:
-        from app.services.subscriptions import check_capacity
-        await check_capacity(db, client.tenant_id, Client)
+    if client.is_active and await lifecycle.trn_in_use(db, client.tenant_id, update_data.get("trn"), client.id):
+        raise HTTPException(409, "A company with this TRN is already in your client list.")
     for key, value in update_data.items():
         setattr(client, key, value)
     client.updated_at = datetime.utcnow()
@@ -162,24 +219,9 @@ async def delete_client(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    result = await db.execute(select(Client).where(Client.id == client_id))
-    client = result.scalar_one_or_none()
-    if not client:
-        raise HTTPException(status_code=404, detail="Client not found")
-    tid = tenant_filter(user)
-    if tid and client.tenant_id != tid:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not client.is_active:
-        return {"message": "Client is already archived", "id": client_id, "retained": True}
-    client.is_active = False
-    client.updated_at = datetime.utcnow()
-    from app.services.audit_service import log as audit_log
-    await audit_log(db, "client", client.id, "client_archived", client_id=client.id,
-                    actor=user.email, tenant_id=client.tenant_id,
-                    details={"name": client.name, "records_retained": True})
-    await db.commit()
-    return {"message": "Client archived; accounting records and evidence retained", "id": client_id, "retained": True}
+    """Older screens call this. It archives, and never erases."""
+    client = await lifecycle.archive(db, client_id, user)
+    return {"message": "Client archived; accounting records and evidence retained", "id": client.id, "retained": True}
 
 
 @router.post("/{client_id}/period-lock")

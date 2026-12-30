@@ -131,7 +131,7 @@ async def pending_approval(
     user: User = Depends(get_current_user),
 ):
     q = select(Voucher).filter(Voucher.status == "pending_approval",
-        Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None)))).order_by(Voucher.created_at.desc())
+        Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None), Client.is_active.is_(True)))).order_by(Voucher.created_at.desc())
     tid = tenant_filter(user)
     if tid:
         q = q.filter(Voucher.tenant_id == tid)
@@ -154,7 +154,7 @@ async def list_vouchers(
     if client_id:
         q = q.filter(Voucher.client_id == client_id)
     else:
-        q = q.filter(Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None))))
+        q = q.filter(Voucher.client_id.in_(select(Client.id).where(Client.parent_client_id.is_(None), Client.is_active.is_(True))))
     if status:
         q = q.filter(Voucher.status == status)
     if not include_voided:

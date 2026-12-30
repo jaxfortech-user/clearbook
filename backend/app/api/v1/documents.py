@@ -307,6 +307,8 @@ async def upload_document(
             raise HTTPException(404, "Client not found")
         if client.parent_client_id:
             raise HTTPException(409, "Upload documents to the shared company, then open this Tally workspace to refresh them.")
+        if not client.is_active:
+            raise HTTPException(409, "This company is archived. Restore it before uploading.")
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"File type not allowed. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
@@ -329,7 +331,8 @@ async def upload_document(
     file_type = ext.lstrip(".")
 
     doc_id = str(uuid.uuid4())
-    s3_key = f"documents/{tid}/{client_id or 'unassigned'}/{doc_id}{ext}"
+    from app.services.company_lifecycle import file_key
+    s3_key = file_key(tid, client if client_id else None, f"{doc_id}{ext}")
 
     content_type_map = {
         "pdf": "application/pdf", "jpg": "image/jpeg", "jpeg": "image/jpeg",
@@ -403,7 +406,8 @@ async def list_documents(
     if client_id:
         q = q.filter(Document.client_id == client_id)
     else:
-        q = q.filter(Document.source_document_id.is_(None))
+        from app.services.company_lifecycle import live
+        q = q.filter(Document.source_document_id.is_(None), live(Document.client_id, tid))
     if status:
         q = q.filter(Document.status == status)
     q = q.order_by(Document.created_at.desc()).limit(100)
@@ -414,9 +418,10 @@ async def list_documents(
 
 @router.get("/review-queue")
 async def review_queue(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.services.company_lifecycle import live
     q = (
         select(Document)
-        .filter(Document.status.in_(["needs_review", "failed"]))
+        .filter(Document.status.in_(["needs_review", "failed"]), live(Document.client_id))
         .order_by(Document.created_at.desc())
     )
     tid = tenant_filter(user)

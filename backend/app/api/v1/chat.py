@@ -909,6 +909,9 @@ async def list_conversations(client_id: str | None = None, limit: int = Query(30
     if client_id:
         await _load_client(db, user, client_id)
         stmt = stmt.where(ChatConversation.client_id == client_id)
+    else:
+        from app.services.company_lifecycle import live
+        stmt = stmt.where(live(ChatConversation.client_id))
     rows = (await db.execute(stmt)).scalars().all()
     return [_conversation_view(row) for row in rows]
 

@@ -3,10 +3,11 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { Topbar } from "@/components/layout/topbar";
-import { ArrowUpRight, Plus, Search, X, Loader2, AlertCircle, Users, Trash2 } from "lucide-react";
+import { ArrowUpRight, Plus, Search, X, Loader2, AlertCircle, Users, Archive } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import styles from "./clients.module.css";
-import { getClients, createClient, deleteClient, type Client } from "@/lib/api";
+import { getClients, createClient, type Client } from "@/lib/api";
+import { ArchiveCompany, ArchivedCompanies, isCaAdmin } from "@/components/company-lifecycle";
 
 const cols = ["Client name", "TRN", "Type", "Status", "Documents", "Last activity", "Actions"];
 
@@ -41,8 +42,9 @@ export default function ClientsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<Client | null>(null);
+  const [archiving, setArchiving] = useState<Client | null>(null);
+  const [archivedVersion, setArchivedVersion] = useState(0);
+  const [admin, setAdmin] = useState(false);
 
   // Modal state
   const [showModal, setShowModal] = useState(false);
@@ -50,10 +52,11 @@ export default function ClientsPage() {
   const [saveError, setSaveError] = useState("");
   const [form, setForm] = useState({
     name: "", trn: "", type: "LLC", email: "",
-    phone: "", contactPerson: "", industry: "", address: "",
+    phone: "", contactPerson: "", industry: "", address: "", test: false,
   });
 
   useEffect(() => {
+    setAdmin(isCaAdmin());
     setLoading(true);
     getClients()
       .then(setClients)
@@ -66,7 +69,7 @@ export default function ClientsPage() {
   );
 
   function openModal() {
-    setForm({ name: "", trn: "", type: "LLC", email: "", phone: "", contactPerson: "", industry: "", address: "" });
+    setForm({ name: "", trn: "", type: "LLC", email: "", phone: "", contactPerson: "", industry: "", address: "", test: false });
     setSaveError("");
     setShowModal(true);
   }
@@ -78,17 +81,6 @@ export default function ClientsPage() {
 
   function set(field: string, value: string) {
     setForm(prev => ({ ...prev, [field]: value }));
-  }
-
-  async function handleDelete(client: Client) {
-    setDeletingId(client.id);
-    try {
-      await deleteClient(client.id);
-      setClients(prev => prev.filter(c => c.id !== client.id));
-    } finally {
-      setDeletingId(null);
-      setConfirmDelete(null);
-    }
   }
 
   async function handleSave() {
@@ -105,6 +97,7 @@ export default function ClientsPage() {
         contact_phone: form.phone.trim() || undefined,
         contact_name: form.contactPerson.trim() || undefined,
         industry: form.industry || undefined,
+        is_test: form.test,
       });
       setClients(prev => [created, ...prev]);
       setShowModal(false);
@@ -170,6 +163,7 @@ export default function ClientsPage() {
                     <tr key={client.id}>
                       <th scope="row">
                         <Link className={styles.clientName} href={`/clients/${client.id}`}>{client.name}</Link>
+                        {client.is_test && <span className={styles.test}>Test</span>}
                       </th>
                       <td className={styles.trn}>{client.trn || "—"}</td>
                       <td>{client.type}</td>
@@ -181,8 +175,8 @@ export default function ClientsPage() {
                           <Link className={styles.view} href={`/clients/${client.id}`} aria-label={`View ${client.name}`}>
                             View <ArrowUpRight size={14} aria-hidden />
                           </Link>
-                          <button type="button" className={styles.delete} aria-label={`Delete ${client.name}`}
-                            onClick={() => setConfirmDelete(client)}><Trash2 size={15} aria-hidden /></button>
+                          {admin && <button type="button" className={styles.delete} aria-label={`Archive ${client.name}`} title="Archive"
+                            onClick={() => setArchiving(client)}><Archive size={15} aria-hidden /></button>}
                         </div>
                       </td>
                     </tr>
@@ -197,6 +191,7 @@ export default function ClientsPage() {
             </div>
           </section>
         )}
+        {admin && <ArchivedCompanies version={archivedVersion} onRestored={() => { getClients().then(setClients).catch(e => setLoadError(e.message)); }} />}
       </main>
 
       {/* ── ADD CLIENT MODAL ── */}
@@ -275,6 +270,11 @@ export default function ClientsPage() {
                   style={inputStyle} onFocus={e => (e.target.style.borderColor = "#2f52c4")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
               </Field>
 
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "11px 12px", border: "1px solid #e0e0e0", borderRadius: "8px", fontSize: "13px", color: "#33415f", lineHeight: 1.45, cursor: "pointer" }}>
+                <input type="checkbox" checked={form.test} onChange={e => setForm(prev => ({ ...prev, test: e.target.checked }))} style={{ marginTop: "3px" }} />
+                <span><strong>This is a made-up test company.</strong> It can be erased at any time. Leave this unticked for a real client. You cannot change it later.</span>
+              </label>
+
               {saveError && (
                 <p style={{ fontSize: "12.5px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fca5a5", padding: "8px 12px", borderRadius: "7px" }}>
                   {saveError}
@@ -302,44 +302,8 @@ export default function ClientsPage() {
         </div>
       )}
 
-      {/* ── DELETE CONFIRM DIALOG ── */}
-      {confirmDelete && (
-        <div
-          onClick={() => { if (!deletingId) setConfirmDelete(null); }}
-          style={{ position: "fixed", inset: 0, background: "rgb(23 37 75 / 45%)", backdropFilter: "blur(4px)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px" }}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            style={{ background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 60px rgba(0,0,0,0.15)", width: "100%", maxWidth: "420px", padding: "24px" }}
-          >
-            <div style={{ display: "flex", alignItems: "flex-start", gap: "14px", marginBottom: "20px" }}>
-              <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "#fef2f2", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                <Trash2 size={16} color="#dc2626" />
-              </div>
-              <div>
-                <h3 style={{ fontSize: "14px", fontWeight: 650, color: "#192952", marginBottom: "4px" }}>Delete Company</h3>
-                <p style={{ fontSize: "13px", color: "#525252", lineHeight: 1.5 }}>
-                  This will permanently delete <strong>{confirmDelete.name}</strong> and all its documents and vouchers. This cannot be undone.
-                </p>
-              </div>
-            </div>
-            <div style={{ flexWrap: "wrap", minWidth: 0,  display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-              <button
-                onClick={() => setConfirmDelete(null)}
-                disabled={!!deletingId}
-                style={{ height: "32px", padding: "0 14px", background: "none", border: "1px solid #e3e8f2", borderRadius: "7px", fontSize: "13px", color: "#525252", cursor: "pointer", fontFamily: "var(--font-family-sans)" }}
-              >Cancel</button>
-              <button
-                onClick={() => handleDelete(confirmDelete)}
-                disabled={!!deletingId}
-                style={{ height: "32px", padding: "0 14px", background: deletingId ? "#f5f5f5" : "#dc2626", color: deletingId ? "#5a6b89" : "#fff", border: "none", borderRadius: "7px", fontSize: "13px", fontWeight: 600, cursor: deletingId ? "not-allowed" : "pointer", fontFamily: "var(--font-family-sans)", display: "flex", alignItems: "center", gap: "6px" }}
-              >
-                {deletingId ? <><Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> Deleting…</> : "Delete Company"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {archiving && <ArchiveCompany client={archiving} onClose={() => setArchiving(null)}
+        onArchived={() => { setClients(prev => prev.filter(c => c.id !== archiving.id)); setArchiving(null); setArchivedVersion(v => v + 1); }} />}
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>

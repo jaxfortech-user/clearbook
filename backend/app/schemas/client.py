@@ -15,6 +15,7 @@ class ClientCreate(BaseModel):
     contact_name: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
+    is_test: bool = False
     # legacy compat — frontend sends "type" for entity_type
     type: Optional[str] = None
 
@@ -26,6 +27,7 @@ class ClientCreate(BaseModel):
 class ClientUpdate(ClientCreate):
     name: Optional[str] = None
     is_active: Optional[bool] = None
+    is_test: Optional[bool] = None
 
 
 class ClientResponse(BaseModel):

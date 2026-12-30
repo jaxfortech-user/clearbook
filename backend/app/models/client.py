@@ -10,7 +10,7 @@ class Client(Base):
     __tablename__ = "clients"
     __table_args__ = (
         Index("uq_clients_tenant_trn_root", "tenant_id", "trn", unique=True,
-              postgresql_where=text("parent_client_id IS NULL"), sqlite_where=text("parent_client_id IS NULL")),
+              postgresql_where=text("parent_client_id IS NULL AND is_active"), sqlite_where=text("parent_client_id IS NULL AND is_active")),
         UniqueConstraint("parent_client_id", "connector_id", name="uq_client_destination_pc"),
     )
 
@@ -44,6 +44,7 @@ class Client(Base):
     opening_balances_verification: Mapped[dict] = mapped_column(JSON, nullable=True)
     period_locked_until: Mapped[date] = mapped_column(Date, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_test: Mapped[bool] = mapped_column(Boolean, nullable=True)  # None: added before Jaxfor asked
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
