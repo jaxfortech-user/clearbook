@@ -488,6 +488,40 @@ Total AED {amount * 1.05:.2f}
         batch = note.find(".//BATCHALLOCATIONS.LIST")
         self.assertEqual((batch.findtext("GODOWNNAME"), batch.findtext("BATCHNAME")), ("Main Location", "Primary Batch"))
 
+    async def test_a_sale_with_dispatch_text_is_verified_and_an_earlier_stop_is_resolved(self):
+        """The narration sent to Tally carries the dispatch line, so the read-back must expect it."""
+        await self.seed()
+        async with self.sessions() as db:
+            (await db.get(Voucher, "v-sale")).dispatch_details = "Vehicle fleet batch JC-6.  Engine service completed."
+            await db.commit()
+        tally = Tally()
+        view = await self.prepare(tally)
+        await self.approve(view)
+        # The earlier release compared the bare narration, although Tally held the right entry.
+        with patch("app.api.v1.tally._apply_dispatch", side_effect=self.bare_after_posting()):
+            self.assertTrue(await self.work(tally, 250))
+        view = await self.api("month_view", "2026-05")
+        states = {i["document_id"]: i for i in view["run"]["items"]}
+        self.assertEqual({k: i["state"] for k, i in states.items()}, {"sale": "failed", "receipt": "waiting"}, view["run"])
+        self.assertIn("details differ from the approved entry: narration", states["sale"]["message"])
+        self.assertEqual(tally.order.count("Sales"), 1)
+        await self.api("resume_month", "2026-05")
+        self.assertTrue(await self.work(tally, 250))
+        view = await self.api("month_view", "2026-05")
+        self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 4), view["run"])
+        self.assertEqual(tally.order.count("Sales"), 1)
+        sale = next(v for v in tally.vouchers if v.findtext("VOUCHERTYPENAME") == "Sales")
+        self.assertIn("Dispatch: Vehicle fleet batch", sale.findtext("NARRATION"))
+
+    @staticmethod
+    def bare_after_posting():
+        import inspect
+        from app.api.v1.tally import _apply_dispatch as real
+        def apply(narration, dispatch):
+            reading = any(f.function == "_verify_tally_voucher" for f in inspect.stack()[:6])
+            return (narration, "") if reading else real(narration, dispatch)
+        return apply
+
     async def test_stop_and_access(self):
         tally, view = await self.ready()
         with self.assertRaises(HTTPException) as denied:

@@ -128,7 +128,8 @@ async def live(client,docs,tick):
                 voucher_number=v.voucher_number,reference_invoice=v.reference_invoice,stock_items=v.stock_items,
                 invoice_subtype=v.invoice_subtype,voucher_type=v.voucher_type,tally_master_id=v.tally_voucher_id,
                 delivery_notes=None if purchase else v.delivery_notes,
-                receipt_notes=v.receipt_notes or (v.delivery_notes if purchase else []),validation_only=True)
+                receipt_notes=v.receipt_notes or (v.delivery_notes if purchase else []),validation_only=True,
+                dispatch_details=getattr(v,"dispatch_details",None))
             if verified.get("verified") is True:
                 row.vouchers.append(journal(v,v.approved_entries))
             else:
