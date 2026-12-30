@@ -384,6 +384,63 @@ Total AED {amount * 1.05:.2f}
             source_text=source, source_text_method="pdf_text",
             line_items=[dict(description=text, quantity=1, unit="Pcs", unit_price=amount, amount=amount, vat_rate=5)])))
 
+    async def test_the_guide_finds_gaps_asks_what_it_cannot_see_and_remembers_answers(self):
+        from app.api.v1.month_close import HandOver, MonthAnswer, MonthQuestion
+        from app.models.month_note import MonthNote
+        await self.seed()
+        extra = lambda pk, kind, side, number, **data: Document(id=pk, tenant_id="t", client_id="c", file_name=pk + ".pdf",
+            status="extracted", declared_side=side, content_hash=pk, extracted_data=dict(document_type=kind, document_number=number, **data))
+        async with self.sessions() as db:
+            db.add_all([extra("pv4", "payment_voucher", "our_payment_voucher", "PV-4", document_date="2026-05-21", settles_invoice_number="OLD-7"),
+                        # A number used in another month is not missing.
+                        extra("pv3", "payment_voucher", "our_payment_voucher", "PV-3", document_date="2026-04-28"),
+                        # A supplier's own numbering is never questioned.
+                        extra("s1", "purchase_invoice", "supplier_invoice", "SUP-1", document_date="2026-05-02"),
+                        extra("s9", "purchase_invoice", "supplier_invoice", "SUP-9", document_date="2026-05-03")])
+            for pk, number in (("pay", "PV-1"), ("receipt", "RV-1")):
+                doc = await db.get(Document, pk)
+                doc.extracted_data = {**doc.extracted_data, "document_number": number, "document_date": "2026-05-20"}
+            await db.commit()
+        guide = await self.api("month_documents", "2026-05")
+        items = {i["title"]: i for i in guide["items"]}
+        self.assertEqual(list(items), ["1 file could not be read", "Payments: PV-2 is missing", "Invoice OLD-7 is not here",
+            "The bank statement is not here yet", "Were there any month-end journals?", "Was anything paid or received in cash?",
+            "Did every supplier send their bill?"])
+        self.assertEqual(guide["open"], 7)
+        self.assertEqual(items["Invoice OLD-7 is not here"]["documents"], [dict(id="pv4", file="pv4.pdf", what="a payment")])
+        self.assertEqual(items["The bank statement is not here yet"]["options"], [])
+        gap = items["Payments: PV-2 is missing"]["key"]
+        for body in (MonthAnswer(key=gap, value="none"), MonthAnswer(key="gap:other", value="unused")):
+            with self.assertRaises(HTTPException) as caught:
+                await self.api("answer_check", "2026-05", body, user="s")
+            self.assertEqual(caught.exception.status_code, 409)
+        await self.api("answer_check", "2026-05", MonthAnswer(key=gap, value="unused"), user="s")
+        guide = await self.api("month_documents", "2026-05")
+        saved = next(i for i in guide["items"] if i["key"] == gap)["answer"]
+        self.assertEqual((saved["value"], saved["by"], guide["open"]), ("unused", "staff@example.test", 6))
+        await self.api("answer_check", "2026-05", MonthAnswer(key=gap), user="s")
+        self.assertEqual((await self.api("month_documents", "2026-05"))["open"], 7)
+
+        await self.api("ask_ca", "2026-05", "broken", MonthQuestion(text=" Which file is right? "), user="s")
+        view = await self.api("month_view", "2026-05")
+        broken = next(i for i in view["exceptions"] if i["document_id"] == "broken")
+        self.assertEqual((broken["asked"]["text"], broken["asked"]["by"], broken["asked"]["reply"]), ("Which file is right?", "staff@example.test", None))
+        self.assertEqual(broken["ask"]["title"], "Can you upload a clearer copy?")
+        with self.assertRaises(HTTPException) as caught:
+            await self.api("reply_to_question", "2026-05", "broken", MonthQuestion(text="Mine"), user="s")
+        self.assertEqual(caught.exception.status_code, 403)
+        await self.api("reply_to_question", "2026-05", "broken", MonthQuestion(text="Scan it again"))
+        with self.assertRaises(HTTPException):
+            await self.api("ask_ca", "2026-05", "elsewhere", MonthQuestion(text="Hello"), user="s")
+        await self.api("hand_over", "2026-05", HandOver(done=True), user="s")
+        view = await self.api("month_view", "2026-05")
+        broken = next(i for i in view["exceptions"] if i["document_id"] == "broken")
+        # A reply is advice. The document is still held, and nothing became ready to post.
+        self.assertEqual((broken["asked"]["reply"], view["ready"]["by"], view["clean"]), ("Scan it again", "staff@example.test", []))
+        await self.api("hand_over", "2026-05", HandOver(done=False), user="s")
+        async with self.sessions() as db:
+            self.assertEqual([n.kind for n in (await db.execute(select(MonthNote))).scalars()], ["question"])
+
     async def test_company_setup_is_named_once_for_the_documents_it_holds(self):
         from app.models.accounting_work import AccountingReview
         await self.seed()

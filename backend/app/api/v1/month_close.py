@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.v1.accounting_review import company_for
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.services import month_close
+from app.services import month_close, month_guide
 
 router = APIRouter()
 
@@ -122,3 +122,68 @@ async def decide_return(client_id: str, document_id: str, body: ReturnDecision, 
                                   {k: p.model_dump() for k, p in body.places.items()}, user)
     await saved(db)
     return await continued(db, client, document_id, user)
+
+
+class MonthAnswer(BaseModel):
+    key: str = Field(min_length=1, max_length=80)
+    value: str | None = Field(default=None, max_length=20)
+
+
+class MonthQuestion(BaseModel):
+    text: str = Field(min_length=1, max_length=800)
+
+
+class HandOver(BaseModel):
+    done: bool
+
+
+async def noted(db):
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "Someone else just saved this. Refresh to see it.") from exc
+
+
+def written(text):
+    if not text.strip():
+        raise HTTPException(422, "Write a short note first.")
+    return text.strip()
+
+
+@router.get("/{client_id}/month/{month}/documents")
+async def month_documents(client_id: str, month: str, db=Depends(get_db), user=Depends(get_current_user)):
+    return await month_guide.documents(db, await company_for(db, user, client_id), month)
+
+
+@router.post("/{client_id}/month/{month}/documents/answer")
+async def answer_check(client_id: str, month: str, body: MonthAnswer, db=Depends(get_db), user=Depends(get_current_user)):
+    client = await company_for(db, user, client_id)
+    try:
+        await month_guide.answer(db, client, month, body.key, body.value, user)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "Someone else just saved this. Refresh to see it.") from exc
+    await noted(db)
+    return {"message": "Saved." if body.value else "Answer removed."}
+
+
+@router.post("/{client_id}/month/{month}/questions/{document_id}")
+async def ask_ca(client_id: str, month: str, document_id: str, body: MonthQuestion, db=Depends(get_db), user=Depends(get_current_user)):
+    await month_guide.question(db, await company_for(db, user, client_id), month, document_id, written(body.text), user)
+    await noted(db)
+    return {"message": "Sent to your CA. Carry on with the next question."}
+
+
+@router.post("/{client_id}/month/{month}/questions/{document_id}/reply")
+async def reply_to_question(client_id: str, month: str, document_id: str, body: MonthQuestion, db=Depends(get_db), user=Depends(get_current_user)):
+    await month_guide.reply(db, await administrator(db, user, client_id), month, document_id, written(body.text), user)
+    await noted(db)
+    return {"message": "Your reply is saved. The document still waits for its check to pass."}
+
+
+@router.post("/{client_id}/month/{month}/hand-over")
+async def hand_over(client_id: str, month: str, body: HandOver, db=Depends(get_db), user=Depends(get_current_user)):
+    await month_guide.hand_over(db, await company_for(db, user, client_id), month, body.done, user)
+    await noted(db)
+    return {"message": "Your CA will see that this month is ready." if body.done else "Taken back. Tell your CA again when it is ready."}
