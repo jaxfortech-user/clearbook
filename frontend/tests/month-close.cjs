@@ -22,6 +22,14 @@ const fs=require('node:fs');
     {document_id:'back',file:'CN-1.pdf',title:'Did you send these goods back?',message:'',party:'Cobalt Test Supplies LLC',amount:'68.25',decision:{kind:'return',seen:'2026-05-25T10:00:00',original:'CF-1',supplier:true,lines:[{key:'belt',name:'Drive belt',quantity:'1',unit:'Pcs',chosen:false,places:[{godown:'Main Location',batch:'Primary Batch'},{godown:'Van',batch:'B2'}]}]}}],later:[{document_id:'bank',file:'BANK.pdf'}],
    summary:{groups:[{type:'Purchase',count:1,amount:'3150.00',vat:'150.00'},{type:'Sales',count:1,amount:'210.00',vat:'10.00'},{type:'Payment',count:1,amount:'3150.00',vat:'0.00'}],
     ledgers:[{ledger:'Rent Expense',debit:'3000.00',credit:'0.00'}],debit:'6510.00',credit:'6510.00',balanced:true},run:null};
+  const need=(id,setup,message)=>({document_id:id,file:id+'.pdf',title:setup.kind==='policy'?'Is this company registered for VAT?':'Which Tally account should represent it?',guidance:'',message,setup});
+  const account=(...list)=>({kind:'masters',topic:null,needs:list.map(name=>({type:'account',name}))});
+  const setting={...start,clean:[],stopped:[],resumable:0,exceptions:[
+   ...Array.from({length:18},(_,i)=>need('PI-'+(i+1),{kind:'policy',topic:'tax_registration',needs:[]},'Verify company tax registration before preparing this document.')),
+   ...Array.from({length:9},(_,i)=>need('RC-'+(i+1),account('Oasis Test Bank'),"Ledger 'Oasis Test Bank' is missing.")),
+   need('PV-1',account('Oasis Test Bank','Brass Willow Imports LLC'),"Ledger 'Oasis Test Bank' is missing."),
+   need('SI-9',{kind:'masters',topic:null,needs:[{type:'item',name:'Glass jar 750 ml'}]},'Match or create Glass jar 750 ml in company Tally Setup'),
+   start.exceptions[0]]};
   let current=structuredClone(start);const calls=[];
   const open=async(role,width)=>{
    const context=await browser.newContext({viewport:{width,height:1000}});
@@ -98,6 +106,29 @@ const fs=require('node:fs');
   await month.getByRole('button',{name:'Resume all'}).click();
   assert.equal(calls.at(-1)[0],'resume');
   await page.context().close();
+  current=setting;
+  const fresh=await open('ca_admin',1500),area=fresh.getByRole('region',{name:'Month approval'}),setup=area.getByRole('group',{name:'Company setup'});
+  await area.getByRole('heading',{name:'May 2026: 2 setup steps to finish, then 1 document to check'}).waitFor();
+  assert.equal(await area.getByText('Is this company registered for VAT?').count(),1,'One company question appears once');
+  assert.equal(await setup.getByText('Oasis Test Bank').count(),1,'One missing account appears once');
+  await setup.getByText('Brass Willow Imports LLC').waitFor();await setup.getByText('Glass jar 750 ml').waitFor();
+  await setup.getByText(/29 documents are waiting for these steps/).waitFor();
+  await area.getByRole('heading',{name:'Needs your decision (1)'}).waitFor();
+  assert.equal(await area.getByText('No exceptions').count(),0);
+  await setup.getByText('Show 18 documents').click();
+  assert.equal(await setup.getByRole('link',{name:/^PI-/}).count(),18,'Every held document stays reachable');
+  await fresh.screenshot({path:'test-results/month-setup.png',fullPage:true,animations:'disabled'});
+  await setup.getByRole('button',{name:'Review Tally masters'}).click();
+  await fresh.getByRole('button',{name:'Close master review'}).waitFor();
+  await fresh.context().close();
+  current={...setting,exceptions:setting.exceptions.slice(0,18)};
+  const helper=await open('staff',390),waiting=helper.getByRole('region',{name:'Month approval'});
+  await waiting.getByRole('heading',{name:'May 2026: 1 setup step to finish'}).waitFor();
+  await waiting.getByText('A CA administrator completes company setup.').waitFor();
+  assert.equal(await waiting.getByText('No exceptions').count(),0,'Waiting setup is never shown as a clean month');
+  assert.equal(await helper.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await helper.screenshot({path:'test-results/month-setup-phone.png',fullPage:true,animations:'disabled'});
+  await helper.context().close();
   current=structuredClone(start);
   const staff=await open('staff',390),view=staff.getByRole('region',{name:'Month approval'});
   await view.getByText('A CA administrator approves the month.').waitFor();

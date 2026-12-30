@@ -11,7 +11,9 @@ type Decision={kind:"asset";seen:string;lines:string[];capitalize:string[];expen
 type Line={ledger:string;debit:boolean;amount:string;bill:string};
 type Entry={number?:string;document_id:string;file:string;type:string;date:string;party:string;reference:string;original:string;
   amount:string;vat:string;currency:string;lines:Line[];after?:string[];changed?:boolean;message?:string};
-type Exception={document_id:string;file:string;title:string;guidance:string;message:string;party?:string|null;amount?:string|null;decision?:Decision};
+type Exception={document_id:string;file:string;title:string;guidance:string;message:string;party?:string|null;amount?:string|null;decision?:Decision;
+  setup?:{kind:"policy"|"masters";topic:string|null;needs:{type:"account"|"item"|"warehouse";name:string}[]}|null};
+type Step={key:string;title:string;hint:string;documents:Exception[];needs:{type:string;name:string;count:number}[]};
 type Run={state:"running"|"needs_attention"|"completed"|"stopped";total:number;posted:number;
   stages:{name:string;total:number;posted:number}[];items:{document_id:string;file:string;reference:string;state:string;message:string}[]};
 type Month={months:string[];month:string|null;clean:Entry[];stopped:Entry[];waiting:Entry[];exceptions:Exception[];
@@ -32,6 +34,35 @@ export function monthName(month:string){
 }
 
 const placeName=(p:Place)=>p.batch==="Primary Batch"?p.godown:`${p.godown}, batch ${p.batch}`;
+
+const kinds:Record<string,[string,string]>={account:["Accounts","an account"],item:["Stock items","a stock item"],warehouse:["Warehouse for","a warehouse"]};
+
+/** Company questions are answered once, however many documents wait for them. */
+function setupSteps(exceptions:Exception[]):Step[]{
+  const steps=new Map<string,Step>();
+  for(const e of exceptions){
+    if(!e.setup)continue;
+    const policy=e.setup.kind==="policy",key=policy?"policy:"+e.setup.topic:"masters";
+    const step=steps.get(key)||{key,title:e.title,hint:e.message,documents:[],needs:[]};
+    step.documents.push(e);
+    for(const need of e.setup.needs){
+      const known=step.needs.find(n=>n.type===need.type&&n.name===need.name);
+      if(known)known.count++;else step.needs.push({...need,count:1});
+    }
+    steps.set(key,step);
+  }
+  const masters=steps.get("masters");
+  if(masters){
+    const named=masters.needs.filter(n=>n.name);
+    masters.title=named.length===1?`This company needs ${kinds[named[0].type][1]} set up in Tally`:named.length
+      ?`This company needs ${named.length} ${named.every(n=>n.type==="account")?"accounts":named.every(n=>n.type==="item")?"stock items":"accounts and stock settings"} set up in Tally`
+      :"Match this company's stock items and units with Tally";
+    masters.needs=named.sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name));
+    masters.hint="Jaxfor suggests the list from your documents. Check it and approve it once.";
+  }
+  for(const [key,step] of steps)if(key.startsWith("policy:"))step.hint="Generate the masters list, then confirm the company accounting policy shown with it.";
+  return [...steps.values()].sort((a,b)=>Number(a.key==="masters")-Number(b.key==="masters"));
+}
 
 function AssetChoice({decision,busy,save}:{decision:Extract<Decision,{kind:"asset"}>;busy:boolean;save:(body:object)=>void}){
   const [treatment,setTreatment]=useState<"capitalize"|"expense">("capitalize");
@@ -69,7 +100,7 @@ function ReturnChoice({decision,busy,save}:{decision:Extract<Decision,{kind:"ret
   </form>;
 }
 
-export function MonthClose({client,admin,revision,available,changed}:{client:string;admin:boolean;revision:string;
+export function MonthClose({client,admin,revision,masters,available,changed}:{client:string;admin:boolean;revision:string;masters:()=>void;
   available:(shown:boolean)=>void;changed:()=>void}){
   const [data,setData]=useState<Month>(),[month,setMonth]=useState(""),[tick,setTick]=useState(0);
   const [attested,setAttested]=useState(""),[busy,setBusy]=useState(false);
@@ -95,11 +126,14 @@ export function MonthClose({client,admin,revision,available,changed}:{client:str
 
   const title=monthName(data.month),run=data.run,running=run?.state==="running";
   const total=data.clean.length+data.stopped.length;
+  const steps=setupSteps(data.exceptions),single=data.exceptions.filter(e=>!e.setup);
+  const held=data.exceptions.length-single.length;
   const problems=(run?.items||[]).filter(i=>["failed","changed","waiting"].includes(i.state));
   const headline=running?`Posting ${title}: ${run.posted} of ${run.total} done`
     :data.preparing?`Preparing ${count(data.preparing,"document")} for ${title}`
     :total?`${title}: ${count(total,"entry","entries")} ready for one approval`
-    :data.exceptions.length?`${title}: ${count(data.exceptions.length,"document needs","documents need")} your decision`
+    :steps.length?`${title}: ${count(steps.length,"setup step")} to finish${single.length?`, then ${count(single.length,"document")} to check`:""}`
+    :single.length?`${title}: ${count(single.length,"document needs","documents need")} your decision`
     :data.resumable?`${title}: ${count(data.resumable,"entry","entries")} stopped`
     :data.posted?`${title} is posted and verified in Tally`:`${title}: nothing to approve yet`;
   async function act(action:"approve"|"resume"|"stop",body:object={}){
@@ -145,14 +179,27 @@ export function MonthClose({client,admin,revision,available,changed}:{client:str
       <button className={styles.primary} disabled={busy} onClick={()=>void act("resume")}><RotateCcw size={15}/> Resume all</button>
     </div>}
 
-    <div className={styles.card}>
-      <h3>{data.exceptions.length?<><CircleAlert size={18}/> Needs your decision ({data.exceptions.length})</>:<><CircleCheck size={18}/> No exceptions</>}</h3>
-      {data.exceptions.length>0?<ul className={styles.rows}>{data.exceptions.map(e=><li key={e.document_id}>
+    {steps.length>0&&<div className={styles.card} role="group" aria-label="Company setup">
+      <h3><CircleAlert size={18}/> Set up this company once</h3>
+      <p>{count(held,"document is","documents are")} waiting for {steps.length===1?"this step":"these steps"}. Jaxfor checks {held===1?"it":"them"} again after you approve.</p>
+      <ol className={styles.steps}>{steps.map(s=><li key={s.key}>
+        <div><strong>{s.title}</strong><p>{s.hint}</p>
+          {["account","item","warehouse"].map(type=>[type,s.needs.filter(n=>n.type===type)] as const).filter(([,list])=>list.length).map(([type,list])=>
+            <div key={type} className={styles.needs}><span>{kinds[type][0]}</span><ul>{list.map(n=><li key={n.name}>{n.name} <small>{count(n.count,"document")}</small></li>)}</ul></div>)}
+          <details><summary>Show {count(s.documents.length,"document")}</summary><ul className={styles.files}>{s.documents.map(e=><li key={e.document_id}>
+            <Link href={`/documents/${e.document_id}`}>{e.file}</Link></li>)}</ul></details></div>
+      </li>)}</ol>
+      {admin?<button className={styles.primary} onClick={masters}>Review Tally masters</button>:<p>A CA administrator completes company setup.</p>}
+    </div>}
+
+    {(single.length>0||!steps.length)&&<div className={styles.card}>
+      <h3>{single.length?<><CircleAlert size={18}/> Needs your decision ({single.length})</>:<><CircleCheck size={18}/> No exceptions</>}</h3>
+      {single.length>0?<ul className={styles.rows}>{single.map(e=><li key={e.document_id}>
         <div><strong>{e.title}</strong><small>{[e.file,e.party,e.amount&&money(e.amount)].filter(Boolean).join(" · ")}</small>{e.decision&&admin?e.decision.kind==="asset"?<AssetChoice key={e.decision.seen} decision={e.decision} busy={busy} save={b=>void decide(e,b)}/>
           :<ReturnChoice key={e.decision.seen} decision={e.decision} busy={busy} save={b=>void decide(e,b)}/>:<p>{e.decision?"A CA administrator answers this.":e.message}</p>}</div>
         <Link href={`/documents/${e.document_id}`} className={styles.action}>Open<span className={styles.hidden}> {e.file}</span></Link></li>)}</ul>
         :<p>Every entry in this month passed its checks.</p>}
-    </div>
+    </div>}
 
     {total>0&&!running&&<div className={styles.card}>
       <h3>Clean entries ({total})</h3>

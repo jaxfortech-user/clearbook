@@ -122,7 +122,7 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
     </header>
     {history&&<Audit client={client}/>}
     {feedback&&<p role="status">{feedback}</p>}
-    {view==="auto"&&<MonthClose client={client} admin={admin} revision={revision} available={showMonth} changed={monthChanged}/>}
+    {view==="auto"&&<MonthClose client={client} admin={admin} revision={revision} masters={masters} available={showMonth} changed={monthChanged}/>}
     {error?<div role="alert" className={styles.box}>{error} <button onClick={reload}>Retry overview</button></div>:
     !data?<p>Checking the workspace…</p>:<>
       {view==="auto"&&<details className={styles.overview} open={!monthShown||undefined} key={String(monthShown)}>

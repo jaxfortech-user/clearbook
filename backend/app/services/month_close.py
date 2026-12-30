@@ -169,6 +169,31 @@ def messages(row):
     return found or [dict(code="check_latest", category="workflow_review", message="Open this document to review its latest check.")]
 
 
+def setup_need(row):
+    """What the company still needs before this document can continue, or None.
+
+    Only when company setup is all that holds it. Any other problem keeps the document on its own row.
+    """
+    needs, topic = [], None
+    for issue in messages(row):
+        text, code = issue["message"], issue["code"]
+        if code == "company_policy":
+            topic = topic or issue.get("subject")
+        elif code == "ledger_missing" and issue.get("subject"):
+            needs.append(("account", issue["subject"]))
+        elif code == "stock_unit_mapping":
+            needs.append(("item", ""))
+        elif found := re.fullmatch(r"Match or create (.+) in company Tally Setup\.?", text):
+            needs.append(("item", found[1]))
+        elif found := re.fullmatch(r"Choose a verified Tally godown for (.+?)\.?", text):
+            needs.append(("warehouse", found[1]))
+        else:
+            return None
+    if topic:
+        return dict(kind="policy", topic=topic, needs=[])
+    return dict(kind="masters", topic=None, needs=[dict(type=kind, name=name) for kind, name in dict.fromkeys(needs)]) if needs else None
+
+
 def waits_for(row, entry):
     """References of earlier entries that are the only thing holding this one back, or None."""
     found = []
@@ -262,7 +287,7 @@ async def build_plan(db, client, month):
         title, guidance = describe(issue)
         plan["exceptions"].append(dict(document_id=row.doc.id, file=row.doc.file_name, title=title, guidance=guidance,
             message=issue["message"], category=issue["category"], party=(entry or {}).get("party"),
-            amount=(entry or {}).get("amount")))
+            amount=(entry or {}).get("amount"), setup=setup_need(row) if issue["code"] != "dependency" else None))
 
     for row in sorted(await rows_for(db, client, month=month), key=lambda r: (r.doc.file_name or "", r.doc.id)):
         doc, v, review = row.doc, row.v, row.review
