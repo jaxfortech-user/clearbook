@@ -68,6 +68,9 @@ export default function AccountingReviewPage(){
   const [collapsedMonths,setCollapsedMonths]=useState<Record<string,boolean>>({});
   const [view,setView]=useState<View>("auto");
   const [focus,setFocus]=useState<{id:string;offset:number}|null>(null);
+  const [masterClient,setMasterClient]=useState("");
+  const [monthShown,setMonthShown]=useState(false),[setupRequest,setSetupRequest]=useState(0);
+  const inMonth=view==="auto"&&monthShown;
   const [loadedPage,setLoadedPage]=useState("");
   const revision=queue.items.map(r=>[r.document_id,r.state,r.prepared_at,r.source_version].join("/")).join("|");
   const workspace=useDecisions(client,revision+"-"+analysisRequest);
@@ -83,6 +86,7 @@ export default function AccountingReviewPage(){
   }
   function showMasters(){
     if(!canApprove)return;
+    if(inMonth){setSetupRequest(n=>n+1);return;}
     setMasterClient(client);navigate("master-review");
   }
   function showSource(d:{id:string;position:number}){
@@ -256,8 +260,6 @@ export default function AccountingReviewPage(){
     await api.post(`/api/v1/accounting-review/${client}/rebuild/${id}`,{});
     setMessage("Preparing a fresh draft from the source. The previous draft is retained for audit.");await refresh();
   }catch(e){setError(e instanceof Error?e.message:"Could not rebuild the draft");}finally{setBusy(false);}}
-  const [masterClient, setMasterClient] = useState("");
-  const [monthShown,setMonthShown]=useState(false);
   const visible=queue.items;
   const trackingCount=visible.filter(row => row.issues.some(i => i.message.includes(trackingWarning))
     || row.latest_job?.message?.includes(trackingWarning)).length;
@@ -277,7 +279,7 @@ export default function AccountingReviewPage(){
         {client&&client!==company&&<button style={button} disabled={busy} onClick={()=>void openWorkspace(client)}>Refresh shared documents</button>}
         <input ref={input} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>void upload(e.target.files)}/>
         <button style={primary} disabled={!company||busy||client!==company} onClick={()=>input.current?.click()}>Upload a batch</button>
-        <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && canApprove && <button style={button} disabled={busy} aria-expanded={masterClient===client}
+        <button style={button} disabled={!client||busy} onClick={()=>void prepare()}>Prepare / refresh checks</button>{client && canApprove && <button style={button} disabled={busy} aria-expanded={inMonth?undefined:masterClient===client}
           onClick={()=>masterClient===client?setMasterClient(""):showMasters()}>{masterClient===client ? "Close master review" : "Review Tally masters"}</button>}
         <p className={styles.uploadHint}>PDF, JPEG, PNG or WebP · up to 25 MB per file. You can upload invoices and supporting notes in any order.</p>
       </div>
@@ -288,8 +290,10 @@ export default function AccountingReviewPage(){
         workspace={workspace} analysis={batchAnalysis} busy={busy} admin={canApprove}
         openSource={showSource} queue={showQueue} masters={showMasters} revision={revision}
         monthShown={monthShown} showMonth={setMonthShown} monthChanged={()=>void refresh().catch(()=>undefined)}
+        month={{upload:()=>input.current?.click(),recheck:()=>void prepare(),setupRequest,
+          setup:canApprove?<CompanyTallySetup key={client} clientId={client} mastersOnly/>:null}}
         evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
-      <details key={`checks-${view==="auto"&&monthShown}`} open={!(view==="auto"&&monthShown)||undefined}>
+      <details key={`checks-${inMonth}`} open={!inMonth||undefined}>
         <summary className="cursor-pointer py-2 text-sm font-semibold">Background checks</summary>
       <ContinuousValidation key={"checks-"+client} client={client} openSource={showSource}
         masters={canApprove?showMasters:undefined} evidence={()=>{changeView("professional");navigate("batch-evidence");}}/>
@@ -299,7 +303,7 @@ export default function AccountingReviewPage(){
         <p>{trackingCount} documents on this page need tracking. Activate Receipt Note and Delivery Note in Tally, then refresh checks.</p>
         <Link className="underline" href={`/clients/${client}?tab=tally`}>Open company settings</Link>
       </div>}
-      {canApprove && masterClient===client && <div id="master-review" className="scroll-mt-20"><CompanyTallySetup key={client} clientId={client} mastersOnly /></div>}
+      {canApprove && !inMonth && masterClient===client && <div id="master-review" className="scroll-mt-20"><CompanyTallySetup key={client} clientId={client} mastersOnly /></div>}
       {view==="professional"&&<>
       {batchAnalysis&&<section id="batch-evidence" aria-label="Batch links and reconciliation" className={styles.panel}>
         <h2 className={styles.detailTitle}>Batch links and reconciliation</h2>

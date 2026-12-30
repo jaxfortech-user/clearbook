@@ -4,7 +4,7 @@ import {ArrowRight, BookOpen, CircleCheck, History, Inbox, ListChecks, Sparkles,
 import Link from "next/link";
 import {api} from "@/lib/api";
 import type {Comparisons} from "@/components/batch-comparisons";
-import {MonthClose} from "@/components/month-close";
+import {MonthClose,type MonthTools} from "@/components/month-close";
 import styles from "./accounting-autopilot.module.css";
 
 export type View = "auto"|"guided"|"professional";
@@ -76,10 +76,10 @@ type Props={
   client:string; view:View; change:(v:View)=>void; workspace:ReturnType<typeof useDecisions>;
   analysis?:Analysis; busy:boolean; admin:boolean; openSource:(d:Source)=>void;
   masters:()=>void; queue:(state:string)=>void; evidence:()=>void;
-  revision:string; monthShown:boolean; showMonth:(shown:boolean)=>void; monthChanged:()=>void;
+  revision:string; monthShown:boolean; showMonth:(shown:boolean)=>void; monthChanged:()=>void; month:MonthTools;
 };
 
-export function AccountingAutopilot({client,view,change,workspace,analysis,busy,admin,openSource,masters,queue,evidence,revision,monthShown,showMonth,monthChanged}:Props){
+export function AccountingAutopilot({client,view,change,workspace,analysis,busy,admin,openSource,masters,queue,evidence,revision,monthShown,showMonth,monthChanged,month}:Props){
   const {data,error,reload}=workspace;
   const [history,setHistory]=useState(false),[inbox,setInbox]=useState(false);
   const [current,setCurrent]=useState(""),[search,setSearch]=useState("");
@@ -113,16 +113,16 @@ export function AccountingAutopilot({client,view,change,workspace,analysis,busy,
   const choices=tasks.filter(t=>[t.title,t.message,names[t.category],...t.documents.map(d=>d.file)].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return <section className={styles.workspace} aria-label="Accounting workspace">
     <header className={styles.bar}>
-      <div className={styles.modes}>{modes.map(([key,label,Icon])=>
-        <button key={key} disabled={locks} aria-pressed={view===key} onClick={()=>select(key)}><Icon size={16}/>{label}</button>)}</div>
+      <div className={styles.modes}>{modes.filter(([key])=>key!=="guided"||!monthShown||view==="guided").map(([key,label,Icon])=>
+        <button key={key} disabled={locks} aria-pressed={view===key} onClick={()=>select(key)}><Icon size={16}/>{key==="auto"&&monthShown?"Guided month":label}</button>)}</div>
       <div className={styles.buttons}>
-        <button disabled={locks} onClick={()=>select("guided","",true)}><Inbox size={16}/> Review inbox ({data?.decision_counts?.awaiting_answer ?? open.length})</button>
+        {(!monthShown||open.length>0)&&<button disabled={locks} onClick={()=>select("guided","",true)}><Inbox size={16}/> Review inbox ({data?.decision_counts?.awaiting_answer ?? open.length})</button>}
         <button aria-expanded={history} onClick={()=>setHistory(!history)}><History size={16}/> History</button>
       </div>
     </header>
     {history&&<Audit client={client}/>}
     {feedback&&<p role="status">{feedback}</p>}
-    {view==="auto"&&<MonthClose client={client} admin={admin} revision={revision} masters={masters} available={showMonth} changed={monthChanged}/>}
+    {view==="auto"&&<MonthClose client={client} admin={admin} revision={revision} tools={month} available={showMonth} changed={monthChanged}/>}
     {error?<div role="alert" className={styles.box}>{error} <button onClick={reload}>Retry overview</button></div>:
     !data?<p>Checking the workspace…</p>:<>
       {view==="auto"&&<details className={styles.overview} open={!monthShown||undefined} key={String(monthShown)}>

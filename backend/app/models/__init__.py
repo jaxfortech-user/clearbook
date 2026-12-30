@@ -22,3 +22,4 @@ from app.models.validation import ValidationRun
 from app.models.company_policy import CompanyPolicy
 from app.models.automation_grant import AutomationGrant
 from app.models.posting_run import PostingRun
+from app.models.month_note import MonthNote

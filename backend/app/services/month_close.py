@@ -25,6 +25,7 @@ from app.models.document import Document
 from app.models.posting_run import PostingRun
 from app.models.user import User
 from app.models.voucher import Voucher
+from app.services import month_guide
 from app.services.accounting_pipeline import POSTED, REVIEWABLE
 from app.services.audit_service import log
 
@@ -287,7 +288,8 @@ async def build_plan(db, client, month):
         title, guidance = describe(issue)
         plan["exceptions"].append(dict(document_id=row.doc.id, file=row.doc.file_name, title=title, guidance=guidance,
             message=issue["message"], category=issue["category"], party=(entry or {}).get("party"),
-            amount=(entry or {}).get("amount"), setup=setup_need(row) if issue["code"] != "dependency" else None))
+            amount=(entry or {}).get("amount"), setup=setup_need(row) if issue["code"] != "dependency" else None,
+            ask=month_guide.explain(row.doc, issue)))
 
     for row in sorted(await rows_for(db, client, month=month), key=lambda r: (r.doc.file_name or "", r.doc.id)):
         doc, v, review = row.doc, row.v, row.review
@@ -717,6 +719,10 @@ async def view(db, client, month=None):
     if not month:
         return dict(months=[], month=None)
     plan = await build_plan(db, client, month)
+    asked = {n.key: month_guide.shown(n) for n in await month_guide.notes_for(db, client, month, "question")}
+    for row in plan["exceptions"]:
+        row["asked"] = asked.get(row["document_id"])
+    ready = next(iter(await month_guide.notes_for(db, client, month, "ready")), None)
     run = plan.pop("run")
     latest = run or (await db.execute(select(PostingRun).where(PostingRun.tenant_id == client.tenant_id,
         PostingRun.client_id == client.id, PostingRun.month == month).order_by(PostingRun.created_at.desc()).limit(1))).scalar_one_or_none()
@@ -739,5 +745,5 @@ async def view(db, client, month=None):
     resumable = len(plan["stopped"]) + sum(
         i["state"] in ("failed", "waiting") and i["document_id"] not in {s["document_id"] for s in plan["stopped"]}
         for i in (run.items if run else []))
-    return dict(months=available, month=month, **plan, summary=summary(plan["clean"] + plan["stopped"]),
+    return dict(months=available, month=month, **plan, ready=month_guide.shown(ready) if ready else None, summary=summary(plan["clean"] + plan["stopped"]),
                 run=progress, resumable=0 if progress and progress["state"] == "running" else resumable)
