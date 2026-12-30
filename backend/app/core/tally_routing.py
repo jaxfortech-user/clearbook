@@ -22,6 +22,7 @@ from contextvars import ContextVar
 
 import httpx
 from weakref import WeakValueDictionary
+from app.core import tally_reuse
 from app.core.tally_guard import validate_export
 from sqlalchemy import select
 
@@ -147,6 +148,9 @@ def _unsent(error):
 async def route_tally_xml(client: Client, xml_payload: str) -> str:
     validate_export(xml_payload)
     dashboard = _dashboard_route.get()
+    if dashboard is None and (saved := tally_reuse.recall(client, xml_payload)) is not None:
+        return saved
+    question = xml_payload
     connector = dashboard[0] if dashboard else await _connector_for_client(client)
     key = ("connector", connector.id) if connector else ("direct", client.tally_host, client.tally_port)
     lock = _pc_locks.setdefault(key, asyncio.Lock())
@@ -175,7 +179,10 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
             raise ValueError("Unexpected Tally operation.")
         if requests[0].startswith("import"):
             return await _import_scoped(client, xml_payload, connector, key)
-        return await _dispatch(client, xml_payload, connector, key)
+        answer = await _dispatch(client, xml_payload, connector, key)
+        if dashboard is None:
+            tally_reuse.remember(client, question, answer)
+        return answer
     finally:
         lock.release()
 
@@ -319,6 +326,7 @@ async def _import_checked(client, payload, connector, key, leaving):
                                  f"({reason}). This write was not sent.")
     async with dispatch_fence(client, nodes[0] if nodes else None):
         leaving.append(True)
+        tally_reuse.forget(client, masters=not nodes)
         response = await _dispatch(client, payload, connector, key)
         xml_root(response)
         return response

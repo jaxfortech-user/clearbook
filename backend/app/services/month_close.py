@@ -443,7 +443,15 @@ def run_item(source, *, resume=False, actor=None):
                 actor=actor, started=resume, retry=resume, state="pending", message="", checked=None)
 
 
+def ask_tally_afresh(client_id):
+    """Something may have been added in Tally since the last answer."""
+    from types import SimpleNamespace
+    from app.core.tally_reuse import forget
+    forget(SimpleNamespace(id=client_id, tally_company=None), masters=True)
+
+
 async def start_worker(db, run, actor_id):
+    ask_tally_afresh(run.client_id)
     from app.services.accounting_jobs import enqueue
     active = (await db.execute(select(AccountingJob.id).where(AccountingJob.tenant_id == run.tenant_id,
         AccountingJob.action == "month_run", AccountingJob.target_id == run.id,
@@ -643,6 +651,7 @@ async def advance(run_id, tenant_id, user):
             stale = [i for i in items if i["state"] == "waiting" and i["checked"] != mark]
             if stale:
                 from app.services.accounting_jobs import enqueue
+                ask_tally_afresh(client.id)
                 for item in stale:
                     item["checked"] = mark
                     await enqueue(db, tenant_id=tenant_id, client_id=client.id, actor_id=user.id, action="prepare",

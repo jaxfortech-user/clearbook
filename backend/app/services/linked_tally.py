@@ -318,6 +318,10 @@ def verify_node(actual, expected, *, financial=False, stock_items=None):
     return {"verified": all(checks.values()), "checks": checks, "tally_master_id": txt(actual, "MASTERID"), "tally_voucher_number": txt(actual, "VOUCHERNUMBER")}
 
 
+HISTORY = ("*,AllInventoryEntries.*,InventoryEntriesIn.*,InventoryEntriesOut.*,AllInventoryEntries.BatchAllocations.*,"
+           "AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
+
+
 class TallyGateway:
     def __init__(self, client, company, first, last):
         self.client, self.company, self.first, self.last = client, company, first, last
@@ -443,10 +447,9 @@ class TallyGateway:
                 pass
         if names and not openings_only:
             # Batch names also originate in receipt transactions, not just openings.
-            vouchers = await self._vouchers(date(1900,1,1), self.last,
-                "Date,IsCancelled,IsOptional,AllInventoryEntries.*,LedgerEntries.*")
+            vouchers = await self.history()
             for voucher in vouchers:
-                if not active(voucher): continue
+                if not active(voucher) or txt(voucher, "DATE") > f"{self.last:%Y%m%d}": continue
                 lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
                 for line in lines:
                     name = txt(line, "STOCKITEMNAME")
@@ -533,11 +536,12 @@ class TallyGateway:
             if total != allocated:
                 raise LinkedPostingError(f"Opening stock allocations for {name} could not be reconciled by godown and batch")
         last = max(date.fromisoformat(n["details"]["date"]) for n in plan)
-        vouchers = await self._vouchers(date(1900, 1, 1), last,
-            "*,AllInventoryEntries.*,InventoryEntriesIn.*,InventoryEntriesOut.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
+        vouchers = await self.history()
+        # Up to the same day as the closing balance it is reconciled with. Later movements never count for an earlier note.
+        until = f"{max(last, self.last):%Y%m%d}"
         exported_movements = []
         for voucher in vouchers:
-            if not active(voucher): continue
+            if not active(voucher) or txt(voucher, "DATE") > until: continue
             lines = voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST") or (voucher.findall('INVENTORYENTRIESIN.LIST')+voucher.findall('INVENTORYENTRIESOUT.LIST')) or voucher.findall(".//INVENTORYALLOCATIONS.LIST")
             for line in lines:
                 name = txt(line, "STOCKITEMNAME")
@@ -631,6 +635,15 @@ class TallyGateway:
                     balances[key] += required
         return issues
 
+    async def history(self):
+        """Every voucher with its stock and ledger lines. One wording for all callers, so one posting asks for it once."""
+        return await self._vouchers(date(1900,1,1), date(2099,12,31), HISTORY)
+
+    async def find_sent(self, remote_id, day, **find_args):
+        """Read back an entry that was just sent, on its own date. Anything unexpected falls back to the full search."""
+        rows = [n for n in await self._vouchers(day, day, HISTORY) if identity(n) == remote_id]
+        return rows[0] if len(rows) == 1 else await self.find(remote_id, **find_args)
+
     async def _vouchers(self, first, last, fetch):
         xml = f'<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>CBLinkedVouchers</ID></HEADER><BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>{escape(self.company)}</SVCURRENTCOMPANY><SVFROMDATE>{first:%Y%m%d}</SVFROMDATE><SVTODATE>{last:%Y%m%d}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="CBLinkedVouchers"><TYPE>Voucher</TYPE><FETCH>{fetch}</FETCH><FILTER>CBLinkedDates</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="CBLinkedDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>'
         root = xml_root(await route_tally_xml(self.client, xml))
@@ -644,12 +657,11 @@ class TallyGateway:
     async def find(self, remote_id, source_number=None, voucher_type=None, party_name=None):
         # Search identity headers across company history, not just expected dates: a
         # manually moved voucher must never look absent and trigger another Create.
-        vouchers = await self._vouchers(date(1900,1,1), date(2099,12,31),
+        vouchers = await self.history()
             # Tally's reduced native-method export substitutes the native GUID
             # in the REMOTEID attribute, even when RemoteID is requested. The
             # complete voucher export preserves the imported Clearbook REMOTEID.
             # Use the same export shape for identity discovery and verification.
-            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
         if source_number:
             conflicts = [n for n in vouchers if active(n) and identity(n) != remote_id
                 and txt(n, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
@@ -661,8 +673,7 @@ class TallyGateway:
         if len(matches) > 1: raise LinkedPostingError("Duplicate Tally remote identities require manual review; no further writes were sent")
         if not matches: return None
         actual_date = datetime.strptime(txt(matches[0], "DATE"), "%Y%m%d").date()
-        full = await self._vouchers(actual_date, actual_date,
-            "*,AllInventoryEntries.*,AllInventoryEntries.BatchAllocations.*,AllInventoryEntries.AccountingAllocations.*,AllLedgerEntries.*,LedgerEntries.*")
+        full = await self._vouchers(actual_date, actual_date, HISTORY)
         matches = [n for n in full if identity(n) == remote_id]
         if len(matches) != 1:
             raise LinkedPostingError("Tally identity changed during export; no absence or matching record can be established safely")
@@ -1017,6 +1028,12 @@ def stock_after(before, note, purchase):
     return {k: str(v) for k,v in expected.items()}
 
 
+async def read_back(gateway, remote_id, day, **find_args):
+    if hasattr(gateway, "find_sent"):
+        return await gateway.find_sent(remote_id, date.fromisoformat(day), **find_args)
+    return await gateway.find(remote_id, **find_args)
+
+
 async def run_workflow(v, company, gateway, store, now=utcnow):
     """A gateway/store seam lets failure and crash recovery be tested without Tally."""
     details = details_for(v)
@@ -1081,7 +1098,7 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
                 step.update(state="sending", stock_before=before, sent_at=now().isoformat(), last_error=None)
                 await store.save(state, "linked_write_started", remote_id)
                 await gateway.write(xml)
-                actual = await gateway.find(remote_id, **find_args)
+                actual = await read_back(gateway, remote_id, step["date"], **find_args)
                 if actual is None: raise LinkedPostingError("Tally has not returned the submitted remote identity; reconcile before retrying")
             elif step["state"] == "prepared":
                 raise LinkedPostingError("An unexpected Tally record already uses this remote identity; reconcile it before adopting it")
@@ -1113,7 +1130,7 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
     # Linking the invoice must not erase or change the original per-delivery details.
     for note in plan:
         rid = note["remote_id"]
-        actual = await gateway.find(rid, source_number=note["number"], voucher_type=note["voucher_type"])
+        actual = await read_back(gateway, rid, note["details"]["date"], source_number=note["number"], voucher_type=note["voucher_type"])
         expected = ET.fromstring(note_xml(v, company, note)).find(".//VOUCHER")
         result = verify_node(actual, expected) if actual is not None else {"verified": False}
         if not result["verified"]:
