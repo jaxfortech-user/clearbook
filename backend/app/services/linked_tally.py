@@ -23,6 +23,7 @@ from app.core.tally_routing import route_tally_xml
 from app.models.voucher import Voucher
 from app.models.client import Client
 from app.models.tally_stock_note import TallyStockNote
+from app.models.audit_log import AuditLog
 from app.services.audit_service import log as audit_log
 from app.services.trading_details import TradingDetails, linked_note_plan, normalize_receipt_notes, normalize_stock_items, validate_note_direction, verify_stock_readback
 
@@ -946,6 +947,16 @@ class PostingStore:
                 raise LinkedPostingError("Posting ownership changed; this worker must stop")
             return copy.deepcopy(row.tally_linked_posting or {})
 
+    async def never_sent(self, step_id, sent_at):
+        """Proof for stops saved by earlier releases: this exact attempt failed on Jaxfor's own lock, which comes before sending."""
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(AuditLog.details).where(AuditLog.entity_id == self.v.id,
+                AuditLog.tenant_id == self.v.tenant_id, AuditLog.action == "linked_recovery_required")
+                .order_by(AuditLog.created_at))).scalars().all()
+        steps = [d.get("step") or {} for d in rows if (d or {}).get("step_id") == step_id]
+        first = next((s for s in steps if s.get("sent_at") == sent_at), {})
+        return "LockNotAvailableError" in str(first.get("last_error") or "")
+
     async def heartbeat(self):
         async with AsyncSessionLocal() as db:
             result = await db.execute(update(Voucher).where(Voucher.id == self.v.id,
@@ -1056,6 +1067,8 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
             if actual is None:
                 if step["state"] == "verified":
                     raise LinkedPostingError("A previously verified Tally record is missing; it will not be recreated automatically")
+                if step.get("sent_at") and hasattr(store, "never_sent") and await store.never_sent(remote_id, step["sent_at"]):
+                    step.pop("sent_at")
                 sent_at = datetime.fromisoformat(step["sent_at"]) if step.get("sent_at") else None
                 if sent_at and now()-sent_at < RECOVERY_COOLDOWN:
                     raise LinkedPostingError("The previous write may still be finishing. Wait five minutes before recovery; do not create another voucher")
@@ -1091,8 +1104,11 @@ async def run_workflow(v, company, gateway, store, now=utcnow):
         except Exception as exc:
             # Preserve 'sending' uncertainty. Persisted verified steps remain immutable evidence.
             step["last_error"] = str(exc)[:500]
+            # It failed before leaving Jaxfor, so there is nothing in Tally to reconcile.
+            unsent = step["state"] == "sending" and getattr(exc, "write_not_sent", False)
+            if unsent: step.pop("sent_at", None)
             if step["state"] != "verified": step["state"] = "verification_required" if step.get("sent_at") else "prepared"
-            await store.save(state, "linked_recovery_required", remote_id)
+            await store.save(state, "linked_write_not_sent" if unsent else "linked_recovery_required", remote_id)
             raise
     # Linking the invoice must not erase or change the original per-delivery details.
     for note in plan:
@@ -1142,7 +1158,9 @@ async def post_linked(v, company, client, attempt_id):
             return {"success": False, "ambiguous": True, "error": "Posting ownership changed or recovery state is unavailable. Refresh before retrying"}
         if not state and isinstance(exc, ConnectionError):
             return {"success": False, "offline": True, "error": str(exc)}
-        return {"success": False, "ambiguous": bool(state), "error": str(exc), "linked_posting": state}
+        from app.services.posting_controls import PostingBusy
+        return {"success": False, "ambiguous": bool(state), "busy": isinstance(exc, PostingBusy), "error": str(exc),
+                "linked_posting": state}
 
 
 async def verify_cancellation(v, client):

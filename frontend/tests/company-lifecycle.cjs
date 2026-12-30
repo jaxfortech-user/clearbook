@@ -43,12 +43,14 @@ const fs=require('node:fs');
   };
   for(const width of [1280,390]){
    reset();const page=await open('ca_admin',width),button=name=>page.getByRole('button',{name,exact:true});
-   // A test mark is chosen when the company is added, and is off by default.
+   // Real or test must be chosen when the company is added. Nothing is assumed.
    await button('Add Client').click();
-   const mark=page.getByRole('checkbox',{name:/made-up test company/});assert.equal(await mark.isChecked(),false);
-   await page.getByPlaceholder('Al Faris Trading LLC').fill('New Test LLC');await page.getByPlaceholder('100234567890003').fill('9');await mark.check();
+   const real=page.getByRole('radio',{name:/Real client/}),mark=page.getByRole('radio',{name:/Made-up test company/});assert.deepEqual([await real.isChecked(),await mark.isChecked()],[false,false]);
+   await page.getByPlaceholder('Al Faris Trading LLC').fill('New Test LLC');await page.getByPlaceholder('100234567890003').fill('9');await page.getByPlaceholder('Office 402, Business Bay, Dubai').fill('Unit 1, Dubai');
+   await button('Add Client').last().click();await page.getByText('Choose whether this is a real client or a test company.').waitFor();assert.equal(calls.length,0);
+   await mark.check();
    await button('Add Client').last().click();await page.getByRole('link',{name:'New Test LLC',exact:true}).waitFor();
-   assert.equal(calls.at(-1)[1].is_test,true);
+   assert.deepEqual([calls.at(-1)[1].is_test,calls.at(-1)[1].address],[true,'Unit 1, Dubai']);
    // Archive says what it does, and a refusal keeps the company in the list.
    await button('Archive Real Client LLC').click();
    const dialog=page.getByRole('dialog');await dialog.getByText('Nothing is deleted').waitFor();assert.equal(await page.getByText('permanently delete').count(),0);

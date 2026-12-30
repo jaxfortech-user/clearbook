@@ -212,6 +212,77 @@ Total AED 210.00
         self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 4), view["run"])
         self.assertEqual(sorted(tally.order), ["Payment", "Purchase", "Receipt", "Sales"])
 
+    async def test_a_busy_company_is_waited_for_and_never_stops_the_month(self):
+        """Another task holds the company at the last moment, first briefly and then for longer than one write waits."""
+        import asyncio
+        from app.models.audit_log import AuditLog
+        for wait, hold in ((8.0, .5), (.3, 1.2)):
+            with self.subTest(hold=hold):
+                if hold > 1:
+                    await self.asyncTearDown(); await self.asyncSetUp()
+                tally, view = await self.ready()
+                original, state = tally.dispatch, dict(armed=False, times=0)
+                async def holder(ready):
+                    async with self.sessions() as other:
+                        await other.execute(select(Client).where(Client.id == "c").with_for_update())
+                        ready.set()
+                        await asyncio.sleep(hold)
+                async def dispatch(client, xml, connector, key):
+                    result = await original(client, xml, connector, key)
+                    root = ET.fromstring(xml)
+                    # The identity check inside the PC lock is the last read before a write takes its locks.
+                    if root.findtext(".//SUBTYPE") == "Company" and "BooksFrom" not in xml and state["times"] < 3:
+                        state["times"] += 1
+                        ready = asyncio.Event()
+                        state["task"] = asyncio.create_task(holder(ready))
+                        await ready.wait()
+                    return result
+                tally.dispatch = dispatch
+                await self.approve(view)
+                with patch("app.services.posting_controls.BUSY_WAIT", wait):
+                    self.assertTrue(await self.work(tally, 300))
+                await state["task"]
+                view = await self.api("month_view", "2026-05")
+                self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 4), view["run"])
+                self.assertEqual(sorted(tally.order), ["Payment", "Purchase", "Receipt", "Sales"])
+                self.assertEqual(state["times"], 3)
+                async with self.sessions() as db:
+                    actions = (await db.scalars(select(AuditLog.action))).all()
+                self.assertNotIn("tally_post_ambiguous", actions)
+                self.assertEqual("tally_write_deferred" in actions, hold > 1)
+
+    async def test_the_month_does_not_recheck_everything_after_every_entry(self):
+        tally, view = await self.ready()
+        async with self.sessions() as db:
+            before = len((await db.scalars(select(AccountingJob.id).where(AccountingJob.action == "prepare"))).all())
+        await self.approve(view)
+        self.assertTrue(await self.work(tally, 200))
+        async with self.sessions() as db:
+            jobs = (await db.scalars(select(AccountingJob).where(AccountingJob.action == "prepare")
+                                     .order_by(AccountingJob.created_at))).all()[before:]
+            last = max(j.updated_at for j in (await db.scalars(select(AccountingJob).where(AccountingJob.action == "post"))).all())
+        self.assertEqual((await self.api("month_view", "2026-05"))["run"]["state"], "completed")
+        self.assertLessEqual(len([j for j in jobs if j.created_at < last]), 2)
+
+    async def test_proof_that_an_older_write_never_left_comes_from_its_own_first_failure(self):
+        from types import SimpleNamespace
+        from app.services.audit_service import log
+        from app.services.linked_tally import PostingStore
+        async with self.sessions() as db:
+            async def fail(entity, step, at, error, tenant="t"):
+                await log(db, "voucher", entity, "linked_recovery_required", client_id="c", tenant_id=tenant,
+                          details=dict(step_id=step, step=dict(sent_at=at, last_error=error)))
+                await db.flush()
+            lock = "<class 'asyncpg.exceptions.LockNotAvailableError'>: could not obtain lock on row"
+            await fail("a", "n1", "T1", lock); await fail("a", "n1", "T1", "A prior linked write remains uncertain.")
+            await fail("b", "n1", "T1", "lost"); await fail("b", "n1", "T1", lock)
+            await fail("d", "n1", "T1", lock, tenant="other")
+            await db.commit()
+        for entity, step, at, wanted in (("a", "n1", "T1", True), ("a", "n1", "T2", False), ("a", "n2", "T1", False),
+                                         ("b", "n1", "T1", False), ("d", "n1", "T1", False), ("e", "n1", "T1", False)):
+            store = PostingStore(SimpleNamespace(id=entity, tenant_id="t", client_id="c"), "x", "y")
+            self.assertEqual(await store.never_sent(step, at), wanted, (entity, step, at))
+
     async def test_an_entry_that_did_reach_tally_is_adopted_not_repeated(self):
         """The answer was lost after Tally saved the entry. Resuming must find it, not send it again."""
         tally, view = await self.ready()
