@@ -44,6 +44,9 @@ TOTALS = ("subtotal", "vat_amount", "total_amount")
 
 # Matched against the check's own message, most specific first: (text, title, why, fields to show).
 PLAIN = (
+    ("is not linked to it", "Which invoice does this money settle?",
+     "The page names an invoice, but Jaxfor cannot match it to exactly one uploaded invoice of this party for this amount. "
+     "Check that the invoice is uploaded, then choose it on the document.", ()),
     ("more than one entry exists", "Did this document go in twice?",
      "Jaxfor made more than one entry from it. Only one may be posted.", ()),
     ("could not be read", "Can you upload a clearer copy?",

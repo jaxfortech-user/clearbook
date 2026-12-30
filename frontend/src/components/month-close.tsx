@@ -89,7 +89,7 @@ function ReturnChoice({decision,busy,save}:{decision:Extract<Decision,{kind:"ret
   const done=moved===false||moved===true&&!missing.length&&open.every(l=>picked[l.key]);
   return <form className={styles.decision} onSubmit={e=>{e.preventDefault();save({seen:decision.seen,moved,places:moved?
       Object.fromEntries(open.map(l=>[l.key,l.places[Number(picked[l.key])]])):{}});}}>
-    <p>{decision.lines.map(l=>`${l.quantity} ${l.unit} ${l.name}`).join(", ")} from invoice {decision.original}. The credit note does not name a return note.</p>
+    <p>{decision.lines.map(l=>`${l.quantity} ${l.unit} ${l.name}`).join(", ")} from invoice {decision.original}.</p>
     <fieldset><legend className={styles.hidden}>Goods movement</legend>
       <label><input type="radio" name="moved" checked={moved===true} onChange={()=>setMoved(true)}/> {decision.supplier?"Yes, we sent them back. Reduce stock.":"Yes, we have them back. Add them to stock."}</label>
       <label><input type="radio" name="moved" checked={moved===false} onChange={()=>setMoved(false)}/> No, only the price changed. Leave stock as it is.</label></fieldset>
@@ -211,7 +211,7 @@ export function MonthClose({client,admin,revision,tools,available,changed}:{clie
 
   const found=todo.findIndex(e=>e.document_id===current),place=Math.max(0,found),e=todo[place];
   const asset=e?.decision?.kind==="asset";
-  const heading:Record<StepKey,string>={documents:`Is ${title} complete?`,setup:steps.length?"Set up this company once":"This company is set up",
+  const heading:Record<StepKey,string>={documents:`Is ${title} complete?`,setup:steps.length?"Set up this company once":data.preparing?"Checking what this company needs":"This company is set up",
     fix:todo.length?`Question ${place+1} of ${todo.length}`:"Nothing left for you to fix",check:"Do these totals look right?",
     post:running?"Posting to Tally":admin?"Approve once, and Jaxfor posts everything":"Your CA approves and posts",bank:"Match the bank statement"};
   const panelBelow=active==="setup"&&admin&&(steps.length>0||masters);
@@ -256,7 +256,7 @@ export function MonthClose({client,admin,revision,tools,available,changed}:{clie
                 <Link href={`/documents/${d.document_id}`}>{d.file}</Link></li>)}</ul></details></div>
           </li>)}</ol>
           {!admin&&<p>A CA administrator completes company setup. You can carry on with the next step.</p>}</>
-        :<><p>No document is waiting for a missing account, stock item or company setting.</p>
+        :<><p>{data.preparing?"Jaxfor is still checking some documents. Anything this company needs appears here.":"No document is waiting for a missing account, stock item or company setting."}</p>
           {admin&&!masters&&<button onClick={()=>setMasters(true)}>Review Tally masters anyway</button>}</>}
       </>}
 

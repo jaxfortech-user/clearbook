@@ -109,6 +109,12 @@ async def prepare_return_stock(db, doc, stock, voucher_type, *, decision=None):
     if not references and confirmed(doc):
         client = await db.get(Client, doc.client_id)
         return confirmed_stock(doc, client, original, stock, already)
+    if not references:
+        from app.services.document_links import proven_return
+        client = await db.get(Client, doc.client_id)
+        proof = await proven_return(db, doc, client, original, stock)
+        if proof:
+            return confirmed_stock(doc, client, original, stock, already, proof)
     if len(references) != 1:
         raise HTTPException(422,'A physical return needs one explicit supporting return note reference')
     number = next(iter(references))

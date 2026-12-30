@@ -82,11 +82,11 @@ def choose(options, quantity, saved):
     return fits[0] if len(fits) == 1 else None
 
 
-def confirmed_stock(doc, client, original, stock, already):
-    """Stock lines for a confirmed return, checked against the original invoice."""
+def confirmed_stock(doc, client, original, stock, already, review=None):
+    """Stock lines for a confirmed or proven return, checked against the original invoice."""
     from app.services.return_stock import item_key, unit_key
     from app.services.trading_details import StockLine, normalize_stock_items
-    review = confirmed(doc)
+    review = review or confirmed(doc)
     if review["moved"] is False:
         return []
     source = normalize_stock_items(original.stock_items, original.voucher_type)
