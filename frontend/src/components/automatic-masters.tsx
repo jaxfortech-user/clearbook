@@ -134,6 +134,7 @@ export function AutomaticMasters(props: Props) {
   }).map(e=>e.message) ?? plan?.warnings ?? [];
   const staged = (plan?.exceptions?.length ?? pending.length) - pending.length;
   const [retry, setRetry] = useState(0);
+  const [stockGroup, setStockGroup] = useState("");
   const [mappingChoices, setMappingChoices] = useState<Record<string,string>>({});
   useEffect(() => {
     if (!count || running || discovering || busy || preview || error) return;
@@ -160,6 +161,15 @@ export function AutomaticMasters(props: Props) {
     try { await action(); }
     catch (e) { setError(e instanceof Error ? e.message : "Unable to review masters."); }
   });
+  // One company question: goods with no group yet, whose name, unit and quantities are otherwise clear.
+  const ungrouped = (plan?.items ?? []).filter(i => !i.existing && !i.selected && i.confidence >= 65 && i.parent_group.trim().toLowerCase() === "primary"
+    && !i.match_candidates?.length && !i.warehouses?.some(w => !w.verified && !selection.warehouses.some(v => v.source === w.name)));
+  function groupAll(name: string) {
+    if (!plan) return;
+    // Reuse the spelling Tally already has.
+    const group = plan.stock_groups?.find(g => g.toLowerCase() === name.toLowerCase()) ?? name;
+    edit({ items: plan.items.map(i => ungrouped.includes(i) ? { ...i, parent_group: group, selected: true, reason: "Chosen for this company" } : i) });
+  }
   function generate() {
     void run(async () => {
       setPreview(undefined);
@@ -294,6 +304,15 @@ export function AutomaticMasters(props: Props) {
         </section>}
 
         {plan.items.some(item => !item.existing) && <p className="mb-2 text-sm">Review suggested groups and units before approval. Unchecked items stay out of Tally. You can edit their settings before selecting them.</p>}
+        {ungrouped.length > 1 && <section className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3" aria-label="Stock group">
+          <h3 className="font-semibold">What kind of goods are these {ungrouped.length} items?</h3>
+          <p>Tally keeps similar goods together under a stock group, such as Kitchenware or Spare parts. Answer once for all of them. You can still change one item below.</p>
+          <label className="block">Stock group for all {ungrouped.length} items <input list="company-stock-groups" maxLength={100} value={stockGroup}
+            onChange={e => setStockGroup(e.target.value)} /></label>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button type="button" disabled={!stockGroup.trim()} onClick={() => groupAll(stockGroup.trim())}>Use this group for all {ungrouped.length}</Button>
+            <Button type="button" variant="outline" onClick={() => groupAll("Primary")}>Keep them without a group</Button></div>
+        </section>}
         {!plan.items.length && <p>Extract item invoices with quantities and units or prepare stock vouchers to suggest items.</p>}
         <datalist id="company-stock-groups">{plan.stock_groups?.map(g=><option key={g} value={g}/>)}</datalist>
         <div className="max-h-72 divide-y overflow-auto">{plan.items.map((item, index) => {

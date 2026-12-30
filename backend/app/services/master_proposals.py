@@ -501,6 +501,13 @@ def propose(client, catalog, nodes, saved, parties, documents, banks, pending):
                                if r["source"] == "Tally"):
                 ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
                 ledger_evidence[key("Bank Charges")].append(proof(doc, "transactions", fee[0], fee[1], score))
+            from app.services.bookkeeping_policy import capital_receipt
+            capital = capital_receipt(data) if doc.declared_side == "our_receipt_voucher" else None
+            if capital:
+                known = next((r["name"] for r in ledgers.values() if r["group"] == "Capital Account"
+                              and equivalent_account(r["name"]) == equivalent_account(capital)), capital)
+                ledger(known, "Capital Account", doc.file_name, score=score)
+                ledger_evidence[key(known)].append(proof(doc, "offset_ledger", known, capital, score))
             if doc.declared_side == "bank_charges_voucher":
                 ledger("Bank Charges", "Indirect Expenses", doc.file_name, score=score)
             if doc.declared_side == "bank_interest_received_voucher":

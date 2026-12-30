@@ -140,6 +140,13 @@ class AccountingQueueTests(unittest.IsolatedAsyncioTestCase):
         await recover_pending_source(self.db, self.doc, self.user)
         self.assertEqual(self.doc.extracted_data["buyer_trn"], self.client.trn)
         self.assertEqual(self.session.query(AuditLog).filter_by(action="source_recovered").count(), 1)
+        # Numbers put right by another check must not leave the old warning behind.
+        right = {**self.doc.extracted_data, "trn_review": [{"field": "vendor_trn"}, {"field": "buyer_trn"}]}
+        self.doc.extracted_data = right
+        self.session.commit()
+        await recover_pending_source(self.db, self.doc, self.user)
+        self.session.refresh(self.doc)
+        self.assertEqual(self.doc.extracted_data, {**right, "trn_review": []})
 
     async def test_scoped_refresh_is_dry_by_default_and_idempotent(self):
         from scripts import refresh_documents as batch

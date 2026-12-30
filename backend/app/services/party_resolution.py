@@ -46,6 +46,11 @@ def extract_text(path: str) -> str:
         return ""
 
 
+# "Date of supply: 18 Apr 2026 / DN-5 / Dubai, UAE" ends like an address but is a fact about the invoice.
+OTHER_FACT = re.compile(r"^\s*(?!address\b)[^\W\d][^\d:,]{1,40}:\s*\S"
+                        r"|\b(?:\d{1,2}[\s/.-](?:\d{1,2}|[A-Za-z]{3,9})[\s/.-]\d{4}|\d{4}-\d{2}-\d{2})\b", re.I)
+
+
 def _name_from_line(text: str) -> str:
     text = TRN_RE.split(text, 1)[0].strip(" ,|:/")
     return text
@@ -110,7 +115,7 @@ def _labelled_blocks(lines: list) -> list:
                 break
             # Some PDFs print the address after the TRN. Keep those lines
             # with this party so the next column cannot inherit its address.
-            while cursor < len(lines) and looks_like_address(lines[cursor]):
+            while cursor < len(lines) and looks_like_address(lines[cursor]) and not OTHER_FACT.search(lines[cursor]):
                 content.append(lines[cursor])
                 cursor += 1
             name = next((_name_from_line(value) for value in content
@@ -164,7 +169,7 @@ def _counterparty_mailing(counter):
     street, _, city = location[1].rpartition(",")
     if street.strip():
         lines.append(street.strip())
-    if not lines or not city.strip():
+    if not lines or not city.strip() or re.search(r"[\d:/]", city) or any(OTHER_FACT.search(line) for line in lines):
         return {}
     return {"counterparty_address": "\n".join(lines), "counterparty_city": city.strip(),
             "counterparty_country": location[2]}

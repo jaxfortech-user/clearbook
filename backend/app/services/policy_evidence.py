@@ -236,6 +236,17 @@ def document_scope(data, document_type=None):
     return "tax"
 
 
+def supporting_rate(data, text, trn):
+    """The one VAT rate a supporting record prints, or None when its readings disagree."""
+    found = {number(r,rate=True) for r in re.findall(r"\bVAT\b(?:\s+at)?\s*\(?\s*(\d{1,2}(?:\.\d{1,2})?)\s*%", text, re.I)}
+    found |= {Decimal(str(r)) for r in inline_rates(data,trn)}
+    if data.get("vat_rate") is not None:
+        found.add(number(data["vat_rate"],rate=True))
+    found |= {number(line["vat_rate"],rate=True) for line in data.get("line_items") or []
+              if isinstance(line,dict) and line.get("vat_rate") is not None}
+    return float(next(iter(found))) if len(found) == 1 and None not in found else None
+
+
 # Faults inside one document's own sums. Identity, direction, rate and reference
 # conflicts are not here: those can mean the document says something else.
 ARITHMETIC = frozenset({"tax_conflict", "total_conflict", "line_conflict"})
@@ -257,8 +268,11 @@ def observation(data, trn, document_type=None):
                       or bool(re.search(r"\b(?:VAT|value added tax)\b", text, re.I)
                               and "%" in text) or bool(inline_rates(data,trn)))
         roles = supporting_roles(lines,trn)
-        return {"issue": "tax_scope_conflict" if tax_signal else scope+"_document",
-                "document_roles":roles, "scope":scope}
+        result = {"issue": "tax_scope_conflict" if tax_signal else scope+"_document",
+                  "document_roles":roles, "scope":scope}
+        if tax_signal and scope == "supporting" and (rate := supporting_rate(data,text,trn)) is not None:
+            result["supporting_rate"] = rate
+        return result
     diagnostics = {}
     role = identity(lines,data,trn,diagnostics)
     kind = str(document_type or data.get("document_type") or "").strip().lower()
@@ -384,6 +398,13 @@ def summarize(documents, trn, *, truncated=False):
             if item["role"] == "issuer":
                 issuer_rates[str(value)] += 1
 
+    # A bank fee or an order that prints the invoices' own rate agrees with them. Any other rate still conflicts.
+    for source in sources:
+        if source.get("issue") == "tax_scope_conflict" and rates.keys() == {str(source.get("supporting_rate"))}:
+            source["issue"] = "supporting_document"
+            issues["tax_scope_conflict"] -= 1
+            issues["supporting_document"] += 1
+    issues = +issues
     return dict(verified_at=datetime.now(timezone.utc).isoformat(),assets=assets,rates=dict(rates),issuer_rates=dict(issuer_rates),currencies=dict(currencies),
                 issues=dict(issues),sources=sources,documents_checked=len(documents),truncated=truncated,
                 multiple_rates=len(rates)>1,

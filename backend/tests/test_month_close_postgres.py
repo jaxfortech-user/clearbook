@@ -441,6 +441,39 @@ Total AED {amount * 1.05:.2f}
         async with self.sessions() as db:
             self.assertEqual([n.kind for n in (await db.execute(select(MonthNote))).scalars()], ["question"])
 
+    async def test_the_owners_money_leaves_a_party_draft_and_posts_to_capital(self):
+        from tests.test_first_month_setup import CAPITAL
+        from app.models.audit_log import AuditLog
+        await self.seed()
+        text = CAPITAL.replace("Oasis Test Bank - 407", BANK)
+        ledgers = {**LEDGERS, "Owner Capital": "Capital Account"}
+        async with self.sessions() as db:
+            self.add(db, "capital", "Receipt", date(2026, 5, 1), "Owner - Harbor", "RC-1", 25000, 0,
+                     [(BANK, 25000, True), ("Owner - Harbor", 25000, False)],
+                     dict(currency="AED", document_type="receipt", buyer_name="Owner - Harbor", vendor_name=OWN, bank_account=BANK,
+                          source_text=text, source_text_method="pdf_text"), "our_receipt_voucher")
+            old = (await db.execute(select(Voucher).where(Voucher.document_id == "capital"))).scalar_one()
+            old.bill_ref = None  # As prepared for a receipt that settles no invoice.
+            db.add(AuditLog(entity_type="voucher", entity_id=old.id, client_id="c", tenant_id="t", action="created_from_document"))
+            client = await db.get(Client, "c")
+            client.tally_setup = {**client.tally_setup, "catalog": {**client.tally_setup["catalog"], "ledger_names": list(ledgers),
+                                  "ledger_groups": {k.casefold(): v for k, v in ledgers.items()}}}
+            await db.commit()
+            old = old.id
+        tally = Tally()
+        with patch.dict(LEDGERS, {"Owner Capital": "Capital Account"}):
+            view = await self.prepare(tally)
+            entry = next((i for i in view["clean"] if i["document_id"] == "capital"), None)
+            self.assertIsNotNone(entry, view["exceptions"])
+            self.assertEqual((entry["party"], [(l["ledger"], l["debit"], l["amount"], l["bill"]) for l in entry["lines"]]),
+                             ("Owner Capital", [(BANK, True, "25000.00", ""), ("Owner Capital", False, "25000.00", "")]))
+            await self.approve(view)
+            self.assertTrue(await self.work(tally, 250))
+        async with self.sessions() as db:
+            rows = (await db.execute(select(Voucher).where(Voucher.document_id == "capital"))).scalars().all()
+            self.assertEqual({v.id == old: v.status for v in rows}, {True: "rejected", False: "synced_to_tally"})
+            self.assertTrue(next(v for v in rows if v.id != old).tally_verified_at)
+
     async def test_company_setup_is_named_once_for_the_documents_it_holds(self):
         from app.models.accounting_work import AccountingReview
         await self.seed()
