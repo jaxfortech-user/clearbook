@@ -23,7 +23,27 @@ def printed_settlements(data):
         numbered = any(c.isdigit() for c in ref) and (any(c.isalpha() for c in ref) or bool(labelled) and len(ref) >= 3)
         if numbered and ref.casefold() not in own:
             result.setdefault(ref.casefold(), ref)
+    for ref in _settled_table(str(data.get('source_text') or '')):
+        if ref.casefold() not in own:
+            result.setdefault(ref.casefold(), ref)
     return list(result.values())
+
+
+def _settled_table(text):
+    """Numbers in the first column of a printed table of settled bills, one cell per line."""
+    lines, found = [" ".join(line.split()) for line in text.splitlines() if line.strip()], []
+    for i, line in enumerate(lines):
+        if not re.fullmatch(r'(?:(?:invoice|bill)s?\s+(?:settled|paid|cleared)|(?:settled|paid|cleared)\s+(?:invoice|bill)s?)', line, re.I):
+            continue
+        at = i+1
+        while at < len(lines) and at <= i+4 and not any(c.isdigit() for c in lines[at]):
+            at += 1
+        columns = at-i-1
+        while columns and at+columns < len(lines) and re.fullmatch(r'[A-Z0-9][A-Z0-9/_-]*\d[A-Z0-9/_-]*', lines[at], re.I) \
+                and all(re.fullmatch(r'(?:[A-Z]{3}\s+)?-?[\d,]+\.\d{2}', cell) for cell in lines[at+1:at+1+columns]):
+            found.append(lines[at])
+            at += columns+1
+    return found
 
 
 CAPITAL_HEADING = re.compile(r"(?:(?:owner|partner|shareholder)(?:['\u2019]?s)?\s+)?capital\s+(?:contribution|introduction|introduced|injection)"

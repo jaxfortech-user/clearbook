@@ -206,6 +206,12 @@ async def link_printed_settlement(db, doc, v, client, user):
         return
     data=settlement_reference(doc.extracted_data or {})
     ref=str(data.get('settles_invoice_number') or '').strip()
+    from app.services.bookkeeping_policy import capital_receipt
+    if not ref and not data.get('settlement_reference_review') and not capital_receipt(data):
+        # No familiar wording. Look for a bill this company already knows, and prove that it fits.
+        from app.services.document_links import known_settlement
+        ref=await known_settlement(db,doc,v,client) or ''
+        if ref: data={**data,'settles_invoice_number':ref,'settlement_reference_source':'known bill number printed on the document'}
     rows=[i for i,e in enumerate(entries) if e.get('is_debit') is (v.voucher_type=='Payment')]
     if not ref or data.get('settlement_reference_review') or len(rows)!=1:
         return
@@ -235,14 +241,12 @@ async def check_settlement_link(db, doc, v, client):
         return
     text=str(data.get('source_text') or '')
     named=printed_settlements(data)
+    from app.services.bookkeeping_policy import capital_receipt
+    if capital_receipt(data): return
     if text and not named:
-        # Any wording: does the page print the number of this party's own invoice?
-        refs=(await db.execute(select(Voucher.bill_ref).where(Voucher.tenant_id==client.tenant_id,
-            Voucher.client_id==client.id,Voucher.voucher_type.in_(['Sales','Purchase','Credit Note','Debit Note']),
-            func.lower(Voucher.party_name)==str(v.party_name or '').strip().casefold(),
-            Voucher.status.notin_(['rejected','voided','cancelled_in_tally'])))).scalars().all()
-        named=sorted({r.strip() for r in refs if r and len(r.strip())>=4 and
-                      re.search(r'(?<![\w/-])'+re.escape(r.strip())+r'(?![\w/-])',text,re.I)})
+        # Any wording: a known bill of this party, or a number shaped like one that is not uploaded.
+        from app.services.document_links import printed_bills, unexplained
+        named=sorted(await printed_bills(db,doc,v,client)) or unexplained(data)
     if named:
         message=(f"This {'receipt' if v.voucher_type=='Receipt' else 'payment'} names {', '.join(named[:4])} but is not linked to it. "
                  "Confirm the settled invoice on the document.")

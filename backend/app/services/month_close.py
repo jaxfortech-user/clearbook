@@ -260,14 +260,20 @@ async def return_question(db, row, entry, client):
         func.lower(Voucher.bill_ref) == key(entry["original"]), func.lower(Voucher.party_name) == key(entry["party"])))).all()
     if len(originals) != 1:
         return None
+    from app.services.document_links import return_note, return_places
     options, lines = places(originals[0], client), []
+    # The uploaded return note already answers this when it proves the same goods, invoice and parties.
+    note, problem = await return_note(db, row.doc, entry["original"], stock)
+    if note and not problem and return_places(note, client, options, stock):
+        return None
     for item in stock:
         k, quantity = item_key(item.get("name")), Decimal(str(item["quantity"]))
         held = [dict(godown=g, batch=b) for (g, b), q in (options.get(k) or {}).items() if q >= quantity]
         lines.append(dict(key=k, name=item["name"], quantity=str(quantity.normalize()), unit=item.get("per") or "", places=held,
                           chosen=bool(choose(options.get(k), quantity, None))))
     return dict(kind="return", seen=row.doc.updated_at.isoformat(), original=entry["original"], supplier=entry["type"] == "Debit Note",
-                lines=lines, message="The credit note does not name a return note.")
+                lines=lines, message=problem or ("The return note does not say which warehouse." if note else
+                                                 "Jaxfor found no return note for this credit note."))
 
 
 async def build_plan(db, client, month):

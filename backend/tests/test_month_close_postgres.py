@@ -441,6 +441,112 @@ Total AED {amount * 1.05:.2f}
         async with self.sessions() as db:
             self.assertEqual([n.kind for n in (await db.execute(select(MonthNote))).scalars()], ["question"])
 
+    async def test_a_payment_links_by_the_bill_number_whatever_the_wording(self):
+        from app.services.accounting_pipeline import check_settlement_link
+        from app.services.document_links import known_settlement
+        await self.seed()
+        async with self.sessions() as db:
+            client, pay, doc = await db.get(Client, "c"), await db.get(Voucher, "v-pay"), await db.get(Document, "pay")
+            db.add_all([Document(id="late", tenant_id="t", client_id="c", file_name="late.pdf", status="extracted", content_hash="late",
+                                 declared_side="supplier_invoice", extracted_data=dict(document_type="purchase_invoice", document_number="WB-77",
+                                 vendor_name=SUPPLIER, buyer_name=OWN, total_amount=900)),
+                        Document(id="else", tenant_id="t", client_id="c", file_name="else.pdf", status="extracted", content_hash="else",
+                                 declared_side="supplier_invoice", extracted_data=dict(document_type="purchase_invoice", document_number="QQ-88",
+                                 vendor_name="Another Supplier LLC", buyer_name=OWN, total_amount=900))])
+            await db.flush()
+            async def ask(text, amount=3150):
+                pay.amount = amount
+                doc.extracted_data = dict(document_type="payment_voucher", document_number="PV-1", source_text=text, vendor_name=SUPPLIER)
+                return await known_settlement(db, doc, pay, client)
+            for text in ("Remittance slip PV-1\nBeing full and final for yours WB-1 of 4 May", "Bills cleared\nWB-1\n3,150.00",
+                         "Papers knocked off today: WB-1.", "WB-1", "Zahlung zu Rechnung WB-1", "Paid. Your ref (WB-1)"):
+                self.assertEqual(await ask(text), "WB-1", text)
+            self.assertEqual(await ask("Knocked off WB-77", 900), "WB-77")          # uploaded, not prepared yet
+            self.assertEqual(await ask("Part money towards WB-1", 100), "WB-1")
+            for text, amount in (("Knocked off WB-1", 3150.02), ("Knocked off WB-1 and WB-77", 3150), ("Knocked off QQ-88", 900),
+                                 ("Knocked off WB-10", 3150), ("Knocked off AWB-1", 3150), ("Our own slip PV-1", 3150), ("", 3150)):
+                self.assertIsNone(await ask(text, amount), text)
+            # A page that speaks of a bill nobody has uploaded is never offered as a payment on account.
+            pay.ledger_entries = [{k: v for k, v in e.items() if k != "bill_ref"} for e in pay.ledger_entries]
+            await ask("Bills cleared: ZK-2026/19\nBank account AB-0099\nCheque CHQ-2604-001")
+            with self.assertRaises(HTTPException) as caught:
+                await check_settlement_link(db, doc, pay, client)
+            self.assertIn("names ZK-2026/19 but", caught.exception.detail)
+            await ask("Advance for July work. Account AB-0099. Cheque CHQ-2604-001. No invoice yet.")
+            await check_settlement_link(db, doc, pay, client)
+
+    def test_an_item_code_may_be_missing_but_never_different(self):
+        from app.services.document_links import same_item
+        for a, b, same in (("JC-07 Stainless steel whisk", "Stainless steel whisk", True), ("Stainless steel whisk", "Stainless Steel Whisk (JC-07)", True),
+                           ("JC-07 Stainless steel whisk", "JC-08 Stainless steel whisk", False), ("Steel whisk", "Stainless steel whisk", False),
+                           ("Bottle 500 ml", "Bottle 250 ml", False), ("Bottle 500ml", "Bottle", False), ("JC-07", "JC-08", False), ("", "", True)):
+            self.assertEqual(same_item(dict(description=a), b), same, (a, b))
+        self.assertFalse(same_item(dict(description="Whisk", sku="JC-08"), "JC-07 Whisk"))
+
+    async def test_an_uploaded_return_note_answers_for_the_credit_note(self):
+        from app.services.linked_tally import TallyGateway
+        await self.seed()
+        trns = f"TRN: {SUPPLIER_TRN}\nTRN: {OWN_TRN}\n"
+        async with self.sessions() as db:
+            self.purchase(db, "belts", "CF-1", "Drive belt DB-8", "Purchase Account", quantity=10, price=65)
+            await db.flush()
+            original = await db.get(Voucher, "v-belts")
+            original.invoice_subtype = "item_invoice"
+            original.stock_items = [dict(name="Drive belt DB-8", quantity="10", per="Pcs", unit_price="65", amount="650",
+                                         ledger_name="Purchase Account", godown="Main Location", batch="")]
+            self.credit(db, "back", "CF-CN-1", "CF-1", "Drive belt DB-8", 65, supplier=True)
+            await db.flush()
+            back = await db.get(Document, "back")
+            back.extracted_data = {**back.extracted_data, "source_text": back.extracted_data["source_text"] + "\nSupply 25 May 2026 / GR-55 / Dubai"}
+            day = back.extracted_data["document_date"]
+            # Unfamiliar words throughout. Only the numbers, companies, date and goods can prove it.
+            db.add(Document(id="slip", tenant_id="t", client_id="c", file_name="slip.pdf", status="extracted", content_hash="slip",
+                document_type="supporting_file", extracted_data=dict(document_type="supporting_file", document_number="GR-55", document_date=day,
+                    source_text_method="pdf_text", source_text=f"Outward gate slip\nGR-55\n{trns}Faulty pieces returned with driver. Bought under CF-1.",
+                    line_items=[dict(description="DB-8 Drive belt", quantity=1, unit="Pcs")])))
+            await db.commit()
+        catalog = dict(company=OWN, company_guid="g", synced_at=datetime.utcnow().isoformat() + "+00:00", tracking_enabled=True,
+                       stock_items=[dict(name="Drive belt DB-8", unit="Pcs", parent="Belts", batchwise=False)], units=["Pcs"],
+                       unit_precision={"Pcs": 0}, godowns=["Main Location"], batches={"Drive belt DB-8": []}, stock_groups=["Belts"],
+                       ledger_names=list(LEDGERS), ledger_groups={k.casefold(): v for k, v in LEDGERS.items()})
+        async def masters(*args, **kwargs): return copy.deepcopy(catalog)
+        async def refresh(*args, **kwargs): return copy.deepcopy(catalog)
+        async def none(*args, **kwargs): return []
+        async def change(**values):
+            async with self.sessions() as db:
+                slip = await db.get(Document, "slip")
+                slip.extracted_data = {**slip.extracted_data, **values}
+                await db.commit()
+        async def question():
+            view = await self.api("month_view", "2026-05")
+            return next((i["decision"]["message"] for i in view["exceptions"] if i["document_id"] == "back" and i.get("decision")), None)
+        with patch.object(TallyGateway, "inventory_masters", masters), patch.object(TallyGateway, "availability_issues", none), \
+                patch("app.services.company_setup.refresh_company", refresh), \
+                patch.object(TallyGateway, "stock", lambda self, items: self._held(items), create=True), \
+                patch.object(TallyGateway, "_held", held, create=True):
+            tally = Tally()
+            view = await self.prepare(tally)
+            self.assertIn("back", [i["document_id"] for i in view["clean"]], view["exceptions"])
+            good = [dict(description="Drive belt DB-8", quantity=1, unit="Pcs")]
+            for wrong, reason in ((dict(line_items=[dict(good[0], quantity=2)]), "different quantity"),
+                                  (dict(line_items=good+[dict(description="Oil", quantity=1)]), "different items"),
+                                  (dict(document_date="2026-05-01"), "dates"),
+                                  (dict(source_text="Outward gate slip\nGR-55\nreturned CF-1 TRN: 100000099999999"), "found no return note")):
+                async with self.sessions() as db:
+                    before = {k: (await db.get(Document, "slip")).extracted_data.get(k) for k in wrong}
+                await change(**wrong)
+                self.assertIn(reason, await question())
+                await change(**before)
+            self.assertIsNone(await question())
+            await self.approve(await self.api("month_view", "2026-05"))
+            self.assertTrue(await self.work(tally, 300))
+            view = await self.api("month_view", "2026-05")
+            self.assertEqual((view["run"]["state"], view["run"]["posted"]), ("completed", 6), (view["run"], view["exceptions"]))
+        note = tally.vouchers[-1]
+        self.assertEqual(note.findtext("VOUCHERTYPENAME"), "Debit Note")
+        batch = note.find(".//BATCHALLOCATIONS.LIST")
+        self.assertEqual((batch.findtext("GODOWNNAME"), batch.findtext("BATCHNAME")), ("Main Location", "Primary Batch"))
+
     async def test_the_owners_money_leaves_a_party_draft_and_posts_to_capital(self):
         from tests.test_first_month_setup import CAPITAL
         from app.models.audit_log import AuditLog
