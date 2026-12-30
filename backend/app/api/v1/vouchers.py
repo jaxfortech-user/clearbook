@@ -1010,6 +1010,7 @@ async def dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, re
         verification = await _verify_tally_voucher(
             client_lock, client_lock.tally_company, str(v.id), v.voucher_date,
             entries=entries, narration=v.narration or "", bill_ref=v.bill_ref,
+            dispatch_details=getattr(v, "dispatch_details", None),
             reference_invoice=v.reference_invoice, stock_items=v.stock_items,
             invoice_subtype=v.invoice_subtype, voucher_type=v.voucher_type,
             tally_master_id=v.tally_voucher_id,
@@ -1130,6 +1131,7 @@ async def dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, re
                     tally_client_obj, tally_company, str(v.id), v.voucher_date,
                     entries=v.approved_entries or v.ledger_entries or [], narration=v.narration or "",
                     voucher_number=v.voucher_number, bill_ref=v.bill_ref, stock_items=v.stock_items,
+                    dispatch_details=getattr(v, "dispatch_details", None),
                     delivery_notes=None if (v.voucher_type or "").lower() == "purchase" else v.delivery_notes,
                     receipt_notes=normalize_receipt_notes(getattr(v, "receipt_notes", None) or
                         (v.delivery_notes if (v.voucher_type or "").lower() == "purchase" else [])),
@@ -1149,7 +1151,8 @@ async def dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, re
         tally_result["status"] = v.status
         await audit_log(db, "voucher", v.id, "tally_verified" if verified else "tally_verify_failed",
                         client_id=v.client_id,
-                        tenant_id=v.tenant_id, actor=current_user.email, details={"attempt_id": attempt_id, "tally_voucher_id": v.tally_voucher_id, "verified": verified})
+                        tenant_id=v.tenant_id, actor=current_user.email, details={"attempt_id": attempt_id, "tally_voucher_id": v.tally_voucher_id, "verified": verified,
+                                 "failed_checks": [k for k, ok in (verification.get("checks") or {}).items() if not ok]})
         if verified:
             # Queue statement refreshes in the same transaction as the
             # verified posting. The durable worker performs Clearbook-only
@@ -1179,7 +1182,8 @@ async def dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, re
         v.tally_verified_at = None
         v.tally_post_started_at = None
         v.tally_verification = {"verified": False, "reason": "Tally write response was ambiguous; reconcile before retrying.",
-                                "attempt_id": attempt_id, "error": str(tally_result.get("error", ""))[:500]}
+                                "attempt_id": attempt_id, "error": str(tally_result.get("error", ""))[:500],
+                                "checks": (tally_result.get("verification") or {}).get("checks") or {}}
         v.updated_at = datetime.utcnow()
         tally_result["status"] = v.status
         tally_result["recovery_required"] = True
@@ -1358,6 +1362,7 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
             verification = await _verify_tally_voucher(
                 client_obj, company, str(v.id), v.voucher_date, entries=entries,
                 narration=v.narration or "", bill_ref=v.bill_ref,
+                dispatch_details=getattr(v, "dispatch_details", None),
                 reference_invoice=v.reference_invoice, stock_items=v.stock_items,
                 invoice_subtype=v.invoice_subtype, voucher_type=v.voucher_type,
                 tally_master_id=v.tally_voucher_id,
@@ -1367,7 +1372,10 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
             if verification.get("verified"):
                 return {"success": True, "tally_voucher_id": verification["tally_master_id"],
                         "verification": verification, "reconciled_existing": True}
-            return {"success": False, "error": "Existing posting could not be reconciled; nothing was written to Tally.",
+            failed = ", ".join(name.replace("_", " ") for name, passed in (verification.get("checks") or {}).items() if not passed)
+            return {"success": False, "error": "This entry is in Tally, but these details differ from the approved entry: "
+                        f"{failed}. Nothing was written." if failed else
+                        "Existing posting could not be reconciled; nothing was written to Tally.",
                     "verification": verification}
 
         stock_items = _normalize_entries(v.stock_items) if getattr(v, "stock_items", None) else []
@@ -1555,7 +1563,7 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
                                 entries=None, narration: str = "", voucher_number: str | None = None,
                                 bill_ref: str | None = None, reference_invoice: str | None = None,
                                 stock_items=None, delivery_notes=None, invoice_subtype=None, receipt_notes=None,
-                                tally_master_id=None, voucher_type=None, validation_only=False) -> dict:
+                                tally_master_id=None, voucher_type=None, validation_only=False, dispatch_details=None) -> dict:
     """Read back a posted voucher and compare identity, date, narration, ledgers, values and bill refs."""
     if not voucher_id or client_obj is None or voucher_date is None:
         return {"verified": False, "reason": "Missing Tally connection or voucher identity"}
@@ -1629,7 +1637,13 @@ async def _verify_tally_voucher(client_obj, company: str, voucher_id: str, vouch
             checks["voucher_type"] = child_text(node, "VOUCHERTYPENAME").casefold() == voucher_type.casefold()
         tally_date = child_text(node, "DATE")
         checks["date"] = tally_date == voucher_date.strftime("%Y%m%d")
-        checks["narration"] = child_text(node, "NARRATION") == narration.strip()
+        # The invoice builder adds dispatch and note details to the narration. Compare what was sent.
+        from app.api.v1.tally import _apply_dispatch, _dispatch_payload
+        sent, _ = _apply_dispatch(narration, _dispatch_payload(delivery_notes, dispatch_details, receipt_notes=receipt_notes))
+        allowed = {" ".join(sent.split())}
+        if (voucher_type or "").casefold() not in ("sales", "purchase", "credit note", "debit note"):
+            allowed.add(" ".join(narration.split()))
+        checks["narration"] = " ".join(child_text(node, "NARRATION").split()) in allowed
         expected: dict[str, float] = {}
         expected_signed: dict[str, float] = {}
         for entry in entries or []:

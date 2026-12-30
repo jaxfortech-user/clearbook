@@ -308,6 +308,7 @@ async def execute_job(job):
                     proof=await _verify_tally_voucher(client,client.tally_company,str(v.id),v.voucher_date,
                         entries=v.approved_entries or v.ledger_entries or [],narration=v.narration or '',
                         bill_ref=v.bill_ref,reference_invoice=v.reference_invoice,stock_items=v.stock_items,
+                        dispatch_details=getattr(v,'dispatch_details',None),
                         invoice_subtype=v.invoice_subtype,voucher_type=v.voucher_type,tally_master_id=match['master_id'],
                         delivery_notes=None if v.voucher_type=='Purchase' else v.delivery_notes,
                         receipt_notes=normalize_receipt_notes(v.receipt_notes or (v.delivery_notes if v.voucher_type=='Purchase' else [])))
