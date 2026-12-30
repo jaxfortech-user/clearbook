@@ -191,9 +191,53 @@ def reconcile_tax_fields(data, our_trn):
     return result
 
 
+def one_digit_apart(value, target):
+    """True when one reading is the other with a single digit dropped or repeated."""
+    long, short = sorted((value, target), key=len, reverse=True)
+    return len(long) == len(short)+1 and any(long[:i]+long[i+1:] == short for i in range(len(long)))
+
+
+def repair_printed_trns(data):
+    """Let the PDF's own text settle a dropped or repeated digit, on any document type.
+
+    A reading changes only when it is not printed anywhere and exactly one printed TRN is one digit
+    away. A warning ends only when its field now holds a printed TRN. Everything else stays held.
+    """
+    if data.get("source_text_method") != "pdf_text" or data.get("source_evidence_review"):
+        return data
+    source = canonical_digits(data.get("source_text"))
+    printed = set(TRN_RE.findall(source))
+    if not printed:
+        return data
+    corrected = set(data.get("corrected_fields") or ())
+    updates = {}
+    for field, other in (("vendor_trn", "buyer_trn"), ("buyer_trn", "vendor_trn")):
+        value = digits(data.get(field))
+        if not value or value in printed or field in corrected or re.search(rf"(?<!\d){value}(?!\d)", source):
+            continue
+        near = [trn for trn in printed if one_digit_apart(value, trn)]
+        if len(near) == 1 and near[0] != digits(data.get(other)):
+            updates[field] = near[0]
+    if len(updates) == 2 and len(set(updates.values())) == 1:
+        updates = {}
+    result = data
+    if updates:
+        originals = dict(data["model_values"]) if isinstance(data.get("model_values"), dict) else {}
+        for field in updates:
+            originals.setdefault(field, data.get(field))
+        result = {**data, **updates, "model_values": originals}
+    flags = result.get("trn_review")
+    if isinstance(flags, list) and flags:
+        held = [f for f in flags if not (isinstance(f, dict) and f.get("field") in ("vendor_trn", "buyer_trn")
+                                         and digits(result.get(f["field"])) in printed)]
+        if len(held) != len(flags):
+            result = {**result, "trn_review": held}
+    return result
+
+
 def reconcile_note(data, our_trn):
     """Use only two unambiguous printed identities. Never guess a missing digit."""
-    data = reconcile_tax_fields(data, our_trn)
+    data = repair_printed_trns(reconcile_tax_fields(data, our_trn))
     kind = data.get("document_type")
     if kind not in ("delivery_note", "receipt_note", "grn"):
         return data
@@ -216,9 +260,7 @@ def reconcile_note(data, our_trn):
         if field in (data.get("corrected_fields") or []):
             return data
         # Repair a missing or repeated character only against the complete printed block.
-        long, short = sorted((value, target), key=len, reverse=True)
-        single_error = len(long) == len(short)+1 and any(
-            long[:i]+long[i+1:] == short for i in range(len(long)))
+        single_error = one_digit_apart(value, target)
         if not single_error and (value or data.get(field) or data.get("source_text_method") != "pdf_text"):
             return data
         original.setdefault(field, data.get(field))
@@ -234,6 +276,9 @@ def recheck_tax_evidence(original, trn, recovered=None):
     changed = {k for k in ("vendor_trn", "buyer_trn", "vendor_gstin", "buyer_gstin", "vendor_name",
                             "buyer_name", "total_amount", "currency", "settles_invoice_number", "bank_account")
                if result.get(k) != original.get(k)}
+    # A tax warning that just ended also needs its field assessed again.
+    flagged = lambda data: {f.get("field") for f in data.get("trn_review") or [] if isinstance(f, dict)}
+    changed |= (flagged(original) - flagged(result)) & {"vendor_trn", "buyer_trn"}
     prior = original.get("intelligence")
     if changed and prior and "profile" in prior and "fields" in prior and "issues" in prior:
         # Keep unrelated warnings, manually reviewed data, page locations and holds.
