@@ -384,6 +384,35 @@ Total AED {amount * 1.05:.2f}
             source_text=source, source_text_method="pdf_text",
             line_items=[dict(description=text, quantity=1, unit="Pcs", unit_price=amount, amount=amount, vat_rate=5)])))
 
+    async def test_company_setup_is_named_once_for_the_documents_it_holds(self):
+        from app.models.accounting_work import AccountingReview
+        await self.seed()
+        view = await self.prepare(Tally())
+        self.assertIsNone(next(i for i in view["exceptions"] if i["document_id"] == "broken")["setup"])
+        missing = lambda name: dict(code="ledger_missing", category="tally_setup", subject=name, fields=["ledger_name"],
+                                    message=f"Ledger '{name}' is missing. Review its company master setup")
+        vat = dict(code="accounting_decision", category="accounting_decision",
+                   message="Verify company tax registration before preparing this document.")
+        cases = {
+            "rent": ([vat], dict(kind="policy", topic="tax_registration", needs=[])),
+            "sale": ([dict(category="tally_setup", message="Match or create Drive belt in company Tally Setup; "
+                           "Match or create Oil filter in company Tally Setup")],
+                     dict(kind="masters", topic=None, needs=[dict(type="item", name="Drive belt"), dict(type="item", name="Oil filter")])),
+            "pay": ([missing(BANK), missing(SUPPLIER), missing(BANK)],
+                    dict(kind="masters", topic=None, needs=[dict(type="account", name=BANK), dict(type="account", name=SUPPLIER)])),
+            # A second, different problem must never be folded into company setup.
+            "receipt": ([missing(BANK), dict(code="party_group_conflict", category="tally_setup", message="Wrong group")], None),
+        }
+        async with self.sessions() as db:
+            for pk, (issues, _) in cases.items():
+                review = await db.get(AccountingReview, pk)
+                review.state, review.issues = "needs_attention", issues
+            await db.commit()
+        view = await self.api("month_view", "2026-05")
+        found = {i["document_id"]: i["setup"] for i in view["exceptions"]}
+        self.assertEqual({pk: found[pk] for pk in cases}, {pk: want for pk, (_, want) in cases.items()})
+        self.assertEqual(view["clean"], [])
+
     async def test_equipment_asks_for_a_decision_before_the_month_is_approved(self):
         from app.api.v1.month_close import AssetDecision
         await self.seed()
