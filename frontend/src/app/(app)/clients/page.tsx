@@ -52,7 +52,7 @@ export default function ClientsPage() {
   const [saveError, setSaveError] = useState("");
   const [form, setForm] = useState({
     name: "", trn: "", type: "LLC", email: "",
-    phone: "", contactPerson: "", industry: "", address: "", test: false,
+    phone: "", contactPerson: "", industry: "", address: "", kind: "",
   });
 
   useEffect(() => {
@@ -69,7 +69,7 @@ export default function ClientsPage() {
   );
 
   function openModal() {
-    setForm({ name: "", trn: "", type: "LLC", email: "", phone: "", contactPerson: "", industry: "", address: "", test: false });
+    setForm({ name: "", trn: "", type: "LLC", email: "", phone: "", contactPerson: "", industry: "", address: "", kind: "" });
     setSaveError("");
     setShowModal(true);
   }
@@ -86,6 +86,7 @@ export default function ClientsPage() {
   async function handleSave() {
     if (!form.name.trim()) { setSaveError("Company name is required."); return; }
     if (!form.trn.trim()) { setSaveError("TRN is required."); return; }
+    if (!form.kind) { setSaveError("Choose whether this is a real client or a test company."); return; }
     setSaveError("");
     setSaving(true);
     try {
@@ -97,7 +98,8 @@ export default function ClientsPage() {
         contact_phone: form.phone.trim() || undefined,
         contact_name: form.contactPerson.trim() || undefined,
         industry: form.industry || undefined,
-        is_test: form.test,
+        address: form.address.trim() || undefined,
+        is_test: form.kind === "test",
       });
       setClients(prev => [created, ...prev]);
       setShowModal(false);
@@ -270,10 +272,17 @@ export default function ClientsPage() {
                   style={inputStyle} onFocus={e => (e.target.style.borderColor = "#2f52c4")} onBlur={e => (e.target.style.borderColor = "#e0e0e0")} />
               </Field>
 
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "11px 12px", border: "1px solid #e0e0e0", borderRadius: "8px", fontSize: "13px", color: "#33415f", lineHeight: 1.45, cursor: "pointer" }}>
-                <input type="checkbox" checked={form.test} onChange={e => setForm(prev => ({ ...prev, test: e.target.checked }))} style={{ marginTop: "3px" }} />
-                <span><strong>This is a made-up test company.</strong> It can be erased at any time. Leave this unticked for a real client. You cannot change it later.</span>
-              </label>
+              <fieldset style={{ border: 0, padding: 0, margin: 0, display: "grid", gap: "8px" }}>
+                <legend style={{ fontSize: "11.5px", fontWeight: 600, color: "#525252", marginBottom: "6px" }}>Is this a real client?<span style={{ color: "#dc2626", marginLeft: "2px" }}>*</span></legend>
+                {[["real", "Real client", "Its records are protected and must be kept for years."],
+                  ["test", "Made-up test company", "It can be erased at any time."]].map(([value, title, why]) => (
+                  <label key={value} style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "10px 12px", border: `1px solid ${form.kind === value ? "#2f52c4" : "#e0e0e0"}`, background: form.kind === value ? "#f2f6ff" : "#fff", borderRadius: "8px", fontSize: "13px", color: "#33415f", lineHeight: 1.45, cursor: "pointer" }}>
+                    <input type="radio" name="company-kind" value={value} checked={form.kind === value} onChange={() => set("kind", value)} style={{ marginTop: "3px" }} />
+                    <span><strong>{title}.</strong> {why}</span>
+                  </label>
+                ))}
+                <span style={{ fontSize: "12px", color: "#5a6b89" }}>You cannot change this later.</span>
+              </fieldset>
 
               {saveError && (
                 <p style={{ fontSize: "12.5px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fca5a5", padding: "8px 12px", borderRadius: "7px" }}>

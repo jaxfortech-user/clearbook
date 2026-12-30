@@ -1,4 +1,5 @@
 """Approval snapshots, admission and last-mile fencing for Tally writes."""
+import asyncio
 import hashlib
 import json
 import re
@@ -6,9 +7,11 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from time import monotonic
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 
 from app.core.database import AsyncSessionLocal
 from app.models.client import Client
@@ -21,6 +24,20 @@ from app.models.subscription import Subscription
 from app.services.subscriptions import require_active
 
 _intent = ContextVar("posting_intent", default=None)
+
+
+# How long one write waits for another Jaxfor task to let go of the same company or entry.
+BUSY_WAIT = 8.0
+
+
+class PostingBusy(Exception):
+    """Another task held the record until the wait ran out. Nothing was sent to Tally."""
+    def __init__(self):
+        super().__init__("Another Jaxfor task is using this company. Nothing was sent to Tally, and it will be tried again.")
+
+
+def lock_refused(error):
+    return isinstance(error, DBAPIError) and (getattr(error.orig, "sqlstate", None) == "55P03" or "LockNotAvailable" in str(error))
 
 
 def deny(reason):
@@ -190,7 +207,10 @@ async def opening_evidence(db, client, ids):
 
 @asynccontextmanager
 async def dispatch_fence(client, node):
-    """Take short shared locks after waiting for the PC. Never wait behind a concurrent edit."""
+    """Take short shared locks after waiting for the PC.
+
+    A concurrent task is given a moment to finish. Every try starts again from the saved records, holding nothing while
+    it waits, so two tasks can never block each other and a real change is still refused."""
     current = _intent.get()
     if current is None and node is not None:
         deny("Missing financial write authority.")
@@ -204,92 +224,108 @@ async def dispatch_fence(client, node):
             await require_workspace(db, saved)
         yield
         return
-    kind, identity, actor, attempt = current
-    async with AsyncSessionLocal() as db:
-        q = select(Client).filter_by(id=client.id, tenant_id=client.tenant_id)
-        saved = (await db.execute(locked(q, True))).scalar_one_or_none()
-        if not saved or binding(saved) != binding(client):
-            deny("The posting destination changed.")
-        if kind == "opening":
-            from app.models.tally_setup_job import TallySetupJob
-            q = select(TallySetupJob).filter_by(id=identity, tenant_id=client.tenant_id,
-                client_id=client.id, company_guid=saved.tally_setup["company_guid"])
-            job = (await db.execute(locked(q, True))).scalar_one_or_none()
-            if not job or job.state not in {"prepared", "running", "needs_attention"} or node is not None or job.payload != attempt:
-                deny("Opening approval changed. Review the current opening plan.")
-            data = job.payload
-            if data.get("kind") == "company_opening":
-                day = date.fromisoformat(data["cutover_date"])
-                sources = data["source_document_ids"]
-                reviewer = data.get("approved_by")
-            elif data.get("kind") == "inventory_opening":
-                day = date.fromisoformat(data["books_begin"])
-                sources = [data["source_document_id"]]
-                reviewer = data.get("approved_by")
+    until = monotonic() + BUSY_WAIT
+    while True:
+        async with AsyncSessionLocal() as db:
+            try:
+                await _hold(db, client, node, current)
+            except DBAPIError as error:
+                if not lock_refused(error):
+                    raise
+                await db.rollback()
             else:
-                deny("Unknown opening operation.")
-            await periods(db, saved, [day], True)
-            await require_firm(db, saved.tenant_id, True)
-            for email in {reviewer, actor}:
-                if not email:
-                    deny("No opening approver recorded.")
-                user = (await db.execute(locked(select(User).filter_by(email=email), True))).scalar_one_or_none()
-                require_actor(user, saved.tenant_id)
-            if not sources or data.get("opening_evidence") != await opening_evidence(db, saved, sources):
-                deny("Review the opening evidence again before sending.")
-        elif kind == "prepare":
-            q = select(Voucher).filter_by(id=identity, tenant_id=client.tenant_id, client_id=client.id,
-                                            updated_at=attempt)
-            row = (await db.execute(locked(q, True))).scalar_one_or_none()
-            if not row or row.status not in ("approved", "queued_for_tally") or node is not None:
-                deny("The master preparation was superseded.")
-            await admit(db, row, saved, actor, fence=True)
-        elif kind == "voucher":
-            q = select(Voucher).filter_by(id=identity, tenant_id=client.tenant_id, client_id=client.id,
-                                        status="posting_to_tally", tally_post_attempt_id=attempt)
-            row = (await db.execute(locked(q, True))).scalar_one_or_none()
-            if not row or not attempt:
-                deny("The posting claim is no longer current.")
-            await admit(db, row, saved, actor, fence=True)
-            if node is None and row.logistics_mode != "linked_notes":
-                deny("Unexpected master import during posting.")
-            if node is not None:
-                if node.get("REMOTEID") == row.id and node.findtext("DATE") != row.voucher_date.strftime("%Y%m%d"):
-                    deny("The posting date changed.")
-                remote = node.get("REMOTEID")
-                steps = (row.tally_linked_posting or {}).get("steps", {})
-                if row.logistics_mode == "linked_notes":
-                    if (steps.get(remote, {}).get("state") != "sending"
-                            or steps[remote].get("date", "").replace("-", "") != node.findtext("DATE")):
-                        deny("The linked step was not reserved.")
-                elif remote != row.id:
-                    deny("The remote voucher identity changed.")
-        elif kind == "inventory":
-            from app.models.tally_setup_job import TallySetupJob
-            from app.services.inventory_transformations import fingerprint, source_hash
-            q = select(TallySetupJob).filter_by(id=identity, tenant_id=client.tenant_id,
-                client_id=client.id, state="writing", company_guid=saved.tally_setup["company_guid"])
-            job = (await db.execute(locked(q, True))).scalar_one_or_none()
-            if (not job or job.request_key != attempt or fingerprint(job.payload) != attempt
-                    or job.payload["actor_id"] != actor or node is None or node.get("REMOTEID") != identity
-                    or node.findtext("DATE") != str(job.payload["plan"]["day"]).replace("-", "")):
-                deny("The inventory approval changed.")
-            user = (await db.execute(locked(select(User).filter_by(id=actor), True))).scalar_one_or_none()
-            require_actor(user, client.tenant_id)
-            await require_firm(db, client.tenant_id, True)
-            q = select(Document).filter_by(id=job.payload["document_id"], tenant_id=client.tenant_id, client_id=client.id)
-            doc = (await db.execute(locked(q, True))).scalar_one_or_none()
-            if not doc or doc.status in ("failed", "archived") or source_hash(doc) != job.payload["source_hash"]:
-                deny("The inventory source changed.")
+                yield
+                return
+        if monotonic() >= until:
+            raise PostingBusy()
+        await asyncio.sleep(.2)
+
+
+async def _hold(db, client, node, current):
+    kind, identity, actor, attempt = current
+    q = select(Client).filter_by(id=client.id, tenant_id=client.tenant_id)
+    saved = (await db.execute(locked(q, True))).scalar_one_or_none()
+    if not saved or binding(saved) != binding(client):
+        deny("The posting destination changed.")
+    if kind == "opening":
+        from app.models.tally_setup_job import TallySetupJob
+        q = select(TallySetupJob).filter_by(id=identity, tenant_id=client.tenant_id,
+            client_id=client.id, company_guid=saved.tally_setup["company_guid"])
+        job = (await db.execute(locked(q, True))).scalar_one_or_none()
+        if not job or job.state not in {"prepared", "running", "needs_attention"} or node is not None or job.payload != attempt:
+            deny("Opening approval changed. Review the current opening plan.")
+        data = job.payload
+        if data.get("kind") == "company_opening":
+            day = date.fromisoformat(data["cutover_date"])
+            sources = data["source_document_ids"]
+            reviewer = data.get("approved_by")
+        elif data.get("kind") == "inventory_opening":
+            day = date.fromisoformat(data["books_begin"])
+            sources = [data["source_document_id"]]
+            reviewer = data.get("approved_by")
         else:
-            deny("Unknown write operation.")
+            deny("Unknown opening operation.")
+        await periods(db, saved, [day], True)
+        await require_firm(db, saved.tenant_id, True)
+        for email in {reviewer, actor}:
+            if not email:
+                deny("No opening approver recorded.")
+            user = (await db.execute(locked(select(User).filter_by(email=email), True))).scalar_one_or_none()
+            require_actor(user, saved.tenant_id)
+        if not sources or data.get("opening_evidence") != await opening_evidence(db, saved, sources):
+            deny("Review the opening evidence again before sending.")
+    elif kind == "prepare":
+        q = select(Voucher).filter_by(id=identity, tenant_id=client.tenant_id, client_id=client.id,
+                                        updated_at=attempt)
+        row = (await db.execute(locked(q, True))).scalar_one_or_none()
+        if not row or row.status not in ("approved", "queued_for_tally") or node is not None:
+            deny("The master preparation was superseded.")
+        await admit(db, row, saved, actor, fence=True)
+    elif kind == "voucher":
+        q = select(Voucher).filter_by(id=identity, tenant_id=client.tenant_id, client_id=client.id,
+                                    status="posting_to_tally", tally_post_attempt_id=attempt)
+        row = (await db.execute(locked(q, True))).scalar_one_or_none()
+        if not row or not attempt:
+            deny("The posting claim is no longer current.")
+        await admit(db, row, saved, actor, fence=True)
+        if node is None and row.logistics_mode != "linked_notes":
+            deny("Unexpected master import during posting.")
         if node is not None:
-            if (not node.get("REMOTEID") or [g.text for g in node.findall("GUID")] != [node.get("REMOTEID")]
-                    or len(node.findall("DATE")) != 1 or len(node.findall("EFFECTIVEDATE")) > 1):
-                deny("Incomplete remote identity or ambiguous date.")
-            days = [datetime.strptime(n.text or "", "%Y%m%d").date()
-                    for n in node if n.tag in ("DATE", "EFFECTIVEDATE")]
-            if len(set(days)) != 1:
-                deny("Effective date differs from the authorised date.")
-            await periods(db, saved, days, True)
-        yield
+            if node.get("REMOTEID") == row.id and node.findtext("DATE") != row.voucher_date.strftime("%Y%m%d"):
+                deny("The posting date changed.")
+            remote = node.get("REMOTEID")
+            steps = (row.tally_linked_posting or {}).get("steps", {})
+            if row.logistics_mode == "linked_notes":
+                if (steps.get(remote, {}).get("state") != "sending"
+                        or steps[remote].get("date", "").replace("-", "") != node.findtext("DATE")):
+                    deny("The linked step was not reserved.")
+            elif remote != row.id:
+                deny("The remote voucher identity changed.")
+    elif kind == "inventory":
+        from app.models.tally_setup_job import TallySetupJob
+        from app.services.inventory_transformations import fingerprint, source_hash
+        q = select(TallySetupJob).filter_by(id=identity, tenant_id=client.tenant_id,
+            client_id=client.id, state="writing", company_guid=saved.tally_setup["company_guid"])
+        job = (await db.execute(locked(q, True))).scalar_one_or_none()
+        if (not job or job.request_key != attempt or fingerprint(job.payload) != attempt
+                or job.payload["actor_id"] != actor or node is None or node.get("REMOTEID") != identity
+                or node.findtext("DATE") != str(job.payload["plan"]["day"]).replace("-", "")):
+            deny("The inventory approval changed.")
+        user = (await db.execute(locked(select(User).filter_by(id=actor), True))).scalar_one_or_none()
+        require_actor(user, client.tenant_id)
+        await require_firm(db, client.tenant_id, True)
+        q = select(Document).filter_by(id=job.payload["document_id"], tenant_id=client.tenant_id, client_id=client.id)
+        doc = (await db.execute(locked(q, True))).scalar_one_or_none()
+        if not doc or doc.status in ("failed", "archived") or source_hash(doc) != job.payload["source_hash"]:
+            deny("The inventory source changed.")
+    else:
+        deny("Unknown write operation.")
+    if node is not None:
+        if (not node.get("REMOTEID") or [g.text for g in node.findall("GUID")] != [node.get("REMOTEID")]
+                or len(node.findall("DATE")) != 1 or len(node.findall("EFFECTIVEDATE")) > 1):
+            deny("Incomplete remote identity or ambiguous date.")
+        days = [datetime.strptime(n.text or "", "%Y%m%d").date()
+                for n in node if n.tag in ("DATE", "EFFECTIVEDATE")]
+        if len(set(days)) != 1:
+            deny("Effective date differs from the authorised date.")
+        await periods(db, saved, days, True)

@@ -1197,7 +1197,7 @@ async def dispatch_voucher(voucher_id, tally_company, tally_host, tally_port, re
         v.tally_post_started_at = None
         v.updated_at = datetime.utcnow()
         tally_result["status"] = v.status
-        await audit_log(db, "voucher", v.id, "tally_post_rejected", client_id=v.client_id,
+        await audit_log(db, "voucher", v.id, "tally_write_deferred" if tally_result.get("busy") else "tally_post_rejected", client_id=v.client_id,
                         actor=current_user.email, tenant_id=v.tenant_id,
                         details={"attempt_id": attempt_id, "error": str(tally_result.get("error", ""))[:500]})
         await db.commit()
@@ -1324,6 +1324,7 @@ async def _post_to_tally_sync(v: Voucher, company: str, host: str, port: int,
 
 async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port: int,
                               tally_edu_mode=False, client_obj=None, party_data=None, attempt_id=None, recovery=False) -> dict:
+    from app.services.posting_controls import PostingBusy
     write_started = False
     try:
         if getattr(v,'accounting_context',None):
@@ -1526,10 +1527,12 @@ async def _post_to_tally_sync_unlocked(v: Voucher, company: str, host: str, port
         native = root.findtext(".//LASTVCHID") or root.findtext(".//MASTERID") or ""
         return {"success": True, "tally_voucher_id": native.strip()}
 
+    except PostingBusy as exc:
+        return {"success": False, "busy": True, "error": str(exc)}
     except HTTPException as exc:
         return {"success": False, "error": str(exc.detail)}
     except ConnectionError as e:
-        if write_started:
+        if write_started and not getattr(e, "write_not_sent", False):
             return {"success": False, "ambiguous": True, "error": str(e)}
         return {"success": False, "offline": True, "error": str(e)}
     except Exception as e:

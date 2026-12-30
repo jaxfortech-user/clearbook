@@ -5,7 +5,7 @@ import logging
 import uuid
 from datetime import datetime,timedelta
 from fastapi import HTTPException
-from sqlalchemy import select,update,or_,and_,text,func
+from sqlalchemy import case,select,update,or_,and_,text,func
 from sqlalchemy.orm import aliased
 from sqlalchemy.exc import IntegrityError
 from app.core.database import AsyncSessionLocal,engine
@@ -69,7 +69,8 @@ def claim_statement(now):
     return select(AccountingJob).where(~busy,or_(
         and_(AccountingJob.state.in_(['queued','retry']),AccountingJob.available_at<=now),
         and_(AccountingJob.state=='running',AccountingJob.lease_until<now)
-    )).order_by((AccountingJob.action != "extract"), AccountingJob.available_at,AccountingJob.created_at).with_for_update(skip_locked=True).limit(1)
+    )).order_by(case((AccountingJob.action.in_(("post", "month_run")), 0), (AccountingJob.action == "extract", 1), else_=2),
+        AccountingJob.available_at,AccountingJob.created_at).with_for_update(skip_locked=True).limit(1)
 
 async def claim_job():
     async with AsyncSessionLocal() as db:
@@ -351,11 +352,15 @@ async def execute_job(job):
             if result.get('queued') or result.get('offline'):
                 return {'state':'retry','message':'Waiting for the Tally connection'}
             if result.get('verified') or result.get('verification',{}).get('verified'):
-                await enqueue_company_preparation(db,client.id,job.tenant_id,user.id,job.id)
-                from app.services.month_close import wake
+                from app.services.month_close import running, wake
+                # An approved month rechecks what waits for this entry by itself, and everything else once at the end.
+                if not await running(db, client):
+                    await enqueue_company_preparation(db,client.id,job.tenant_id,user.id,job.id)
                 await wake(db,client,user.id)
                 await db.commit()
                 return {'state':'done','verified':True}
+            if result.get('busy') and job.attempts<10:
+                return {'state':'retry','message':str(result.get('error')),'delay':5}
             if result.get('status')=='verification_failed' and job.attempts<3:
                 return {'state':'retry','message':'Checking the existing Tally posting before any further write'}
             error=str(result.get('error') or '')
@@ -388,7 +393,7 @@ async def work_once():
             await heartbeat
             raise RuntimeError('Accounting job lease ownership was lost')
         result=await operation
-        delay = {"validation":10, "connection":120, "month":5}.get(result.get("wait_reason"),60)
+        delay = result.get("delay") or {"validation":10, "connection":120, "month":5}.get(result.get("wait_reason"),60)
         await finish(job,result.get('state','done'),result,delay if result.get('state')=='retry' else 0)
     except asyncio.CancelledError:
         # Leave the lease in place. Restart recovery claims it after expiry.

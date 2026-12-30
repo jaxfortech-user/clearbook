@@ -91,6 +91,7 @@ export interface Client {
 }
 
 export interface CreateClientPayload {
+  address?: string;
   is_test?: boolean;
   name: string;
   trn: string;

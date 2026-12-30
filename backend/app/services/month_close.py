@@ -566,6 +566,11 @@ async def stop_month(db, client, month, user):
               details=dict(run=run.id, month=month))
 
 
+async def running(db, client):
+    return (await db.execute(select(PostingRun.id).where(PostingRun.tenant_id == client.tenant_id,
+        PostingRun.client_id == client.id, PostingRun.state == "running").limit(1))).first() is not None
+
+
 async def wake(db, client, actor_id):
     """A verified posting can unlock entries that an open approval already covers."""
     for run in (await db.execute(select(PostingRun).where(PostingRun.tenant_id == client.tenant_id,
@@ -647,6 +652,8 @@ async def advance(run_id, tenant_id, user):
                 run.state = "completed" if posted == len(items) else "needs_attention"
                 await log(db, "client", client.id, "month_" + run.state, client_id=client.id, tenant_id=tenant_id,
                           actor=user.email, details=dict(run=run.id, month=run.month, posted=posted, total=len(items)))
+                from app.services.accounting_jobs import enqueue_company_preparation
+                await enqueue_company_preparation(db, client.id, tenant_id, user.id, f"{run.id}:{posted}:{uuid.uuid4()}")
                 outcome = {"state": "done", "posted": posted, "total": len(items)}
         run.items = items
         run.updated_at = datetime.utcnow()

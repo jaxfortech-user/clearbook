@@ -138,6 +138,12 @@ async def discovery_health(client):
 _pc_locks = WeakValueDictionary()
 
 
+def _unsent(error):
+    """Mark a failure that happened before anything left for Tally, so a write can safely be tried again."""
+    error.write_not_sent = True
+    return error
+
+
 async def route_tally_xml(client: Client, xml_payload: str) -> str:
     validate_export(xml_payload)
     dashboard = _dashboard_route.get()
@@ -147,10 +153,10 @@ async def route_tally_xml(client: Client, xml_payload: str) -> str:
     try:
         await asyncio.wait_for(lock.acquire(), 35)
     except TimeoutError as exc:
-        raise ConnectionError("Tally is busy. Wait for the current request to finish.") from exc
+        raise _unsent(ConnectionError("Tally is busy. Wait for the current request to finish.")) from exc
     try:
         if _report_backoff.get(key, 0) > monotonic():
-            raise ConnectionError("Tally is recovering from a timeout. Wait two minutes before retrying.")
+            raise _unsent(ConnectionError("Tally is recovering from a timeout. Wait two minutes before retrying."))
         _report_backoff.pop(key, None)
         # Older Windows connectors reject unknown company fields. Negotiate
         # within the existing request, without retries or unbounded exports.
@@ -246,6 +252,8 @@ async def _dispatch(client, xml_payload, connector, key):
         except (ConnectionError, TimeoutError, httpx.HTTPError) as exc:
             if sent:
                 _pause_reports(key, xml_payload, type(exc).__name__)
+            else:
+                _unsent(exc)
             if dashboard and sent:
                 if isinstance(exc, TimeoutError):
                     raise TimeoutError("Tally did not respond to the report. No entries were sent. Wait two minutes before trying again.") from exc
@@ -254,13 +262,23 @@ async def _dispatch(client, xml_payload, connector, key):
             raise
 
     where = f"connector '{connector.name}'" if connector else "a Tally Connector"
-    raise ConnectionError(
+    raise _unsent(ConnectionError(
         f"Tally Connector is not connected for client '{client.name}' "
         f"({where}). Make sure ClearbookConnector.exe is running on that client's Tally PC."
-    )
+    ))
 
 async def _import_scoped(client, payload, connector, key):
     """Validate the actual envelope and live destination inside the PC lock."""
+    leaving = []
+    try:
+        return await _import_checked(client, payload, connector, key, leaving)
+    except Exception as exc:
+        if not leaving:
+            _unsent(exc)
+        raise
+
+
+async def _import_checked(client, payload, connector, key, leaving):
     from xml.sax.saxutils import escape
     from app.services.linked_tally import xml_root, LinkedPostingError
     from app.services.posting_controls import dispatch_fence, guard_master_values
@@ -300,6 +318,7 @@ async def _import_scoped(client, payload, connector, key):
         raise LinkedPostingError("The live Tally company does not match the approved destination "
                                  f"({reason}). This write was not sent.")
     async with dispatch_fence(client, nodes[0] if nodes else None):
+        leaving.append(True)
         response = await _dispatch(client, payload, connector, key)
         xml_root(response)
         return response

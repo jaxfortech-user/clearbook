@@ -134,6 +134,42 @@ class LinkedWorkflowTests(unittest.IsolatedAsyncioTestCase):
         result=await run_workflow(v,'Test Company',gateway,store)
         self.assertTrue(result['verified']); self.assertEqual(len(gateway.writes),4)
 
+    async def test_a_write_that_never_left_is_sent_again_at_once(self):
+        """At any step, a failure before sending leaves nothing to reconcile. A lost answer still waits."""
+        for at in (1, 2, 4):
+            v=voucher(); store=MemoryStore(); gateway=SimulatedTally(store); original=gateway.write; tried=[]
+            async def write(xml):
+                tried.append(1)
+                if len(tried)==at:
+                    error=RuntimeError('busy'); error.write_not_sent=True
+                    raise error
+                return await original(xml)
+            gateway.write=write
+            with self.assertRaises(RuntimeError): await run_workflow(v,'Test Company',gateway,store)
+            self.assertEqual(store.events[-1][0],'linked_write_not_sent')
+            self.assertFalse(any(s.get('sent_at') and s['state']!='verified' for s in store.state['steps'].values()))
+            result=await run_workflow(v,'Test Company',gateway,store)
+            self.assertTrue(result['verified']); self.assertEqual(len(gateway.writes),4); self.assertEqual(gateway.balance,70)
+
+    async def test_an_older_stop_is_released_only_with_proof(self):
+        for proof in (True, False):
+            v=voucher(); store=MemoryStore(); gateway=SimulatedTally(store); original=gateway.write
+            async def lost(xml): raise ConnectionError('lost')
+            gateway.write=lost
+            with self.assertRaises(ConnectionError): await run_workflow(v,'Test Company',gateway,store)
+            gateway.write=original; asked=[]
+            async def never_sent(step,at): asked.append((step,at)); return proof
+            store.never_sent=never_sent
+            later=lambda: datetime.utcnow()+timedelta(hours=1)
+            if proof:
+                self.assertTrue((await run_workflow(v,'Test Company',gateway,store,now=later))['verified'])
+                self.assertEqual((len(gateway.writes),gateway.balance),(4,70))
+            else:
+                with self.assertRaisesRegex(LinkedPostingError,'remains uncertain'):
+                    await run_workflow(v,'Test Company',gateway,store,now=later)
+                self.assertFalse(gateway.writes)
+            self.assertEqual(len(asked),1)
+
     async def test_missing_after_uncertain_write_waits_before_recovery(self):
         v=voucher(); store=MemoryStore(); gateway=SimulatedTally(store)
         original=gateway.write
